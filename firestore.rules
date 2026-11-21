@@ -212,12 +212,17 @@ match /artifacts/{appId}/public/data/game_battles/{battleId} {
 
 match /artifacts/{appId}/public/data/comments/{commentId} {
   allow read: if true;
-  allow create: if isSignedIn() && request.resource.data.authorUid == request.auth.uid;
+  allow create: if isSignedIn() && (
+    request.resource.data.get('authorUid', request.resource.data.get('userId', '')) == request.auth.uid ||
+    isCurator()
+  );
   allow update: if isSignedIn() && (
-    resource.data.authorUid == request.auth.uid || isStaff()
+    resource.data.get('authorUid', resource.data.get('userId', '')) == request.auth.uid ||
+    isCurator()
   );
   allow delete: if isSignedIn() && (
-    resource.data.authorUid == request.auth.uid || isStaff()
+    resource.data.get('authorUid', resource.data.get('userId', '')) == request.auth.uid ||
+    isCurator()
   );
 }
 

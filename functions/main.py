@@ -186,6 +186,46 @@ def haversine_miles(
   return 12742.0 * math.asin(math.sqrt(max(0.0, min(1.0, a)))) * 0.621371
 
 
+def min_distance_to_ring_boundary_miles(
+    target_lat: float, target_lng: float, geohash_prefix: str
+) -> float:
+  """Returns the shortest distance (in miles) from (target_lat, target_lng) to the outer edge
+  of the 3x3 geohash neighbor ring around `geohash_prefix`.
+
+  Any letter within this inscribed radius is guaranteed to reside inside the 3x3 ring.
+  Because geohash cells are rectangular (narrower East-West than North-South at mid-latitudes),
+  stopping before this check can drop closer East-West letters in favor of farther North-South ones.
+  """
+  c_lat, c_lng, lat_err, lng_err = decode_geohash(geohash_prefix)
+  south_lat = max(-90.0, c_lat - 1.5 * lat_err)
+  north_lat = min(90.0, c_lat + 1.5 * lat_err)
+  west_lng = c_lng - 1.5 * lng_err
+  east_lng = c_lng + 1.5 * lng_err
+
+  edge_distances: List[float] = []
+  if north_lat < 90.0:
+    edge_distances.append(
+        haversine_miles(target_lat, target_lng, north_lat, target_lng)
+    )
+  if south_lat > -90.0:
+    edge_distances.append(
+        haversine_miles(target_lat, target_lng, south_lat, target_lng)
+    )
+
+  # Wrap longitude offsets cleanly if crossing the antimeridian
+  if east_lng - west_lng < 360.0:
+    w_lng = west_lng + 360.0 if west_lng < -180.0 else west_lng
+    e_lng = east_lng - 360.0 if east_lng > 180.0 else east_lng
+    edge_distances.append(
+        haversine_miles(target_lat, target_lng, target_lat, w_lng)
+    )
+    edge_distances.append(
+        haversine_miles(target_lat, target_lng, target_lat, e_lng)
+    )
+
+  return min(edge_distances) if edge_distances else 0.0
+
+
 def clean_location_string(raw: str) -> str:
   """Normalizes vintage state abbreviations (e.g. Wis. -> WI, Cal. -> CA)."""
   loc = raw.strip()
@@ -1351,6 +1391,8 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   Reads exclusively from pre-indexed spatial data (Ring 1, Ring 2, and broad
   letter queries) without any synchronous outbound HTTP geocoding calls.
+  Uses inscribed-circle boundary checks so rectangular geohash rings never
+  exclude closer East-West letters in favor of farther North-South letters.
   """
   data = req.data or {}
   try:
@@ -1379,8 +1421,9 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
   seen_ids = set()
   candidate_letters: List[Dict[str, Any]] = []
 
-  # Ring 1: Precision 3 cells (~156km x 156km each; 3x3 grid covers ~300 mi across)
-  p3_neighbors = get_geohash_neighbors(center_gh[:3])
+  # Ring 1: Precision 3 cells (~156km x 156km each; 3x3 grid covers ~200-300 mi across)
+  p3_prefix = center_gh[:3]
+  p3_neighbors = get_geohash_neighbors(p3_prefix)
   p3_docs = comments_col.where(
       filter=firestore.FieldFilter("geo.geohash_3", "in", p3_neighbors)
   ).stream()
@@ -1399,9 +1442,22 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
         doc_data["_calculatedDistanceMiles"] = round(dist, 2)
         candidate_letters.append(doc_data)
 
-  # Ring 2: Precision 2 cells (~1250km)
-  if len(candidate_letters) < limit:
-    p2_neighbors = get_geohash_neighbors(center_gh[:2])
+  # Only skip Ring 2 if we already have >= `limit` letters strictly inside Ring 1's
+  # inscribed circle (so no closer letter could possibly sit just outside Ring 1's edges).
+  safe_p3_radius = min(
+      max_radius,
+      min_distance_to_ring_boundary_miles(target_lat, target_lng, p3_prefix),
+  )
+  guaranteed_in_p3 = sum(
+      1
+      for c in candidate_letters
+      if c.get("_calculatedDistanceMiles", 999999.0) <= safe_p3_radius
+  )
+
+  # Ring 2: Precision 2 cells (~1250km each)
+  p2_prefix = center_gh[:2]
+  if guaranteed_in_p3 < limit:
+    p2_neighbors = get_geohash_neighbors(p2_prefix)
     p2_docs = comments_col.where(
         filter=firestore.FieldFilter("geo.geohash_2", "in", p2_neighbors)
     ).stream()
@@ -1424,13 +1480,24 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
           doc_data["_calculatedDistanceMiles"] = round(dist, 2)
           candidate_letters.append(doc_data)
 
-  # Ring 3: Broad query over pre-indexed letter comments (NO outbound HTTP geocoding)
-  if len(candidate_letters) < limit:
+  # Ring 3: Broad query over pre-indexed letter comments if Ring 1 + Ring 2 still
+  # haven't guaranteed `limit` letters within Ring 2's inscribed circle.
+  safe_p2_radius = min(
+      max_radius,
+      min_distance_to_ring_boundary_miles(target_lat, target_lng, p2_prefix),
+  )
+  guaranteed_in_p2 = sum(
+      1
+      for c in candidate_letters
+      if c.get("_calculatedDistanceMiles", 999999.0) <= safe_p2_radius
+  )
+
+  if len(candidate_letters) < limit or guaranteed_in_p2 < limit:
     broad_docs = (
         comments_col.where(
             filter=firestore.FieldFilter("sourceType", "==", "letter_column")
         )
-        .limit(100)
+        .limit(500)
         .stream()
     )
 

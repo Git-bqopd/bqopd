@@ -703,9 +703,11 @@ class AddressRadiusLetters {
   }
 
   /// Resolves real Firestore profiles and their full mailing addresses in batch
-  /// for candidate letters by checking embedded wikilink UIDs, explicit handles,
-  /// `usernames/{handle}`, `shortcodes/{HANDLE}`, verified `userId`/`authorUid`
-  /// records, and case-insensitive `profiles` lookups.
+  /// for candidate letters by checking embedded wikilink UIDs, explicit `profileId`,
+  /// verified `userId` (managed profiles), explicit handles (`usernames/{handle}` /
+  /// `shortcodes/{HANDLE}`), name lookups, and finally `authorUid` (guarded on
+  /// curated `letter_column` entries so the data-entry curator is never substituted
+  /// for a managed or unlinked historical letter writer).
   static Future<List<_ResolvedAuthorIdentity>> _resolveAuthorIdentitiesBatch(
       List<HistoricalLetterEntry> entries,
       List<Map<String, dynamic>> rawComments,
@@ -729,9 +731,11 @@ class AddressRadiusLetters {
         }
       }
 
-      for (final uidKey in ['authorUid', 'profileId', 'userId']) {
+      for (final uidKey in ['profileId', 'userId', 'authorUid']) {
         final candidateUid = raw[uidKey]?.toString().trim() ?? '';
-        if (candidateUid.isNotEmpty && candidateUid != 'system') {
+        if (candidateUid.isNotEmpty &&
+            candidateUid != 'system' &&
+            !candidateUid.startsWith('archival_')) {
           uidsToFetch.add(candidateUid);
         }
       }
@@ -883,7 +887,13 @@ class AddressRadiusLetters {
       final authorName = (entry.authorName ?? raw['authorName'] ?? '').toString().trim();
       final rawHandle = (entry.authorHandle ?? raw['authorHandle'] ?? '').toString().trim();
       final embUid = embeddedUids[i];
+      final rawUid = raw['userId']?.toString().trim() ?? '';
+      final hasResolvedUserId = rawUid.isNotEmpty &&
+          rawUid != 'system' &&
+          !rawUid.startsWith('archival_') &&
+          profilesByUid.containsKey(rawUid);
       if (embUid == null &&
+          !hasResolvedUserId &&
           (rawHandle.isEmpty || lookupUidByHandle(rawHandle) == null) &&
           (authorName.isEmpty || lookupUidByHandle(authorName) == null)) {
         hasUnresolvedAuthors = true;
@@ -944,8 +954,10 @@ class AddressRadiusLetters {
           .toString()
           .trim()
           .replaceAll('@', '');
-      final String explicitAuthorUid =
-      (raw['authorUid'] ?? raw['profileId'] ?? '').toString().trim();
+      final String explicitProfileId =
+      (raw['profileId'] ?? '').toString().trim();
+      final String submitterAuthorUid =
+      (raw['authorUid'] ?? '').toString().trim();
       final String rawUid = raw['userId']?.toString().trim() ?? '';
       final String? embUid = embeddedUids[i];
 
@@ -956,42 +968,72 @@ class AddressRadiusLetters {
         matchedUid = embUid;
       }
 
-      // 2. Explicit authorUid / profileId field on comment
+      // 2. Explicit `profileId` field on comment
       if (matchedUid == null &&
-          explicitAuthorUid.isNotEmpty &&
-          profilesByUid.containsKey(explicitAuthorUid)) {
-        matchedUid = explicitAuthorUid;
+          explicitProfileId.isNotEmpty &&
+          profilesByUid.containsKey(explicitProfileId)) {
+        matchedUid = explicitProfileId;
       }
 
-      // 3. Explicit handle on the letter entry
-      if (matchedUid == null && rawHandle.isNotEmpty) {
-        matchedUid = lookupUidByHandle(rawHandle);
-      }
-
-      // 4. Verified `userId` on the comment (matching author name or managed profile)
+      // 3. Verified `userId` on the comment (holds the managed profile UID
+      //    saved by the curator letter transcriber)
       if (matchedUid == null &&
           rawUid.isNotEmpty &&
           rawUid != 'system' &&
+          !rawUid.startsWith('archival_') &&
           profilesByUid.containsKey(rawUid)) {
         final p = profilesByUid[rawUid]!;
-        final pDisplay = (p['displayName'] ?? '').toString().trim().toLowerCase();
+        final pDisplay =
+        (p['displayName'] ?? '').toString().trim().toLowerCase();
         final pUser = (p['username'] ?? '').toString().trim().toLowerCase();
         final bool isManaged = p['isManaged'] == true;
         final String authorLower = authorName.toLowerCase();
         final authorCands = _handleCandidatesForName(authorName);
+        final handleCands = _handleCandidatesForName(rawHandle);
 
         if (authorName.isEmpty ||
             isManaged ||
             pDisplay == authorLower ||
-            authorCands.contains(pUser)) {
+            authorCands.contains(pUser) ||
+            (rawHandle.isNotEmpty && handleCands.contains(pUser))) {
           matchedUid = rawUid;
         }
+      }
+
+      // 4. Explicit handle on the letter entry
+      if (matchedUid == null && rawHandle.isNotEmpty) {
+        matchedUid = lookupUidByHandle(rawHandle);
       }
 
       // 5. Name-based handle, shortcode, or displayName lookup against `usernames` / `profiles`
       if (matchedUid == null && authorName.isNotEmpty) {
         matchedUid = lookupUidByHandle(authorName) ??
             uidByNormalizedDisplayName[authorName.toLowerCase()];
+      }
+
+      // 6. Fallback to `authorUid` ONLY if not a curated `letter_column` entry,
+      //    or if the `authorUid` profile actually matches the letter writer
+      //    (on curated letters, `authorUid` is the curator who did data entry).
+      if (matchedUid == null &&
+          submitterAuthorUid.isNotEmpty &&
+          profilesByUid.containsKey(submitterAuthorUid)) {
+        final p = profilesByUid[submitterAuthorUid]!;
+        final pDisplay =
+        (p['displayName'] ?? '').toString().trim().toLowerCase();
+        final pUser = (p['username'] ?? '').toString().trim().toLowerCase();
+        final bool isLetterColumn = raw['sourceType'] == 'letter_column';
+        final String authorLower = authorName.toLowerCase();
+        final authorCands = _handleCandidatesForName(authorName);
+        final handleCands = _handleCandidatesForName(rawHandle);
+
+        final bool matchesWriter =
+            (authorName.isNotEmpty &&
+                (pDisplay == authorLower || authorCands.contains(pUser))) ||
+                (rawHandle.isNotEmpty && handleCands.contains(pUser));
+
+        if (!isLetterColumn || authorName.isEmpty || matchesWriter) {
+          matchedUid = submitterAuthorUid;
+        }
       }
 
       final Map<String, dynamic>? profileData =
@@ -1269,6 +1311,9 @@ class AddressRadiusLetters {
       ));
     }
 
+    // Guarantee strict proximity ordering (closest first) before layout fitting
+    allCandidates.sort((a, b) => a.distance.compareTo(b.distance));
+
     print('[AddressRadiusLetters] Successfully resolved ${allCandidates.length} entries. Performing two-way convergence fitting for $contentPagesCount letter ${contentPagesCount == 1 ? "page" : "pages"}...');
     onProgress?.call('Fitting letters to $contentPagesCount letter ${contentPagesCount == 1 ? "page" : "pages"}...');
 
@@ -1308,6 +1353,10 @@ class AddressRadiusLetters {
       renderedPages = await _testRenderPageCount(selectedLetters);
       print('[AddressRadiusLetters] Trimmed pool to ${selectedLetters.length} letters -> $renderedPages pages');
     }
+
+    // Rewind candidateIndex to match the trimmed pool so fine-tuning always tests
+    // the closest remaining letters first instead of skipping over trimmed ones.
+    candidateIndex = selectedLetters.length;
 
     if (renderedPages < contentPagesCount && candidateIndex < allCandidates.length) {
       for (int i = candidateIndex; i < allCandidates.length; i++) {

@@ -630,6 +630,13 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
       });
       return;
     }
+
+    final submitterUid = getCurrentUserId();
+    if (submitterUid == null || submitterUid.isEmpty) {
+      GlobalModalBus.show();
+      return;
+    }
+
     final authorName = _authorName.trim().isNotEmpty ? _authorName.trim() : 'Anonymous Reader';
     final handle = _authorHandle.trim().isNotEmpty ? normalizeHandle(_authorHandle) : 'reader';
     final authorUid = _resolvedAuthorUid ?? 'archival_${DateTime.now().millisecondsSinceEpoch}';
@@ -647,6 +654,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
 
       final commentDoc = {
         'contentId': component.imageId,
+        'authorUid': submitterUid,
         'userId': authorUid,
         'displayName': authorName,
         'username': handle,
@@ -1488,6 +1496,13 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
       });
       return;
     }
+
+    final submitterUid = getCurrentUserId();
+    if (submitterUid == null || submitterUid.isEmpty) {
+      GlobalModalBus.show();
+      return;
+    }
+
     final authorName = _authorName.trim().isNotEmpty ? _authorName.trim() : 'Anonymous Reader';
     final handle = _authorHandle.trim().isNotEmpty ? normalizeHandle(_authorHandle) : 'reader';
     final authorUid = _resolvedAuthorUid ?? 'archival_${DateTime.now().millisecondsSinceEpoch}';
@@ -1505,6 +1520,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
 
       final commentDoc = {
         'contentId': component.imageId,
+        'authorUid': submitterUid,
         'userId': authorUid,
         'displayName': authorName,
         'username': handle,

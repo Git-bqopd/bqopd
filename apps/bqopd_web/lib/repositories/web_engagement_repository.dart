@@ -53,8 +53,14 @@ class WebEngagementRepository implements IEngagementRepository {
     if (uid == null || text.trim().isEmpty) return;
 
     await fsAddDoc('artifacts/bqopd/public/data/comments', jsonEncode({
-      'contentId': imageId, 'userId': uid, 'text': text.trim(), 'createdAt': WebFieldValue.serverTimestamp(),
-      'displayName': displayName, 'username': username, 'likeCount': 0,
+      'contentId': imageId,
+      'authorUid': uid,
+      'userId': uid,
+      'text': text.trim(),
+      'createdAt': WebFieldValue.serverTimestamp(),
+      'displayName': displayName,
+      'username': username,
+      'likeCount': 0,
       'context': {'fanzineId': fanzineId, 'fanzineTitle': fanzineTitle}
     }));
 
