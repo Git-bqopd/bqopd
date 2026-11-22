@@ -14,6 +14,8 @@ enum LayoutBlockType {
   image,
   templateBlock,
   columnBreak,
+  noGap,
+  horizontalRule,
 }
 
 /// Internal intermediate representation of a tokenized markdown layout block.
@@ -42,7 +44,7 @@ class LayoutBlock {
 }
 
 /// Pure Dart layout and typesetting engine for 2000x3200 multi-column publisher pages.
-/// Operates on the strict 42px baseline grid, balances columns across pages,
+/// Operates on the strict 63-row (49px) baseline grid, balances columns across pages,
 /// and produces a deterministic [PageDisplayList] with baked HTML for visual rasterization and instant reading.
 class PublisherLayoutEngine {
   /// Physical canvas width in pixels (standard 5:8 publishing plate).
@@ -51,11 +53,11 @@ class PublisherLayoutEngine {
   /// Physical canvas height in pixels.
   static const double kPageHeight = 3200.0;
 
-  /// Top coordinate of the 42px baseline grid.
+  /// Top coordinate of the 49px baseline grid.
   static const double kGridTop = 33.0;
 
-  /// Baseline row height in pixels.
-  static const double kRowHeight = 42.0;
+  /// Baseline row height in pixels (3087 / 49 = 63 exact rows per column).
+  static const double kRowHeight = 49.0;
 
   /// Maximum vertical Y coordinate before triggering a column or page break.
   static const double kMaxY = 3120.0;
@@ -77,6 +79,13 @@ class PublisherLayoutEngine {
     if (y <= kGridTop) return kGridTop;
     final int rows = ((y - kGridTop) / kRowHeight).ceil();
     return kGridTop + (rows * kRowHeight);
+  }
+
+  /// Returns the strict grid-multiple vertical advance for a line of [fontSize].
+  /// Any font taller than [kRowHeight] occupies the exact integer number of rows needed.
+  static double gridStepForFontSize(double fontSize) {
+    final int rows = (fontSize / kRowHeight).ceil();
+    return math.max(1, rows) * kRowHeight;
   }
 
   /// Calculates the proportional height of an image scaled to fill [kColumnWidth],
@@ -163,8 +172,27 @@ class PublisherLayoutEngine {
     return {'width': width, 'height': height, 'aspectRatio': ratio};
   }
 
+  /// Strips raw wikilink brackets and `|user:...` / `|address:...` metadata
+  /// (e.g. `[[Maureen Hanley|user:uid_123|address:Camp Douglas, WI]]` -> `Maureen Hanley`)
+  /// and bold markdown markers (`**...**`) for visual typesetting on the print plate,
+  /// while keeping the raw wikilink intact in [PageLayoutSheet.extractedText].
+  static String _toVisualDisplayText(String raw) {
+    if (raw.isEmpty) return raw;
+    var cleaned = raw.replaceAllMapped(RegExp(r'\[\[(.*?)\]\]'), (match) {
+      final inner = match.group(1) ?? '';
+      final pipeIdx = inner.indexOf('|');
+      final label = (pipeIdx >= 0 ? inner.substring(0, pipeIdx) : inner).trim();
+      return label;
+    });
+    cleaned = cleaned.replaceAllMapped(
+      RegExp(r'\*\*(.+?)\*\*'),
+          (match) => match.group(1) ?? '',
+    );
+    return cleaned;
+  }
+
   /// Parses continuous raw markdown into structured [LayoutBlock] tokens.
-  /// Identifies headings, bullets, images, composite templates, and column breaks.
+  /// Identifies headings, bullets, horizontal rules, images, composite templates, and column breaks.
   static List<LayoutBlock> parseMarkdownToBlocks(String rawText) {
     final List<LayoutBlock> blocks = [];
     String currentParagraph = '';
@@ -172,6 +200,8 @@ class PublisherLayoutEngine {
     final imageRegex = RegExp(r'^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$', caseSensitive: false);
     final templateRegex = RegExp(r'^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$', caseSensitive: false);
     final colBreakRegex = RegExp(r'^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$', caseSensitive: false);
+    final noGapRegex = RegExp(r'^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$', caseSensitive: false);
+    final hrRegex = RegExp(r'^(?:-{3,}|\*{3,}|_{3,})$');
     final rowParamRegex = RegExp(r'^row=(\d+)\s*\|\s*(.*)$', caseSensitive: false);
 
     void commitParagraph() {
@@ -181,6 +211,7 @@ class PublisherLayoutEngine {
       final mImg = imageRegex.firstMatch(pText);
       final mTmpl = templateRegex.firstMatch(pText);
       final mCb = colBreakRegex.firstMatch(pText);
+      final mNg = noGapRegex.firstMatch(pText);
 
       if (mImg != null) {
         final rawArg = mImg.group(1)?.trim() ?? '';
@@ -229,6 +260,13 @@ class PublisherLayoutEngine {
           pText.toLowerCase() == 'column-break' ||
           pText.toLowerCase() == 'column_break') {
         blocks.add(const LayoutBlock(type: LayoutBlockType.columnBreak));
+      } else if (mNg != null) {
+        blocks.add(const LayoutBlock(type: LayoutBlockType.noGap));
+      } else if (hrRegex.hasMatch(pText)) {
+        blocks.add(LayoutBlock(
+          type: LayoutBlockType.horizontalRule,
+          raw: pText,
+        ));
       } else if (pText.startsWith('### ')) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.h3,
@@ -275,7 +313,8 @@ class PublisherLayoutEngine {
           cleanLine.startsWith('* ') ||
           cleanLine.startsWith('- ') ||
           cleanLine.startsWith('{{') ||
-          cleanLine.startsWith('[[')) {
+          cleanLine.startsWith('[[') ||
+          hrRegex.hasMatch(cleanLine)) {
         commitParagraph();
         currentParagraph = cleanLine;
         commitParagraph();
@@ -305,8 +344,8 @@ class PublisherLayoutEngine {
   }
 
   /// Typesets continuous [rawMarkdown] across 2000x3200 3-column physical sheets.
-  /// Enforces line wrapping, baseline grid alignment, and produces a [PageDisplayList]
-  /// containing both exact [DrawCommand] trees and pre-rendered static HTML.
+  /// Enforces line wrapping, strict 49px baseline grid alignment, and bottom-aligned
+  /// natural-aspect-ratio images, producing a [PageDisplayList] with baked HTML.
   static PageDisplayList compileToDisplayList({
     required String fanzineId,
     required String rawMarkdown,
@@ -364,6 +403,7 @@ class PublisherLayoutEngine {
         metadata: {
           'columnCount': 3,
           'baselineRowHeight': kRowHeight,
+          'rowsPerColumn': 63,
         },
       ));
 
@@ -384,12 +424,39 @@ class PublisherLayoutEngine {
       }
     }
 
-    for (final block in blocks) {
+    for (int bIdx = 0; bIdx < blocks.length; bIdx++) {
+      final block = blocks[bIdx];
+
+      // 0. No-Gap Control Token (handled by preceding block's lookahead)
+      if (block.type == LayoutBlockType.noGap) {
+        continue;
+      }
+
       // 1. Column Break Token
       if (block.type == LayoutBlockType.columnBreak) {
         if (currentY > kGridTop) {
           advanceToNextColumn();
         }
+        continue;
+      }
+
+      // 1b. Horizontal Rule Divider (occupies 1 exact 49px baseline row)
+      if (block.type == LayoutBlockType.horizontalRule) {
+        if (currentY + kRowHeight > kMaxY) {
+          advanceToNextColumn();
+        }
+        final double x = kColumnsX[colIndex];
+        final double ruleY = currentY + (kRowHeight / 2.0);
+        activeCommands.add(DrawRuleCommand(
+          x1: x,
+          y1: ruleY,
+          x2: x + kColumnWidth,
+          y2: ruleY,
+          strokeColor: '#000000',
+          strokeWidth: 3.0,
+        ));
+        currentY += kRowHeight;
+        currentPageTextParts.add('---');
         continue;
       }
 
@@ -401,8 +468,7 @@ class PublisherLayoutEngine {
           height: block.height,
           aspectRatio: block.aspectRatio,
         );
-        const double minMarginBottom = 14.0;
-        final int rowsNeeded = ((drawHeight + minMarginBottom) / kRowHeight).ceil();
+        final int rowsNeeded = math.max(1, (drawHeight / kRowHeight).ceil());
         final double totalImageBlockHeight = rowsNeeded * kRowHeight;
 
         if (currentY + totalImageBlockHeight > kMaxY) {
@@ -410,7 +476,8 @@ class PublisherLayoutEngine {
         }
 
         final double x = kColumnsX[colIndex];
-        final double y = currentY;
+        // Bottom-align image flush against the bottom grid line of its displaced rows
+        final double y = currentY + (totalImageBlockHeight - drawHeight);
 
         activeCommands.add(DrawImageCommand(
           url: targetUrl,
@@ -430,6 +497,7 @@ class PublisherLayoutEngine {
       if (block.type == LayoutBlockType.templateBlock && block.templateNum == 1) {
         final targetUrl = block.url;
         final caption = block.content;
+        final visualCaption = _toVisualDisplayText(caption);
         final targetRow = block.targetRow;
 
         final double imgHeight = calculateImageDrawHeight(
@@ -437,17 +505,17 @@ class PublisherLayoutEngine {
           height: block.height,
           aspectRatio: block.aspectRatio,
         );
-        const double captionFontSize = 24.0;
-        const double textLeadingStep = captionFontSize * 1.4; // 33.6px
+        const double captionFontSize = 40.0;
+        final double captionStep = gridStepForFontSize(captionFontSize); // 49.0px
 
         final linesToDraw = FontMetrics.wrapWords(
-          caption,
+          visualCaption,
           kColumnWidth,
           fontFamily: 'Arimo',
           fontSize: captionFontSize,
         );
 
-        final double totalTextHeight = linesToDraw.length * textLeadingStep + 12.0;
+        final double totalTextHeight = linesToDraw.length * captionStep;
         double x = kColumnsX[colIndex];
 
         if (targetRow != null) {
@@ -470,8 +538,14 @@ class PublisherLayoutEngine {
             fit: 'contain',
           ));
 
-          double captionY = targetYTop + imgHeight + 16.0;
+          // Caption begins strictly on the grid line directly below the image
+          double captionY = targetYBottom;
           for (final line in linesToDraw) {
+            if (captionY + captionStep > kMaxY) {
+              advanceToNextColumn();
+              x = kColumnsX[colIndex];
+              captionY = currentY;
+            }
             activeCommands.add(DrawTextCommand(
               text: line,
               x: x,
@@ -481,31 +555,40 @@ class PublisherLayoutEngine {
               color: '#1a1a1a',
               textAlign: 'left',
             ));
-            captionY += textLeadingStep;
+            captionY += captionStep;
           }
 
-          currentY = snapToGrid(captionY + 14.0);
+          currentY = linesToDraw.isNotEmpty ? captionY + kRowHeight : captionY;
         } else {
-          final double compositeHeight = imgHeight + totalTextHeight + 20.0;
-          final int rowsNeeded = ((compositeHeight + 14.0) / kRowHeight).ceil();
-          final double totalBlockHeight = rowsNeeded * kRowHeight;
+          final int imgRowsNeeded = math.max(1, (imgHeight / kRowHeight).ceil());
+          final double imgBlockHeight = imgRowsNeeded * kRowHeight;
+          final double totalBlockHeight = imgBlockHeight + totalTextHeight;
 
           if (currentY + totalBlockHeight > kMaxY) {
             advanceToNextColumn();
             x = kColumnsX[colIndex];
           }
 
+          // Bottom-align image flush against the bottom grid line of its displaced rows
+          final double imgY = currentY + (imgBlockHeight - imgHeight);
+
           activeCommands.add(DrawImageCommand(
             url: targetUrl,
             x: x,
-            y: currentY,
+            y: imgY,
             width: kColumnWidth,
             height: imgHeight,
             fit: 'contain',
           ));
 
-          double captionY = currentY + imgHeight + 16.0;
+          // Caption begins strictly on the grid line directly below the image block
+          double captionY = currentY + imgBlockHeight;
           for (final line in linesToDraw) {
+            if (captionY + captionStep > kMaxY) {
+              advanceToNextColumn();
+              x = kColumnsX[colIndex];
+              captionY = currentY;
+            }
             activeCommands.add(DrawTextCommand(
               text: line,
               x: x,
@@ -515,45 +598,45 @@ class PublisherLayoutEngine {
               color: '#1a1a1a',
               textAlign: 'left',
             ));
-            captionY += textLeadingStep;
+            captionY += captionStep;
           }
 
-          currentY += totalBlockHeight;
+          currentY = linesToDraw.isNotEmpty ? captionY + kRowHeight : captionY;
         }
 
         currentPageTextParts.add('{{TEMPLATE_1: $targetUrl | $caption}}');
         continue;
       }
 
-      double fontSize = 28.0;
+      // 4. Text, Heading, and Bullet Blocks
+      double fontSize = 40.0;
       String fontFamily = 'Arimo';
       bool isBold = false;
-      double step = kRowHeight;
 
       if (block.type == LayoutBlockType.h1) {
-        fontSize = 42.0;
+        fontSize = 60.0;
         fontFamily = 'Anton';
         isBold = false;
-        step = 56.0;
       } else if (block.type == LayoutBlockType.h2) {
-        fontSize = 36.0;
+        fontSize = 46.0;
         fontFamily = 'Anton';
         isBold = false;
-        step = 48.0;
       } else if (block.type == LayoutBlockType.h3) {
-        fontSize = 28.0;
+        fontSize = 40.0;
         fontFamily = 'Anton';
         isBold = false;
-        step = kRowHeight;
       } else {
-        fontSize = 28.0;
+        fontSize = 40.0;
         fontFamily = 'Arimo';
         isBold = false;
-        step = kRowHeight;
       }
 
+      // Every line advances by an exact multiple of kRowHeight (H1 = 98px, all others = 49px)
+      final double step = gridStepForFontSize(fontSize);
+
       final isBullet = block.type == LayoutBlockType.bullet;
-      final textToWrap = isBullet ? '    ${block.content}' : block.content;
+      final visualContent = _toVisualDisplayText(block.content);
+      final textToWrap = isBullet ? '    $visualContent' : visualContent;
 
       final linesToDraw = FontMetrics.wrapWords(
         textToWrap,
@@ -568,7 +651,7 @@ class PublisherLayoutEngine {
       for (int i = 0; i < linesToDraw.length; i++) {
         final line = linesToDraw[i];
 
-        if (currentY + fontSize > kMaxY) {
+        if (currentY + step > kMaxY) {
           if (currentParagraphRenderedLines.isNotEmpty) {
             currentPageTextParts.add(currentParagraphRenderedLines.join(' '));
             currentParagraphRenderedLines.clear();
@@ -634,19 +717,24 @@ class PublisherLayoutEngine {
         currentParagraphRenderedLines.add(line);
       }
 
-      currentY = snapToGrid(currentY + 14.0);
+      // Advance by 1 full blank grid row after each text/heading block unless suppressed by {{NO_GAP}}
+      final bool suppressTrailingRow =
+      (bIdx + 1 < blocks.length && blocks[bIdx + 1].type == LayoutBlockType.noGap);
+      if (!suppressTrailingRow) {
+        currentY += kRowHeight;
+      }
 
-      if (currentParagraphRenderedLines.isNotEmpty) {
+      if (block.content.trim().isNotEmpty) {
         if (block.type == LayoutBlockType.h1) {
-          currentPageTextParts.add('# ${currentParagraphRenderedLines.join(" ")}');
+          currentPageTextParts.add('# ${block.content}');
         } else if (block.type == LayoutBlockType.h2) {
-          currentPageTextParts.add('## ${currentParagraphRenderedLines.join(" ")}');
+          currentPageTextParts.add('## ${block.content}');
         } else if (block.type == LayoutBlockType.h3) {
-          currentPageTextParts.add('### ${currentParagraphRenderedLines.join(" ")}');
+          currentPageTextParts.add('### ${block.content}');
         } else if (block.type == LayoutBlockType.bullet) {
-          currentPageTextParts.add('* ${currentParagraphRenderedLines.join(" ")}');
+          currentPageTextParts.add('* ${block.content}');
         } else {
-          currentPageTextParts.add(currentParagraphRenderedLines.join(' '));
+          currentPageTextParts.add(block.content);
         }
       }
     }

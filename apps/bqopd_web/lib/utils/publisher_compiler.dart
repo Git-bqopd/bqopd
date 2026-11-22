@@ -10,15 +10,30 @@ import 'unsaved_fanzine_registry.dart';
 /// bakes deterministic static HTML for instant reading, and offloads heavy rasterization
 /// and Cloud Storage uploads to Cloud Functions.
 class PublisherCompiler {
-  /// Prepares raw markdown text by expanding shorthand asset tags (e.g. {{1|img01|Caption}})
-  /// and resolving wiki shortcodes to absolute URLs.
+  /// Builds an optional dimension suffix (` | WxH` or ` | ratio=R`) from an image metadata map
+  /// so [PublisherLayoutEngine] preserves the image's natural aspect ratio without stretching.
+  static String _buildDimensionSuffix(Map<String, dynamic> img) {
+    final num? w = img['width'] as num?;
+    final num? h = img['height'] as num?;
+    if (w != null && h != null && w > 0 && h > 0) {
+      return ' | ${w.toInt()}x${h.toInt()}';
+    }
+    final num? ratio = img['aspectRatio'] as num?;
+    if (ratio != null && ratio > 0) {
+      return ' | ratio=${ratio.toDouble().toStringAsFixed(4)}';
+    }
+    return '';
+  }
+
+  /// Prepares raw markdown text by expanding shorthand asset tags (e.g. {{img01}}, {{1|img01|Caption}})
+  /// with their stored natural dimensions and resolving wiki shortcodes to absolute URLs.
   static Future<String> prepareTextForCompilation({
     required String fanzineId,
     required String text,
   }) async {
     final uid = getCurrentUserId() ?? 'system_web';
 
-    // 1. Fetch user images first to map template shortcodes to absolute URLs
+    // 1. Fetch user images first to map template shortcodes to absolute URLs and natural dimensions
     List<Map<String, dynamic>> userImages = [];
     try {
       final imagesRes = await fsQuery('images', 'uploaderId', '==', jsonEncode(uid), '');
@@ -42,21 +57,25 @@ class PublisherCompiler {
       return aT.toString().compareTo(bT.toString());
     });
 
-    final Map<String, String> shortNameMap = {};
+    final Map<String, String> shortNameUrlMap = {};
+    final Map<String, String> shortNameDimSuffixMap = {};
     for (int i = 0; i < folioImages.length; i++) {
       final img = folioImages[i];
       final String fileUrl = img['fileUrl'] ?? img['gridUrl'] ?? '';
       if (fileUrl.isNotEmpty) {
         final String shortName = "img${(i + 1).toString().padLeft(2, '0')}";
-        shortNameMap[shortName] = fileUrl;
+        shortNameUrlMap[shortName] = fileUrl;
+        shortNameDimSuffixMap[shortName] = _buildDimensionSuffix(img);
       }
     }
 
     String processedText = text;
+
+    // 2. Expand composite template shorthands (e.g. {{1|img01|Caption}} or {{1|img01|5|Caption}})
     final templateRegex = RegExp(r'(?:\{\{|\[\[)(\d+)\|([^|]+)\|(.*?)(?:\}\}|\]\])');
     processedText = processedText.replaceAllMapped(templateRegex, (match) {
       final templateNum = match.group(1);
-      final imgShortCode = match.group(2)?.trim() ?? '';
+      final imgShortCode = match.group(2)?.trim().toLowerCase() ?? '';
       final rest = match.group(3)?.trim() ?? '';
       var captionText = rest;
       String? rowOffset;
@@ -75,8 +94,8 @@ class PublisherCompiler {
         }
       }
 
-      if (shortNameMap.containsKey(imgShortCode)) {
-        final absoluteUrl = shortNameMap[imgShortCode];
+      if (shortNameUrlMap.containsKey(imgShortCode)) {
+        final absoluteUrl = shortNameUrlMap[imgShortCode];
         if (rowOffset != null) {
           return '{{TEMPLATE_$templateNum:$absoluteUrl | row=$rowOffset | $captionText}}';
         } else {
@@ -84,6 +103,19 @@ class PublisherCompiler {
         }
       }
       return match.group(0)!;
+    });
+
+    // 3. Expand standalone shorthand image tokens (e.g. {{img01}} / [[img01]]) with natural dimensions
+    shortNameUrlMap.forEach((shortName, absoluteUrl) {
+      final dimSuffix = shortNameDimSuffixMap[shortName] ?? '';
+      final regexShort = RegExp(
+        r'(?:\{\{|\[\[)\s*' + RegExp.escape(shortName) + r'\s*(?:\}\}|\]\])',
+        caseSensitive: false,
+      );
+      processedText = processedText.replaceAll(
+        regexShort,
+        '{{IMAGE: $absoluteUrl$dimSuffix}}',
+      );
     });
 
     return await resolveAndReplaceShortcodes(

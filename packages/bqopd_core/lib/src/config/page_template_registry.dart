@@ -12,16 +12,16 @@ class PageTemplateRegistry {
     'text': PageBlockDefinition(
       id: 'text',
       name: 'Paragraph Text',
-      description: 'Standard justified body text flowing through columns.',
+      description: 'Standard justified 40px Arimo body text flowing through columns on the 49px baseline grid.',
       syntaxExample: 'Plain markdown paragraph text.',
       requiredFields: ['content'],
     ),
 
-    // Header Level 1 (Impact / Banner Title)
+    // Header Level 1 (Anton / Banner Title)
     'h1': PageBlockDefinition(
       id: 'h1',
       name: 'Heading 1',
-      description: 'Top-level 42px Impact bold heading.',
+      description: 'Top-level 60px Anton heading (occupies 2 baseline rows / 98px per line).',
       syntaxExample: '# ARTICLE TITLE',
       requiredFields: ['content'],
     ),
@@ -30,7 +30,7 @@ class PageTemplateRegistry {
     'h2': PageBlockDefinition(
       id: 'h2',
       name: 'Heading 2',
-      description: 'Section-level 36px Impact bold heading.',
+      description: 'Section-level 46px Anton heading (occupies 1 baseline row / 49px per line).',
       syntaxExample: '## Section Subheading',
       requiredFields: ['content'],
     ),
@@ -39,7 +39,7 @@ class PageTemplateRegistry {
     'h3': PageBlockDefinition(
       id: 'h3',
       name: 'Heading 3',
-      description: 'Minor 28px Impact bold heading.',
+      description: 'Minor 40px Anton heading (occupies 1 baseline row / 49px per line).',
       syntaxExample: '### Category Subheading',
       requiredFields: ['content'],
     ),
@@ -48,9 +48,17 @@ class PageTemplateRegistry {
     'bullet': PageBlockDefinition(
       id: 'bullet',
       name: 'Bullet Point',
-      description: 'Indented list item marked with an asterisk or hyphen.',
+      description: 'Indented 40px Arimo list item marked with an asterisk or hyphen.',
       syntaxExample: '* Contributor Name',
       requiredFields: ['content'],
+    ),
+
+    // Horizontal Divider Rule
+    'horizontal_rule': PageBlockDefinition(
+      id: 'horizontal_rule',
+      name: 'Horizontal Divider Rule',
+      description: 'Full-column-width horizontal divider stroke occupying 1 baseline row (49px).',
+      syntaxExample: '---',
     ),
 
     // Column Break Control
@@ -65,7 +73,7 @@ class PageTemplateRegistry {
     'image': PageBlockDefinition(
       id: 'image',
       name: 'Column Image Asset',
-      description: 'Full-width column image scaled to match its natural aspect ratio.',
+      description: 'Full-width column image scaled to match its natural aspect ratio, bottom-aligned to the 49px baseline grid.',
       syntaxExample: '{{IMAGE: https://example.com/scan.jpg | ratio=0.625}} or {{IMAGE: url | 608x972}}',
       requiredFields: ['url'],
       optionalFields: ['width', 'height', 'aspectRatio', 'ratio'],
@@ -75,7 +83,7 @@ class PageTemplateRegistry {
     'template_1': PageBlockDefinition(
       id: 'template_1',
       name: 'Composite Image & Caption',
-      description: 'Embedded image scaled to natural aspect ratio with auto-wrapping caption text and optional row offset.',
+      description: 'Embedded image scaled to natural aspect ratio (bottom-aligned to grid) with auto-wrapping 40px Arimo caption text and optional row offset.',
       syntaxExample: '{{TEMPLATE_1: url | row=5 | 608x972 | Caption text}} or {{1|img01|Caption}}',
       requiredFields: ['url', 'caption'],
       optionalFields: ['row', 'width', 'height', 'aspectRatio', 'ratio'],
@@ -110,7 +118,7 @@ class PageTemplateRegistry {
     'basic_text': PageTemplateDefinition(
       id: 'basic_text',
       name: '3-Column Publisher Page',
-      description: 'A 2000x3200 3-column canvas designed for continuous markdown and letters flow.',
+      description: 'A 2000x3200 3-column canvas on a strict 63-row (49px) baseline grid designed for continuous markdown and letters flow.',
       width: 2000,
       height: 3200,
       aspectRatio: 0.625,
@@ -125,6 +133,7 @@ class PageTemplateRegistry {
         'h2',
         'h3',
         'bullet',
+        'horizontal_rule',
         'column_break',
         'image',
         'template_1',
@@ -134,6 +143,8 @@ class PageTemplateRegistry {
         'columnWidth': 608,
         'columnXOffsets': [33, 696, 1359],
         'usableColumnHeight': 3087,
+        'rowHeight': 49,
+        'rowsPerColumn': 63,
       },
     ),
 

@@ -54,13 +54,13 @@ if not firebase_admin._apps:
   firebase_admin.initialize_app()
 
 # ---------------------------------------------------------------------------
-# Layout and Baseline Grid Constants (Matching 2000x3200 Template Standard)
+# Layout and Baseline Grid Constants (Matching 2000x3200 / 63-Row Template)
 # ---------------------------------------------------------------------------
 
 PAGE_WIDTH = 2000
 PAGE_HEIGHT = 3200
 GRID_TOP = 33
-ROW_HEIGHT = 42
+ROW_HEIGHT = 49
 MAX_Y = 3120
 COLUMNS_X = [33, 696, 1359]
 COL_WIDTH = 608
@@ -462,9 +462,9 @@ def get_font_path_candidates(
   """Generates an ordered list of candidate paths prioritizing actual bundled Google Fonts.
 
   Exact bundled filenames:
-    - Anton-Regular.ttf
-    - Arimo-VariableFont_wght.ttf
-    - Arimo-Italic-VariableFont_wght.ttf
+  - Anton-Regular.ttf
+  - Arimo-VariableFont_wght.ttf
+  - Arimo-Italic-VariableFont_wght.ttf
   """
   candidates: List[str] = []
   f_lower = font_family.lower()
@@ -601,6 +601,16 @@ def snap_to_grid(y: float) -> float:
   return float(GRID_TOP + (rows * ROW_HEIGHT))
 
 
+def grid_step_for_font_size(font_size: float) -> float:
+  """Returns the strict grid-multiple vertical advance for a line of font_size.
+
+  Any font taller than ROW_HEIGHT (49px) occupies the exact integer number of
+  baseline rows required (e.g. 60px H1 -> 2 rows = 98px; 40-46px -> 1 row = 49px).
+  """
+  rows = max(1, math.ceil(font_size / float(ROW_HEIGHT)))
+  return float(rows * ROW_HEIGHT)
+
+
 def hex_to_rgb(
     hex_str: Optional[str], default: Tuple[int, int, int] = (0, 0, 0)
 ) -> Tuple[int, int, int]:
@@ -666,13 +676,17 @@ def calculate_image_draw_height(
     img_obj: Optional[Image.Image] = None,
     fallback_aspect_ratio: float = STANDARD_ASPECT_RATIO,
 ) -> int:
-  """Calculates proportional height of an image scaled to COL_WIDTH without vertical compression."""
+  """Calculates proportional height of an image scaled to COL_WIDTH without distortion.
+
+  Prefers the actual downloaded image's pixel dimensions when available so
+  rendered images never stretch even if markdown metadata was missing or stale.
+  """
+  if img_obj and img_obj.width > 0 and img_obj.height > 0:
+    return int(round(COL_WIDTH * (img_obj.height / float(img_obj.width))))
   if aspect_ratio is not None and aspect_ratio > 0:
     return int(round(COL_WIDTH / aspect_ratio))
   if width is not None and height is not None and width > 0 and height > 0:
     return int(round(COL_WIDTH * (height / width)))
-  if img_obj and img_obj.width > 0 and img_obj.height > 0:
-    return int(round(COL_WIDTH * (img_obj.height / float(img_obj.width))))
   return int(round(COL_WIDTH / fallback_aspect_ratio))
 
 
@@ -768,6 +782,8 @@ def upload_three_webp_scales(
 def rasterize_display_sheet(sheet: Dict[str, Any]) -> Tuple[Image.Image, str, str]:
   """Executes pre-calculated DrawCommands on a 2000x3200 canvas without making layout decisions.
 
+  Preserves natural aspect ratio (contain scaling, bottom-aligned within the allocated
+  bounding box) so remote images are never stretched.
   Returns canvas, extractedText, and extractedTextHtml.
   """
   width = int(sheet.get("width", PAGE_WIDTH))
@@ -821,23 +837,30 @@ def rasterize_display_sheet(sheet: Dict[str, Any]) -> Tuple[Image.Image, str, st
           width=stroke_w,
       )
 
-    # 3. Image Command (Remote Images and Placeholders)
+    # 3. Image Command (Natural-Aspect-Ratio, Bottom-Aligned Remote Images)
     elif c_type == "image":
       url = str(cmd.get("url", "")).strip()
-      x = int(float(cmd.get("x", 0.0)))
-      y = int(float(cmd.get("y", 0.0)))
-      w = int(float(cmd.get("width", COL_WIDTH)))
+      x = int(round(float(cmd.get("x", 0.0))))
+      y = int(round(float(cmd.get("y", 0.0))))
+      w = int(round(float(cmd.get("width", COL_WIDTH))))
       h_cmd = float(cmd.get("height", 0.0) or 0.0)
 
       img_obj = download_remote_image(url) if url else None
       if h_cmd > 0:
-        h = int(h_cmd)
+        h = int(round(h_cmd))
       else:
         h = calculate_image_draw_height(img_obj=img_obj)
 
-      if img_obj:
-        resized = img_obj.resize((w, h), Image.Resampling.LANCZOS)
-        canvas.paste(resized, (x, y))
+      if img_obj and img_obj.width > 0 and img_obj.height > 0 and w > 0 and h > 0:
+        # Scale proportionally to fit within (w, h) without any stretching,
+        # bottom-aligned flush against (y + h) and horizontally centered if needed.
+        scale = min(w / float(img_obj.width), h / float(img_obj.height))
+        target_w = max(1, int(round(img_obj.width * scale)))
+        target_h = max(1, int(round(img_obj.height * scale)))
+        resized = img_obj.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        paste_x = x + (w - target_w) // 2
+        paste_y = y + (h - target_h)
+        canvas.paste(resized, (paste_x, paste_y))
       else:
         ctx.rectangle(
             [x, y, x + w, y + h],
@@ -864,7 +887,7 @@ def rasterize_display_sheet(sheet: Dict[str, Any]) -> Tuple[Image.Image, str, st
       x = float(cmd.get("x", 0.0))
       y = float(cmd.get("y", 0.0))
       font_family = str(cmd.get("fontFamily", "Arimo"))
-      font_size = int(float(cmd.get("fontSize", 28.0)))
+      font_size = int(float(cmd.get("fontSize", 40.0)))
       is_bold = bool(cmd.get("isBold", False))
       is_italic = bool(cmd.get("isItalic", False))
       color = hex_to_rgb(cmd.get("color", "#1a1a1a"), default=(26, 26, 26))
@@ -955,10 +978,13 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
     image_regex = r"^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$"
     template_regex = r"^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$"
     col_break_regex = r"^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$"
+    no_gap_regex = r"^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$"
+    hr_regex = r"^(?:-{3,}|\*{3,}|_{3,})$"
 
     m_img = re.match(image_regex, p_text, flags=re.IGNORECASE)
     m_tmpl = re.match(template_regex, p_text, flags=re.IGNORECASE)
     m_cb = re.match(col_break_regex, p_text, flags=re.IGNORECASE)
+    m_ng = re.match(no_gap_regex, p_text, flags=re.IGNORECASE)
 
     if m_img:
       raw_arg = m_img.group(1).strip() if m_img.group(1) else ""
@@ -1005,6 +1031,10 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
       blocks.append({"type": "column_break"})
     elif m_cb or p_text.lower() in ("column-break", "column_break"):
       blocks.append({"type": "column_break"})
+    elif m_ng:
+      blocks.append({"type": "no_gap"})
+    elif re.match(hr_regex, p_text):
+      blocks.append({"type": "horizontal_rule", "raw": p_text})
     elif p_text.startswith("### "):
       blocks.append(
           {"type": "h3", "content": p_text[4:].strip(), "raw": p_text}
@@ -1039,6 +1069,7 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
         or clean_line.startswith("- ")
         or clean_line.startswith("{{")
         or clean_line.startswith("[[")
+        or re.match(r"^(?:-{3,}|\*{3,}|_{3,})$", clean_line)
     ):
       commit_paragraph()
       current_paragraph = clean_line
@@ -1056,7 +1087,11 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
 def render_publisher_pages_internal(
     raw_text: str,
 ) -> List[Tuple[Image.Image, str]]:
-  """Lays out and rasterizes markdown text across 2000x3200 3-column canvases in Pillow with Anton & Arimo."""
+  """Lays out and rasterizes markdown text across 2000x3200 3-column canvases in Pillow.
+
+  Operates on the strict 63-row (49px) baseline grid with Anton (60/46/40),
+  Arimo (40), and bottom-aligned natural-aspect-ratio images.
+  """
   pages_results: List[Tuple[Image.Image, str]] = []
   blocks = parse_markdown_to_blocks(raw_text)
 
@@ -1081,12 +1116,29 @@ def render_publisher_pages_internal(
     if col_index >= 3:
       finalize_current_page()
 
-  for block in blocks:
+  for b_idx, block in enumerate(blocks):
     b_type = block.get("type")
+
+    if b_type == "no_gap":
+      continue
 
     if b_type == "column_break":
       if current_y > GRID_TOP:
         advance_to_next_column()
+      continue
+
+    if b_type == "horizontal_rule":
+      if current_y + float(ROW_HEIGHT) > MAX_Y:
+        advance_to_next_column()
+      x = COLUMNS_X[col_index]
+      rule_y = current_y + (float(ROW_HEIGHT) / 2.0)
+      ctx.line(
+          [x, rule_y, x + COL_WIDTH, rule_y],
+          fill=(0, 0, 0),
+          width=3,
+      )
+      current_y += float(ROW_HEIGHT)
+      current_page_text_parts.append("---")
       continue
 
     if b_type == "image":
@@ -1099,17 +1151,15 @@ def render_publisher_pages_internal(
           img_obj=img_obj,
       )
 
-      min_margin_bottom = 14
-      rows_needed = math.ceil(
-          (draw_height + min_margin_bottom) / float(ROW_HEIGHT)
-      )
+      rows_needed = max(1, math.ceil(draw_height / float(ROW_HEIGHT)))
       total_image_block_height = int(rows_needed * ROW_HEIGHT)
 
       if current_y + total_image_block_height > MAX_Y:
         advance_to_next_column()
 
       x = COLUMNS_X[col_index]
-      y = int(current_y)
+      # Bottom-align image flush against the bottom grid line of its displaced rows
+      y = int(round(current_y + (total_image_block_height - draw_height)))
 
       if img_obj:
         resized_img = img_obj.resize(
@@ -1152,10 +1202,11 @@ def render_publisher_pages_internal(
           img_obj=img_obj,
       )
 
-      font_caption = get_font("Arimo", 24, bold=False)
+      caption_font_size = 40
+      font_caption = get_font("Arimo", caption_font_size, bold=False)
+      caption_step = grid_step_for_font_size(float(caption_font_size))  # 49.0px
       lines_to_draw = wrap_text_words(caption, font_caption, COL_WIDTH)
-      text_leading_step = 24.0 * 1.4
-      total_text_height = len(lines_to_draw) * text_leading_step + 12.0
+      total_text_height = len(lines_to_draw) * caption_step
 
       x = COLUMNS_X[col_index]
 
@@ -1175,79 +1226,91 @@ def render_publisher_pages_internal(
           resized = img_obj.resize(
               (COL_WIDTH, img_height), Image.Resampling.LANCZOS
           )
-          active_canvas.paste(resized, (x, int(target_y_top)))
+          active_canvas.paste(resized, (x, int(round(target_y_top))))
         else:
           ctx.rectangle(
               [
                   x,
-                  int(target_y_top),
+                  int(round(target_y_top)),
                   x + COL_WIDTH,
-                  int(target_y_top + img_height),
+                  int(round(target_y_top + img_height)),
               ],
               fill=(243, 244, 246),
           )
 
-        caption_y = target_y_top + img_height + 16.0
+        caption_y = float(target_y_bottom)
         for line in lines_to_draw:
+          if caption_y + caption_step > MAX_Y:
+            advance_to_next_column()
+            x = COLUMNS_X[col_index]
+            caption_y = current_y
           ctx.text((x, caption_y), line, font=font_caption, fill=(26, 26, 26))
-          caption_y += text_leading_step
-        current_y = snap_to_grid(caption_y + 14.0)
+          caption_y += caption_step
+        current_y = (
+            caption_y + float(ROW_HEIGHT) if lines_to_draw else caption_y
+        )
       else:
-        composite_height = img_height + total_text_height + 20.0
-        rows_needed = math.ceil((composite_height + 14.0) / float(ROW_HEIGHT))
-        total_block_height = rows_needed * ROW_HEIGHT
+        img_rows_needed = max(1, math.ceil(img_height / float(ROW_HEIGHT)))
+        img_block_height = int(img_rows_needed * ROW_HEIGHT)
+        total_block_height = img_block_height + total_text_height
 
         if current_y + total_block_height > MAX_Y:
           advance_to_next_column()
           x = COLUMNS_X[col_index]
 
+        # Bottom-align image flush against the bottom grid line of its displaced rows
+        img_y = int(round(current_y + (img_block_height - img_height)))
+
         if img_obj:
           resized = img_obj.resize(
               (COL_WIDTH, img_height), Image.Resampling.LANCZOS
           )
-          active_canvas.paste(resized, (x, int(current_y)))
+          active_canvas.paste(resized, (x, img_y))
         else:
           ctx.rectangle(
-              [x, int(current_y), x + COL_WIDTH, int(current_y + img_height)],
+              [x, img_y, x + COL_WIDTH, img_y + img_height],
               fill=(243, 244, 246),
           )
 
-        caption_y = current_y + img_height + 16.0
+        caption_y = current_y + float(img_block_height)
         for line in lines_to_draw:
+          if caption_y + caption_step > MAX_Y:
+            advance_to_next_column()
+            x = COLUMNS_X[col_index]
+            caption_y = current_y
           ctx.text((x, caption_y), line, font=font_caption, fill=(26, 26, 26))
-          caption_y += text_leading_step
-        current_y += float(total_block_height)
+          caption_y += caption_step
+        current_y = (
+            caption_y + float(ROW_HEIGHT) if lines_to_draw else caption_y
+        )
 
       current_page_text_parts.append(
           block.get("raw") or f"{{{{TEMPLATE_1: {target_url} | {caption}}}}}"
       )
 
     else:
-      font_size = 28
+      font_size = 40
       font_family = "Arimo"
       is_bold = False
-      step = float(ROW_HEIGHT)
 
       if b_type == "h1":
-        font_size = 42
+        font_size = 60
         font_family = "Anton"
         is_bold = False
-        step = 56.0
       elif b_type == "h2":
-        font_size = 36
+        font_size = 46
         font_family = "Anton"
         is_bold = False
-        step = 48.0
       elif b_type == "h3":
-        font_size = 28
+        font_size = 40
         font_family = "Anton"
         is_bold = False
-        step = float(ROW_HEIGHT)
       else:
-        font_size = 28
+        font_size = 40
         font_family = "Arimo"
         is_bold = False
-        step = float(ROW_HEIGHT)
+
+      step = grid_step_for_font_size(float(font_size))
 
       font = get_font(font_family, font_size, bold=is_bold)
       content_str = block.get("content", "")
@@ -1258,7 +1321,7 @@ def render_publisher_pages_internal(
       current_paragraph_lines: List[str] = []
 
       for i, line in enumerate(lines_to_draw):
-        if current_y + font_size > MAX_Y:
+        if current_y + step > MAX_Y:
           if current_paragraph_lines:
             current_page_text_parts.append(" ".join(current_paragraph_lines))
             current_paragraph_lines = []
@@ -1284,7 +1347,12 @@ def render_publisher_pages_internal(
         current_y += step
         current_paragraph_lines.append(line)
 
-      current_y = snap_to_grid(current_y + 14.0)
+      # Advance by 1 full blank grid row after each text/heading block unless suppressed by {{NO_GAP}}
+      suppress_trailing_row = (
+          b_idx + 1 < len(blocks) and blocks[b_idx + 1].get("type") == "no_gap"
+      )
+      if not suppress_trailing_row:
+        current_y += float(ROW_HEIGHT)
 
       if current_paragraph_lines:
         if b_type == "h1":
@@ -1333,9 +1401,9 @@ def check_server_fonts(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   tests = {}
   for family, sz, bold, name in [
-      ("Anton", 42, False, "Anton_42"),
-      ("Arimo", 36, True, "Arimo_Bold_36"),
-      ("Arimo", 28, False, "Arimo_28"),
+      ("Anton", 60, False, "Anton_60"),
+      ("Anton", 46, False, "Anton_46"),
+      ("Arimo", 40, False, "Arimo_40"),
   ]:
     f_obj = get_font(family, sz, bold=bold)
     source = _font_resolved_sources.get(
@@ -1974,9 +2042,9 @@ def set_user_roles(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   Requires caller to possess admin custom claim (`req.auth.token['admin'] == True`).
   Updates:
-    1. Firebase Auth custom claims on the target user
-    2. The `roles/{uid}` Firestore document mirror (for Settings UI display)
-    3. The append-only `audit_log` collection
+  1. Firebase Auth custom claims on the target user
+  2. The `roles/{uid}` Firestore document mirror (for Settings UI display)
+  3. The append-only `audit_log` collection
   """
   if not req.auth:
     raise https_fn.HttpsError(

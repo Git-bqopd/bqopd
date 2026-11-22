@@ -29,12 +29,29 @@ dynamic _processValue(dynamic v) {
   return v;
 }
 
-/// Resolves the mapping of "img01", "img02" etc. to their actual URLs for a given fanzine
-/// and replaces any occurrences of [[imgXX]] or {{imgXX}} in the text with {{IMAGE: url}}.
+/// Builds an optional dimension suffix (` | WxH` or ` | ratio=R`) from an image or page metadata map
+/// so [PublisherLayoutEngine] preserves the image's natural aspect ratio without stretching.
+String _buildDimensionSuffix(Map<String, dynamic>? meta) {
+  if (meta == null) return '';
+  final num? w = meta['width'] as num?;
+  final num? h = meta['height'] as num?;
+  if (w != null && h != null && w > 0 && h > 0) {
+    return ' | ${w.toInt()}x${h.toInt()}';
+  }
+  final num? ratio = meta['aspectRatio'] as num?;
+  if (ratio != null && ratio > 0) {
+    return ' | ratio=${ratio.toDouble().toStringAsFixed(4)}';
+  }
+  return '';
+}
+
+/// Resolves the mapping of "img01", "img02" etc. to their actual URLs and natural dimensions
+/// for a given fanzine and replaces any occurrences of [[imgXX]] or {{imgXX}} in the text
+/// with {{IMAGE: url | WxH}}.
 ///
 /// EXTENDED: Also scans for potential fanzine shortcodes (e.g. {{NCbqopdQ}} or [[NCbqopdQ]]),
-/// resolves their cover images from Firestore or the local temporary memory registry,
-/// and swaps them with the appropriate {{IMAGE: coverUrl}} layout tag in-place.
+/// resolves their cover images and dimensions from Firestore or the local temporary memory registry,
+/// and swaps them with the appropriate {{IMAGE: coverUrl | WxH}} layout tag in-place.
 Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async {
   if (fanzineId.isEmpty || text.isEmpty) return text;
   try {
@@ -49,6 +66,8 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
         'gridUrl': p.gridUrl,
         'listUrl': p.listUrl,
         'pageNumber': p.pageNumber,
+        'width': p.width,
+        'height': p.height,
       }).toList();
     } else {
       final pagesRes = await fsQuery('fanzines/$fanzineId/pages', '', '', '', 'pageNumber');
@@ -115,9 +134,15 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
                 data['id'] = imgDoc['id'];
                 allImagesMap[imageId] = data;
               } else {
+                final matchedPage = pagesList.firstWhere(
+                      (p) => p['imageId'] == imageId,
+                  orElse: () => {},
+                );
                 allImagesMap[imageId] = {
                   'id': imageId,
-                  'fileUrl': pagesList.firstWhere((p) => p['imageId'] == imageId, orElse: () => {})['imageUrl'] ?? '',
+                  'fileUrl': matchedPage['imageUrl'] ?? '',
+                  if (matchedPage['width'] != null) 'width': matchedPage['width'],
+                  if (matchedPage['height'] != null) 'height': matchedPage['height'],
                   'timestamp': DateTime.now().millisecondsSinceEpoch,
                 };
               }
@@ -151,20 +176,21 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
       return (a['id'] ?? '').toString().compareTo((b['id'] ?? '').toString());
     });
 
-    // 3. Replace each local imgXX shortname with the correct IMAGE tag format
+    // 3. Replace each local imgXX shortname with the correct IMAGE tag format + natural dimensions
     String processedText = text;
     for (int i = 0; i < images.length; i++) {
       final img = images[i];
       final String? fileUrl = img['fileUrl'] ?? img['gridUrl'] ?? img['imageUrl'];
       if (fileUrl != null && fileUrl.isNotEmpty) {
         final String shortName = "img${(i + 1).toString().padLeft(2, '0')}";
+        final String dimSuffix = _buildDimensionSuffix(img);
 
         // Robust case-insensitive replace supporting both [[img01]] and {{img01}} with optional spaces
         final regexShort = RegExp(
           r'(?:\{\{|\[\[)\s*' + RegExp.escape(shortName) + r'\s*(?:\}\}|\]\])',
           caseSensitive: false,
         );
-        processedText = processedText.replaceAll(regexShort, "{{IMAGE: $fileUrl}}");
+        processedText = processedText.replaceAll(regexShort, "{{IMAGE: $fileUrl$dimSuffix}}");
       }
     }
 
@@ -188,7 +214,7 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
     }
 
     if (candidates.isNotEmpty) {
-      final Map<String, String> resolvedCovers = {};
+      final Map<String, String> resolvedCoverTags = {};
       final List<Future<void>> fzFetches = [];
 
       for (final code in candidates) {
@@ -202,7 +228,7 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
               if (scData['type'] == 'fanzine') {
                 final targetFanzineId = scData['contentId'] as String?;
                 if (targetFanzineId != null && targetFanzineId.isNotEmpty) {
-                  // Attempt to load the fanzine's cover image
+                  // Attempt to load the fanzine's cover image and natural dimensions
                   if (UnsavedFanzineRegistry.fanzines.containsKey(targetFanzineId)) {
                     final pgs = UnsavedFanzineRegistry.pages[targetFanzineId] ?? [];
                     if (pgs.isNotEmpty) {
@@ -214,7 +240,11 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
                       );
                       final coverUrl = firstPage.gridUrl ?? firstPage.imageUrl;
                       if (coverUrl != null && coverUrl.isNotEmpty) {
-                        resolvedCovers[code] = coverUrl;
+                        final dimSuffix = _buildDimensionSuffix({
+                          'width': firstPage.width,
+                          'height': firstPage.height,
+                        });
+                        resolvedCoverTags[code] = '{{IMAGE: $coverUrl$dimSuffix}}';
                       }
                     }
                   } else {
@@ -223,20 +253,18 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
                     if (fzDoc['exists'] == true) {
                       final fzData = fzDoc['data'] as Map<String, dynamic>? ?? {};
                       final gridCoverImage = fzData['gridCoverImage'] as String?;
-                      if (gridCoverImage != null && gridCoverImage.isNotEmpty) {
-                        resolvedCovers[code] = gridCoverImage;
-                      } else {
-                        // Grab cover from the first page in the subcollection
-                        final pagesRes = await fsQuery('fanzines/$targetFanzineId/pages', '', '', '', 'pageNumber');
-                        final List pagesList = jsonDecode(pagesRes) as List;
-                        if (pagesList.isNotEmpty) {
-                          final firstPage = pagesList.first;
-                          final data = firstPage['data'] as Map<String, dynamic>;
-                          final url = data['gridUrl'] ?? data['thumbnailUrl'] ?? data['imageUrl'];
-                          if (url != null && url.toString().isNotEmpty) {
-                            resolvedCovers[code] = url.toString();
-                          }
-                        }
+                      final pagesRes = await fsQuery('fanzines/$targetFanzineId/pages', '', '', '', 'pageNumber');
+                      final List targetPagesList = jsonDecode(pagesRes) as List;
+                      Map<String, dynamic>? firstPageData;
+                      if (targetPagesList.isNotEmpty) {
+                        firstPageData = targetPagesList.first['data'] as Map<String, dynamic>?;
+                      }
+                      final url = (gridCoverImage != null && gridCoverImage.isNotEmpty)
+                          ? gridCoverImage
+                          : (firstPageData?['gridUrl'] ?? firstPageData?['thumbnailUrl'] ?? firstPageData?['imageUrl'])?.toString();
+                      if (url != null && url.isNotEmpty) {
+                        final dimSuffix = _buildDimensionSuffix(firstPageData);
+                        resolvedCoverTags[code] = '{{IMAGE: $url$dimSuffix}}';
                       }
                     }
                   }
@@ -251,19 +279,18 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
                 final fzId = firstFz['id'] as String;
                 final fzData = firstFz['data'] as Map<String, dynamic>? ?? {};
                 final gridCoverImage = fzData['gridCoverImage'] as String?;
-                if (gridCoverImage != null && gridCoverImage.isNotEmpty) {
-                  resolvedCovers[code] = gridCoverImage;
-                } else {
-                  final pagesRes = await fsQuery('fanzines/$fzId/pages', '', '', '', 'pageNumber');
-                  final List pagesList = jsonDecode(pagesRes) as List;
-                  if (pagesList.isNotEmpty) {
-                    final firstPage = pagesList.first;
-                    final data = firstPage['data'] as Map<String, dynamic>;
-                    final url = data['gridUrl'] ?? data['thumbnailUrl'] ?? data['imageUrl'];
-                    if (url != null && url.toString().isNotEmpty) {
-                      resolvedCovers[code] = url.toString();
-                    }
-                  }
+                final pagesRes = await fsQuery('fanzines/$fzId/pages', '', '', '', 'pageNumber');
+                final List targetPagesList = jsonDecode(pagesRes) as List;
+                Map<String, dynamic>? firstPageData;
+                if (targetPagesList.isNotEmpty) {
+                  firstPageData = targetPagesList.first['data'] as Map<String, dynamic>?;
+                }
+                final url = (gridCoverImage != null && gridCoverImage.isNotEmpty)
+                    ? gridCoverImage
+                    : (firstPageData?['gridUrl'] ?? firstPageData?['thumbnailUrl'] ?? firstPageData?['imageUrl'])?.toString();
+                if (url != null && url.isNotEmpty) {
+                  final dimSuffix = _buildDimensionSuffix(firstPageData);
+                  resolvedCoverTags[code] = '{{IMAGE: $url$dimSuffix}}';
                 }
               }
             }
@@ -274,10 +301,10 @@ Future<String> resolveAndReplaceShortcodes(String fanzineId, String text) async 
       await Future.wait(fzFetches);
 
       // Perform clean inline replacements for all successfully resolved fanzine cover images
-      resolvedCovers.forEach((code, coverUrl) {
+      resolvedCoverTags.forEach((code, imageTag) {
         processedText = processedText
-            .replaceAll("[[$code]]", "{{IMAGE: $coverUrl}}")
-            .replaceAll("{{$code}}", "{{IMAGE: $coverUrl}}");
+            .replaceAll("[[$code]]", imageTag)
+            .replaceAll("{{$code}}", imageTag);
       });
     }
 

@@ -1,0 +1,303 @@
+import 'package:bqopd_core/bqopd_core.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('PublisherLayoutEngine — 63-Row (49px) Baseline Grid Geometry', () {
+    test('divides usable column height into exactly 63 rows of 49px', () {
+      expect(PublisherLayoutEngine.kGridTop, equals(33.0));
+      expect(PublisherLayoutEngine.kMaxY, equals(3120.0));
+      expect(PublisherLayoutEngine.kUsableColumnHeight, equals(3087.0));
+      expect(PublisherLayoutEngine.kRowHeight, equals(49.0));
+      expect(
+        PublisherLayoutEngine.kUsableColumnHeight /
+            PublisherLayoutEngine.kRowHeight,
+        equals(63.0),
+      );
+    });
+
+    test('calculates strict grid-multiple row steps for every font size', () {
+      expect(PublisherLayoutEngine.gridStepForFontSize(40.0), equals(49.0));
+      expect(PublisherLayoutEngine.gridStepForFontSize(46.0), equals(49.0));
+      expect(PublisherLayoutEngine.gridStepForFontSize(49.0), equals(49.0));
+      expect(PublisherLayoutEngine.gridStepForFontSize(60.0), equals(98.0));
+    });
+
+    test('fits exactly 63 body-text lines in Column 1 before overflowing to Column 2', () {
+      // Build a single continuous paragraph long enough to wrap past 63 lines
+      // at 40px Arimo inside a 608px column.
+      final longParagraph = List.generate(
+        400,
+            (i) => 'word${i.toString().padLeft(3, '0')}',
+      ).join(' ');
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_grid_63',
+        rawMarkdown: longParagraph,
+        includeChrome: false,
+      );
+
+      expect(displayList.pages, isNotEmpty);
+      final page1 = displayList.pages.first;
+      expect(page1.metadata['baselineRowHeight'], equals(49.0));
+      expect(page1.metadata['rowsPerColumn'], equals(63));
+
+      final textCmds = page1.commands.whereType<DrawTextCommand>().toList();
+      final col1Cmds = textCmds
+          .where((c) => c.x == PublisherLayoutEngine.kColumnsX[0])
+          .toList();
+      final col2Cmds = textCmds
+          .where((c) => c.x == PublisherLayoutEngine.kColumnsX[1])
+          .toList();
+
+      // Column 1 must hold exactly 63 rows (y = 33.0 .. 3071.0)
+      expect(col1Cmds, hasLength(63));
+      expect(col1Cmds.first.y, equals(33.0));
+      expect(col1Cmds.last.y, equals(33.0 + (62 * 49.0))); // 3071.0
+      expect(col1Cmds.last.y + 49.0, equals(PublisherLayoutEngine.kMaxY));
+
+      // Line 64 must overflow cleanly to the top of Column 2
+      expect(col2Cmds, isNotEmpty);
+      expect(col2Cmds.first.y, equals(33.0));
+
+      // Every single text command must sit strictly on a 49px grid line
+      for (final cmd in textCmds) {
+        expect(cmd.fontFamily, equals('Arimo'));
+        expect(cmd.fontSize, equals(40.0));
+        expect(
+          (cmd.y - PublisherLayoutEngine.kGridTop) %
+              PublisherLayoutEngine.kRowHeight,
+          closeTo(0.0, 0.001),
+        );
+      }
+    });
+  });
+
+  group('PublisherLayoutEngine — Typography & Strict Grid Alignment', () {
+    test('assigns Anton 60/46/40 for headings and Arimo 40 for body/bullets on strict 49px grid', () {
+      const markdown = '''
+# FIRST HEADLINE THAT WRAPS ACROSS TWO FULL LINES IN COLUMN ONE
+
+## Section Subheading Level Two
+
+### Minor Heading Level Three
+
+Standard body paragraph text flowing cleanly on the baseline grid.
+
+- Bullet point item on the grid
+''';
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_typography',
+        rawMarkdown: markdown,
+        includeChrome: false,
+      );
+
+      final cmds = displayList.pages.first.commands
+          .whereType<DrawTextCommand>()
+          .toList();
+
+      final h1Cmds = cmds.where((c) => c.fontSize == 60.0).toList();
+      final h2Cmds = cmds.where((c) => c.fontSize == 46.0).toList();
+      final h3Cmds = cmds
+          .where((c) => c.fontSize == 40.0 && c.fontFamily == 'Anton')
+          .toList();
+      final bodyAndBulletCmds = cmds
+          .where((c) => c.fontSize == 40.0 && c.fontFamily == 'Arimo')
+          .toList();
+
+      // Verify H1 is Anton 60px and wraps across 2+ lines stepping by 98px (2 rows)
+      expect(h1Cmds.length, greaterThanOrEqualTo(2));
+      for (final c in h1Cmds) {
+        expect(c.fontFamily, equals('Anton'));
+      }
+      expect(h1Cmds[0].y, equals(33.0));
+      expect(h1Cmds[1].y, equals(33.0 + 98.0)); // 131.0
+
+      // Verify H2 is Anton 46px
+      expect(h2Cmds, isNotEmpty);
+      for (final c in h2Cmds) {
+        expect(c.fontFamily, equals('Anton'));
+      }
+
+      // Verify H3 is Anton 40px
+      expect(h3Cmds, isNotEmpty);
+
+      // Verify Body and Bullet are Arimo 40px
+      expect(bodyAndBulletCmds, isNotEmpty);
+
+      // Verify every single line across all block types lands strictly on a 49px grid line
+      for (final cmd in cmds) {
+        expect(
+          (cmd.y - PublisherLayoutEngine.kGridTop) %
+              PublisherLayoutEngine.kRowHeight,
+          closeTo(0.0, 0.001),
+          reason: 'Line "${cmd.text}" at y=${cmd.y} must align to 49px grid',
+        );
+      }
+    });
+
+    test('moves a 2-row H1 (98px) to the next column when only 1 row remains at Row 63', () {
+      final filler = List.generate(31, (i) => 'Line$i').join('\n\n');
+      final markdown = '$filler\n\n# TOP';
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_h1_overflow',
+        rawMarkdown: markdown,
+        includeChrome: false,
+      );
+
+      final cmds = displayList.pages.first.commands
+          .whereType<DrawTextCommand>()
+          .toList();
+      final h1 = cmds.firstWhere((c) => c.fontSize == 60.0);
+
+      // Only 1 row (49px) remained at Row 63, so 2-row H1 (98px) must move to Column 2 top
+      expect(h1.x, equals(PublisherLayoutEngine.kColumnsX[1]));
+      expect(h1.y, equals(PublisherLayoutEngine.kGridTop));
+    });
+
+    test('renders --- horizontal rule occupying 1 exact 49px baseline row', () {
+      const markdown = '''
+First letter paragraph
+
+---
+
+Second letter paragraph
+''';
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_horizontal_rule',
+        rawMarkdown: markdown,
+        includeChrome: false,
+      );
+
+      final page = displayList.pages.first;
+      final textCmds = page.commands.whereType<DrawTextCommand>().toList();
+      final ruleCmds = page.commands.whereType<DrawRuleCommand>().toList();
+
+      expect(textCmds, hasLength(2));
+      expect(ruleCmds, hasLength(1));
+
+      // Row 1 (y = 33.0): First letter paragraph
+      // Row 2 (y = 82.0): Blank row after paragraph
+      // Row 3 (y = 131.0): Horizontal rule centered at 131.0 + 24.5 = 155.5
+      // Row 4 (y = 180.0): Second letter paragraph
+      final rule = ruleCmds.single;
+      expect(rule.x1, equals(33.0));
+      expect(rule.x2, equals(33.0 + 608.0));
+      expect(rule.y1, closeTo(33.0 + (2 * 49.0) + 24.5, 0.001));
+      expect(rule.y2, closeTo(rule.y1, 0.001));
+      expect(rule.strokeColor, equals('#000000'));
+      expect(rule.strokeWidth, equals(3.0));
+
+      expect(textCmds[0].y, equals(33.0));
+      expect(textCmds[1].y, equals(33.0 + (3 * 49.0))); // 180.0
+    });
+  });
+
+  group('PublisherLayoutEngine — Bottom-Aligned Natural-Aspect-Ratio Images', () {
+    test('preserves natural aspect ratio and bottom-aligns square, landscape, and portrait images', () {
+      const markdown = '''
+{{IMAGE: https://example.com/square.jpg | 1000x1000}}
+
+After square
+
+{{COLUMN_BREAK}}
+
+{{IMAGE: https://example.com/landscape.jpg | 1600x900}}
+
+After landscape
+
+{{COLUMN_BREAK}}
+
+{{IMAGE: https://example.com/portrait.jpg | 1000x1600}}
+
+After portrait
+''';
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_images',
+        rawMarkdown: markdown,
+        includeChrome: false,
+      );
+
+      final page = displayList.pages.first;
+      final imgCmds = page.commands.whereType<DrawImageCommand>().toList();
+      final textCmds = page.commands.whereType<DrawTextCommand>().toList();
+
+      expect(imgCmds, hasLength(3));
+      expect(textCmds, hasLength(3));
+
+      // 1. Square (1000x1000 -> 608x608, ceil(608/49) = 13 rows = 637px)
+      final squareImg = imgCmds[0];
+      expect(squareImg.width, equals(608.0));
+      expect(squareImg.height, closeTo(608.0, 0.01));
+      expect(squareImg.y, closeTo(33.0 + (637.0 - 608.0), 0.01)); // 62.0
+      expect(squareImg.y + squareImg.height, closeTo(33.0 + 13 * 49.0, 0.01));
+      expect(textCmds[0].y, closeTo(33.0 + 13 * 49.0, 0.01));
+
+      // 2. Landscape (1600x900 -> 608x342, ceil(342/49) = 7 rows = 343px)
+      final landImg = imgCmds[1];
+      expect(landImg.width, equals(608.0));
+      expect(landImg.height, closeTo(342.0, 0.01));
+      expect(landImg.y, closeTo(33.0 + (343.0 - 342.0), 0.01)); // 34.0
+      expect(landImg.y + landImg.height, closeTo(33.0 + 7 * 49.0, 0.01));
+      expect(textCmds[1].y, closeTo(33.0 + 7 * 49.0, 0.01));
+
+      // 3. Portrait (1000x1600 -> 608x972.8, ceil(972.8/49) = 20 rows = 980px)
+      final portImg = imgCmds[2];
+      expect(portImg.width, equals(608.0));
+      expect(portImg.height, closeTo(972.8, 0.01));
+      expect(portImg.y, closeTo(33.0 + (980.0 - 972.8), 0.01)); // 40.2
+      expect(portImg.y + portImg.height, closeTo(33.0 + 20 * 49.0, 0.01));
+      expect(textCmds[2].y, closeTo(33.0 + 20 * 49.0, 0.01));
+    });
+
+    test('renders Template 1 image bottom-aligned with 40px Arimo caption on the next grid line', () {
+      const markdown =
+          '{{TEMPLATE_1: https://example.com/photo.jpg | 1000x1000 | Caption line for template one}}';
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_template_1',
+        rawMarkdown: markdown,
+        includeChrome: false,
+      );
+
+      final page = displayList.pages.first;
+      final img = page.commands.whereType<DrawImageCommand>().single;
+      final captions = page.commands.whereType<DrawTextCommand>().toList();
+
+      expect(img.width, equals(608.0));
+      expect(img.height, closeTo(608.0, 0.01));
+      expect(img.y + img.height, closeTo(33.0 + 13 * 49.0, 0.01));
+
+      expect(captions, isNotEmpty);
+      expect(captions.first.fontFamily, equals('Arimo'));
+      expect(captions.first.fontSize, equals(40.0));
+      expect(captions.first.y, closeTo(img.y + img.height, 0.01));
+
+      for (final cap in captions) {
+        expect(
+          (cap.y - PublisherLayoutEngine.kGridTop) %
+              PublisherLayoutEngine.kRowHeight,
+          closeTo(0.0, 0.001),
+        );
+      }
+    });
+  });
+
+  group('PageDisplayList & PageTemplateRegistry defaults', () {
+    test('uses 40px default font size on DrawTextCommand and 49px/63-row registry metadata', () {
+      const cmd = DrawTextCommand(text: 'Hello', x: 33.0, y: 33.0);
+      expect(cmd.fontSize, equals(40.0));
+
+      final fromMap = DrawTextCommand.fromMap({'type': 'text', 'text': 'Hi'});
+      expect(fromMap.fontSize, equals(40.0));
+
+      final basicText = PageTemplateRegistry.getTemplate('basic_text');
+      expect(basicText?.metadata['rowHeight'], equals(49));
+      expect(basicText?.metadata['rowsPerColumn'], equals(63));
+      expect(basicText?.allowedBlockIds, contains('horizontal_rule'));
+    });
+  });
+}

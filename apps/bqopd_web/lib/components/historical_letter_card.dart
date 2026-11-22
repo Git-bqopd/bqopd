@@ -12,6 +12,7 @@ class HistoricalLetterEntry {
   final String fanzineTitle;
   final String? volume;
   final String? issue;
+  final String? wholeNumber;
   final String? fanzineShortCode;
   final String? coverImageUrl;
   final String? publishedDate;
@@ -30,6 +31,7 @@ class HistoricalLetterEntry {
     required this.fanzineTitle,
     this.volume,
     this.issue,
+    this.wholeNumber,
     this.fanzineShortCode,
     this.coverImageUrl,
     this.publishedDate,
@@ -52,6 +54,7 @@ class HistoricalLetterEntry {
       fanzineTitle: (contextMap['fanzineTitle'] ?? 'Untitled Fanzine').toString(),
       volume: contextMap['volume']?.toString(),
       issue: contextMap['issue']?.toString(),
+      wholeNumber: (contextMap['wholeNumber'] ?? contextMap['wholeNum'])?.toString(),
       fanzineShortCode: contextMap['shortCode']?.toString(),
       coverImageUrl: contextMap['coverImageUrl']?.toString(),
       publishedDate: commentData['historicalDate']?.toString(),
@@ -66,6 +69,17 @@ class HistoricalLetterEntry {
     );
   }
 
+  /// Formats the publication header title with only the whole number in parentheses
+  /// (e.g., `'Batman'` + `'200'` -> `'Batman (200)'`).
+  String get formattedTitleWithWholeNumber {
+    final cleanTitle = fanzineTitle.trim();
+    final cleanWhole = wholeNumber?.trim() ?? '';
+    if (cleanWhole.isNotEmpty) {
+      return '$cleanTitle ($cleanWhole)';
+    }
+    return cleanTitle;
+  }
+
   /// Converts this letter entry into a clean structured Markdown block matching
   /// the 3-column publisher template layout seen in the historical magazines.
   String toPublisherMarkdown() {
@@ -75,19 +89,15 @@ class HistoricalLetterEntry {
       buffer.writeln('{{IMAGE: $coverImageUrl}}');
       buffer.writeln();
     }
-    // 2. Publication Title & Volume/Issue
-    buffer.writeln(fanzineTitle);
-    final volIssueParts = <String>[];
-    if (volume != null && volume!.isNotEmpty) volIssueParts.add('Volume $volume');
-    if (issue != null && issue!.isNotEmpty) volIssueParts.add('Issue $issue');
-    if (volIssueParts.isNotEmpty) {
-      buffer.writeln(volIssueParts.join(', '));
-    }
-    // 3. Published Date
+    // 2. Row 1: Publication Title with whole number in parentheses (H3 -> Anton 40px)
+    buffer.writeln('### $formattedTitleWithWholeNumber');
+    buffer.writeln('{{NO_GAP}}');
+
+    // 3. Row 2: Published Date as its own separate paragraph row (Arimo 40px)
     if (publishedDate != null && publishedDate!.isNotEmpty) {
       buffer.writeln(publishedDate);
+      buffer.writeln('{{NO_GAP}}');
     }
-    buffer.writeln();
     // 4. Letter Scan Image
     if (pageImageUrl != null && pageImageUrl!.isNotEmpty) {
       buffer.writeln('{{IMAGE: $pageImageUrl}}');
@@ -116,7 +126,7 @@ class HistoricalLetterEntry {
     return buffer.toString();
   }
 
-  /// Resolves missing assets (cover image, publication date, volume, issue, scan page image)
+  /// Resolves missing assets (cover image, publication date, volume, issue, wholeNumber, scan page image)
   /// by querying Firestore documents asynchronously.
   static Future<HistoricalLetterEntry> resolveComplete({
     required Map<String, dynamic> rawComment,
@@ -126,6 +136,7 @@ class HistoricalLetterEntry {
     String resolvedTitle = entry.fanzineTitle;
     String? resolvedVolume = entry.volume;
     String? resolvedIssue = entry.issue;
+    String? resolvedWholeNumber = entry.wholeNumber;
     String? resolvedCover = entry.coverImageUrl;
     String? resolvedPubDate = entry.publishedDate;
     String? resolvedShortCode = entry.fanzineShortCode;
@@ -146,13 +157,14 @@ class HistoricalLetterEntry {
       } catch (_) {}
     }
 
-    // 2. Resolve parent fanzine metadata (cover, title, volume, issue, published date)
+    // 2. Resolve parent fanzine metadata (cover, title, volume, issue, wholeNumber, published date)
     if (entry.fanzineId.isNotEmpty) {
       if (UnsavedFanzineRegistry.fanzines.containsKey(entry.fanzineId)) {
         final fz = UnsavedFanzineRegistry.fanzines[entry.fanzineId]!;
         resolvedTitle = fz.title;
         resolvedVolume ??= fz.volume;
         resolvedIssue ??= fz.issue;
+        resolvedWholeNumber ??= fz.wholeNumber;
         resolvedShortCode = fz.shortCode;
         resolvedPubDate ??= fz.publishedDate;
         final pgs = UnsavedFanzineRegistry.pages[entry.fanzineId] ?? [];
@@ -168,6 +180,7 @@ class HistoricalLetterEntry {
             resolvedTitle = fzData['title'] ?? resolvedTitle;
             resolvedVolume ??= fzData['volume']?.toString();
             resolvedIssue ??= fzData['issue']?.toString();
+            resolvedWholeNumber ??= (fzData['wholeNumber'] ?? fzData['wholeNum'])?.toString();
             resolvedShortCode ??= fzData['shortCode'];
             resolvedPubDate ??= fzData['publishedDate'];
             resolvedCover ??= fzData['gridCoverImage'];
@@ -191,6 +204,7 @@ class HistoricalLetterEntry {
       fanzineTitle: resolvedTitle,
       volume: resolvedVolume,
       issue: resolvedIssue,
+      wholeNumber: resolvedWholeNumber,
       fanzineShortCode: resolvedShortCode,
       coverImageUrl: resolvedCover,
       publishedDate: resolvedPubDate,
@@ -238,7 +252,9 @@ class _HistoricalLetterCardState extends State<HistoricalLetterCard> {
     super.initState();
     _activeEntry = component.entry;
     if (component.autoResolveMissing &&
-        (_activeEntry.coverImageUrl == null || _activeEntry.pageImageUrl == null)) {
+        (_activeEntry.coverImageUrl == null ||
+            _activeEntry.pageImageUrl == null ||
+            _activeEntry.wholeNumber == null)) {
       _resolveMetadata();
     }
   }
@@ -249,7 +265,9 @@ class _HistoricalLetterCardState extends State<HistoricalLetterCard> {
     if (oldComponent.entry.commentId != component.entry.commentId) {
       _activeEntry = component.entry;
       if (component.autoResolveMissing &&
-          (_activeEntry.coverImageUrl == null || _activeEntry.pageImageUrl == null)) {
+          (_activeEntry.coverImageUrl == null ||
+              _activeEntry.pageImageUrl == null ||
+              _activeEntry.wholeNumber == null)) {
         _resolveMetadata();
       }
     }
@@ -272,6 +290,7 @@ class _HistoricalLetterCardState extends State<HistoricalLetterCard> {
             'fanzineTitle': _activeEntry.fanzineTitle,
             'volume': _activeEntry.volume,
             'issue': _activeEntry.issue,
+            'wholeNumber': _activeEntry.wholeNumber,
             'shortCode': _activeEntry.fanzineShortCode,
             'coverImageUrl': _activeEntry.coverImageUrl,
           }
@@ -335,7 +354,7 @@ class _HistoricalLetterCardState extends State<HistoricalLetterCard> {
   }
 
   Component _buildRow2FanzineTitle() {
-    final title = _activeEntry.fanzineTitle;
+    final displayTitle = _activeEntry.formattedTitleWithWholeNumber;
     final fzLink = _activeEntry.fanzineShortCode != null && _activeEntry.fanzineShortCode!.isNotEmpty
         ? '/${_activeEntry.fanzineShortCode}'
         : null;
@@ -363,7 +382,7 @@ class _HistoricalLetterCardState extends State<HistoricalLetterCard> {
         ),
         if (fzLink != null)
           a(
-            [Component.text(title)],
+            [Component.text(displayTitle)],
             href: fzLink,
             classes: 'hover:underline',
             attributes: const {
@@ -373,7 +392,7 @@ class _HistoricalLetterCardState extends State<HistoricalLetterCard> {
           )
         else
           h3(
-            [Component.text(title)],
+            [Component.text(displayTitle)],
             attributes: const {
               'style': 'font-size: 16px; font-weight: 900; color: #111; margin: 0;'
             },

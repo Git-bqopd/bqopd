@@ -30,9 +30,6 @@ function _loadExternalScriptOnce(id, src) {
         var script = existing || document.createElement('script');
         script.id = id;
         script.async = true;
-        // Temporarily mask AMD `window.define` (injected by DDC require.js in `jaspr serve`)
-        // so UMD bundles like firebase-storage-compat.js and firebase-functions-compat.js
-        // attach directly to `window.firebase` instead of registering as dormant AMD modules.
         var savedDefine = window.define;
         try { window.define = undefined; } catch (_) {}
         function restoreDefine() {
@@ -335,21 +332,55 @@ function getScratchMeasureCtx() {
     return _scratchMeasureCtx;
 }
 
+function _extractImgDimensionsJS(rawParams) {
+    let width = null, height = null, ratio = null;
+    const dimMatch = /(\d+)\s*[xX]\s*(\d+)/.exec(rawParams);
+    if (dimMatch) {
+        width = parseFloat(dimMatch[1]);
+        height = parseFloat(dimMatch[2]);
+    }
+    const wMatch = /width=(\d+(?:\.\d+)?)/i.exec(rawParams);
+    if (wMatch) width = parseFloat(wMatch[1]);
+    const hMatch = /height=(\d+(?:\.\d+)?)/i.exec(rawParams);
+    if (hMatch) height = parseFloat(hMatch[1]);
+    const rMatch = /(?:ratio|aspectRatio)=(\d+(?:\.\d+)?)/i.exec(rawParams);
+    if (rMatch) ratio = parseFloat(rMatch[1]);
+    if (ratio === null && width && height && height > 0) {
+        ratio = width / height;
+    }
+    return { width, height, aspectRatio: ratio };
+}
+
+function _toVisualDisplayTextJS(raw) {
+    if (!raw) return raw;
+    let cleaned = raw.replace(/\[\[(.*?)\]\]/g, (_, inner) => {
+        const pipeIdx = inner.indexOf('|');
+        return (pipeIdx >= 0 ? inner.substring(0, pipeIdx) : inner).trim();
+    });
+    cleaned = cleaned.replace(/\*\*(.+?)\*\*/g, '$1');
+    return cleaned;
+}
+
 window.measurePublisherPages = (text) => {
     if (!text || typeof text !== 'string' || !text.trim()) {
         return 0;
     }
 
     const GRID_TOP = 33;
-    const ROW_HEIGHT = 42;
+    const ROW_HEIGHT = 49;
     const colWidth = 608;
     const maxY = 3120;
     const ctx = getScratchMeasureCtx();
 
-    function snapToGrid(y) {
-        if (y <= GRID_TOP) return GRID_TOP;
-        const rows = Math.ceil((y - GRID_TOP) / ROW_HEIGHT);
-        return GRID_TOP + (rows * ROW_HEIGHT);
+    function gridStepForFontSize(fontSize) {
+        const rows = Math.max(1, Math.ceil(fontSize / ROW_HEIGHT));
+        return rows * ROW_HEIGHT;
+    }
+
+    function calcImageHeight(dims) {
+        if (dims && dims.aspectRatio && dims.aspectRatio > 0) return colWidth / dims.aspectRatio;
+        if (dims && dims.width && dims.height && dims.width > 0 && dims.height > 0) return colWidth * (dims.height / dims.width);
+        return colWidth / 0.625;
     }
 
     let pageCount = 0;
@@ -373,7 +404,7 @@ window.measurePublisherPages = (text) => {
         for (let word of words) {
             const testLine = currentLine ? currentLine + " " + word : word;
             if (ctx.measureText(testLine).width > colWidth) {
-                lines.push(currentLine);
+                if (currentLine) lines.push(currentLine);
                 currentLine = word;
             } else {
                 currentLine = testLine;
@@ -391,19 +422,27 @@ window.measurePublisherPages = (text) => {
         const pText = currentParagraph.trim();
         if (!pText) return;
 
-        const imageRegex = /^\{\{IMAGE(?::\s*(.*?))?\}\}$/i;
-        const templateRegex = /^\{\{TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)\}\}$/i;
+        const imageRegex = /^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$/i;
+        const templateRegex = /^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$/i;
         const colBreakRegex = /^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$/i;
+        const noGapRegex = /^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$/i;
+        const hrRegex = /^(?:-{3,}|\*{3,}|_{3,})$/;
 
         const match = imageRegex.exec(pText);
         const tMatch = templateRegex.exec(pText);
         const cbMatch = colBreakRegex.exec(pText);
+        const ngMatch = noGapRegex.exec(pText);
 
         if (match) {
-            blocks.push({ type: 'image', url: match[1] ? match[1].trim() : '' });
+            const rawArg = match[1] ? match[1].trim() : '';
+            const parts = rawArg.split('|');
+            const url = parts[0].trim();
+            const rawParams = parts.length > 1 ? parts.slice(1).join('|') : '';
+            blocks.push({ type: 'image', url: url, dims: _extractImgDimensionsJS(rawParams) });
         } else if (tMatch) {
             let targetRow = null;
-            let captionText = tMatch[3].trim();
+            const rest = tMatch[3].trim();
+            let captionText = rest;
             const rowMatch = /^row=(\d+)\s*\|\s*(.*)$/i.exec(captionText);
             if (rowMatch) {
                 targetRow = parseInt(rowMatch[1]);
@@ -415,21 +454,26 @@ window.measurePublisherPages = (text) => {
                 templateNum: parseInt(tMatch[1]),
                 url: tMatch[2].trim(),
                 content: captionText,
-                targetRow: targetRow
+                targetRow: targetRow,
+                dims: _extractImgDimensionsJS(rest)
             });
             blocks.push({ type: 'column_break' });
         } else if (cbMatch || pText.toLowerCase() === 'column-break' || pText.toLowerCase() === 'column_break') {
             blocks.push({ type: 'column_break' });
+        } else if (ngMatch) {
+            blocks.push({ type: 'no_gap' });
+        } else if (hrRegex.test(pText)) {
+            blocks.push({ type: 'horizontal_rule' });
         } else if (pText.startsWith('### ')) {
-            blocks.push({ type: 'h3', content: pText.substring(4).trim() });
+            blocks.push({ type: 'h3', content: pText.substring(4).trim(), raw: pText });
         } else if (pText.startsWith('## ')) {
-            blocks.push({ type: 'h2', content: pText.substring(3).trim() });
+            blocks.push({ type: 'h2', content: pText.substring(3).trim(), raw: pText });
         } else if (pText.startsWith('# ')) {
-            blocks.push({ type: 'h1', content: pText.substring(2).trim() });
+            blocks.push({ type: 'h1', content: pText.substring(2).trim(), raw: pText });
         } else if (pText.startsWith('* ') || pText.startsWith('- ')) {
-            blocks.push({ type: 'bullet', content: pText.substring(2).trim() });
+            blocks.push({ type: 'bullet', content: pText.substring(2).trim(), raw: pText });
         } else {
-            blocks.push({ type: 'text', content: pText });
+            blocks.push({ type: 'text', content: pText, raw: pText });
         }
         currentParagraph = "";
     }
@@ -438,7 +482,7 @@ window.measurePublisherPages = (text) => {
         const cleanLine = line.trim();
         if (cleanLine === "") {
             commitParagraph();
-        } else if (cleanLine.startsWith('# ') || cleanLine.startsWith('## ') || cleanLine.startsWith('### ') || cleanLine.startsWith('* ') || cleanLine.startsWith('- ') || cleanLine.startsWith('{{') || cleanLine.startsWith('[[')) {
+        } else if (cleanLine.startsWith('# ') || cleanLine.startsWith('## ') || cleanLine.startsWith('### ') || cleanLine.startsWith('* ') || cleanLine.startsWith('- ') || cleanLine.startsWith('{{') || cleanLine.startsWith('[[') || hrRegex.test(cleanLine)) {
             commitParagraph();
             currentParagraph = cleanLine;
             commitParagraph();
@@ -448,18 +492,28 @@ window.measurePublisherPages = (text) => {
     }
     commitParagraph();
 
-    for (let block of blocks) {
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        const block = blocks[bIdx];
+        if (block.type === 'no_gap') {
+            continue;
+        }
         if (block.type === 'column_break') {
             if (currentY > GRID_TOP) {
                 advanceToNextColumn();
             }
             continue;
         }
+        if (block.type === 'horizontal_rule') {
+            if (currentY + ROW_HEIGHT > maxY) {
+                advanceToNextColumn();
+            }
+            currentY += ROW_HEIGHT;
+            continue;
+        }
 
         if (block.type === 'image') {
-            const drawHeight = 400;
-            const minMarginBottom = 14;
-            const rowsNeeded = Math.ceil((drawHeight + minMarginBottom) / ROW_HEIGHT);
+            const drawHeight = calcImageHeight(block.dims);
+            const rowsNeeded = Math.max(1, Math.ceil(drawHeight / ROW_HEIGHT));
             const totalImageBlockHeight = rowsNeeded * ROW_HEIGHT;
 
             if (currentY + totalImageBlockHeight > maxY) {
@@ -467,12 +521,12 @@ window.measurePublisherPages = (text) => {
             }
             currentY += totalImageBlockHeight;
         } else if (block.type === 'template_block' && block.templateNum === 1) {
-            const imgHeight = 400;
-            const fontSize = 24;
+            const imgHeight = calcImageHeight(block.dims);
+            const fontSize = 40;
             const fontName = 'Arimo';
-            const linesToDraw = wrapText(block.content, fontSize, fontName, false);
-            const textLeadingStep = fontSize * 1.4;
-            const totalTextHeight = linesToDraw.length * textLeadingStep + 12;
+            const captionStep = gridStepForFontSize(fontSize);
+            const linesToDraw = wrapText(_toVisualDisplayTextJS(block.content), fontSize, fontName, false);
+            const totalTextHeight = linesToDraw.length * captionStep;
 
             if (block.targetRow !== null && block.targetRow !== undefined) {
                 let targetYBottom = GRID_TOP + block.targetRow * ROW_HEIGHT;
@@ -482,40 +536,60 @@ window.measurePublisherPages = (text) => {
                     targetYBottom = GRID_TOP + block.targetRow * ROW_HEIGHT;
                     targetYTop = targetYBottom - imgHeight;
                 }
-                currentY = snapToGrid(targetYTop + imgHeight + 16 + (linesToDraw.length * textLeadingStep) + 14);
+                let captionY = targetYBottom;
+                for (let line of linesToDraw) {
+                    if (captionY + captionStep > maxY) {
+                        advanceToNextColumn();
+                        captionY = currentY;
+                    }
+                    captionY += captionStep;
+                }
+                currentY = linesToDraw.length > 0 ? captionY + ROW_HEIGHT : captionY;
             } else {
-                const compositeBlockHeight = imgHeight + totalTextHeight + 20;
-                const rowsNeeded = Math.ceil((compositeBlockHeight + 14) / ROW_HEIGHT);
-                const totalBlockHeight = rowsNeeded * ROW_HEIGHT;
+                const imgRowsNeeded = Math.max(1, Math.ceil(imgHeight / ROW_HEIGHT));
+                const imgBlockHeight = imgRowsNeeded * ROW_HEIGHT;
+                const totalBlockHeight = imgBlockHeight + totalTextHeight;
                 if (currentY + totalBlockHeight > maxY) {
                     advanceToNextColumn();
                 }
-                currentY += totalBlockHeight;
+                let captionY = currentY + imgBlockHeight;
+                for (let line of linesToDraw) {
+                    if (captionY + captionStep > maxY) {
+                        advanceToNextColumn();
+                        captionY = currentY;
+                    }
+                    captionY += captionStep;
+                }
+                currentY = linesToDraw.length > 0 ? captionY + ROW_HEIGHT : captionY;
             }
         } else {
             let fontSize, fontName, bold = false;
-            let step = ROW_HEIGHT;
             if (block.type === 'h1') {
-                fontSize = 42; fontName = 'Anton'; bold = false; step = 56;
+                fontSize = 60; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h2') {
-                fontSize = 36; fontName = 'Anton'; bold = false; step = 48;
+                fontSize = 46; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h3') {
-                fontSize = 28; fontName = 'Anton'; bold = false; step = ROW_HEIGHT;
+                fontSize = 40; fontName = 'Anton'; bold = false;
             } else {
-                fontSize = 28; fontName = 'Arimo'; bold = false; step = ROW_HEIGHT;
+                fontSize = 40; fontName = 'Arimo'; bold = false;
             }
+            const step = gridStepForFontSize(fontSize);
 
             const isBullet = block.type === 'bullet';
-            const textToWrap = isBullet ? "    " + block.content : block.content;
+            const visualContent = _toVisualDisplayTextJS(block.content);
+            const textToWrap = isBullet ? "    " + visualContent : visualContent;
             const linesToDraw = wrapText(textToWrap, fontSize, fontName, bold);
 
             for (let i = 0; i < linesToDraw.length; i++) {
-                if (currentY + fontSize > maxY) {
+                if (currentY + step > maxY) {
                     advanceToNextColumn();
                 }
                 currentY += step;
             }
-            currentY = snapToGrid(currentY + 14);
+            const suppressTrailingRow = (bIdx + 1 < blocks.length && blocks[bIdx + 1].type === 'no_gap');
+            if (!suppressTrailingRow) {
+                currentY += ROW_HEIGHT;
+            }
         }
     }
 
@@ -530,15 +604,14 @@ globalThis.measurePublisherPages = window.measurePublisherPages;
 window.renderPublisherPages = async (text) => {
     const pagesResults = [];
     const GRID_TOP = 33;
-    const ROW_HEIGHT = 42;
+    const ROW_HEIGHT = 49;
     const columnsX = [33, 696, 1359];
     const colWidth = 608;
     const maxY = 3120;
 
-    function snapToGrid(y) {
-        if (y <= GRID_TOP) return GRID_TOP;
-        const rows = Math.ceil((y - GRID_TOP) / ROW_HEIGHT);
-        return GRID_TOP + (rows * ROW_HEIGHT);
+    function gridStepForFontSize(fontSize) {
+        const rows = Math.max(1, Math.ceil(fontSize / ROW_HEIGHT));
+        return rows * ROW_HEIGHT;
     }
 
     function initPageCanvas() {
@@ -572,7 +645,7 @@ window.renderPublisherPages = async (text) => {
         for (let word of words) {
             const testLine = currentLine ? currentLine + " " + word : word;
             if (ctx.measureText(testLine).width > colWidth) {
-                lines.push(currentLine);
+                if (currentLine) lines.push(currentLine);
                 currentLine = word;
             } else {
                 currentLine = testLine;
@@ -659,19 +732,27 @@ window.renderPublisherPages = async (text) => {
         const pText = currentParagraph.trim();
         if (!pText) return;
 
-        const imageRegex = /^\{\{IMAGE(?::\s*(.*?))?\}\}$/i;
-        const templateRegex = /^\{\{TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)\}\}$/i;
+        const imageRegex = /^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$/i;
+        const templateRegex = /^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$/i;
         const colBreakRegex = /^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$/i;
+        const noGapRegex = /^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$/i;
+        const hrRegex = /^(?:-{3,}|\*{3,}|_{3,})$/;
 
         const match = imageRegex.exec(pText);
         const tMatch = templateRegex.exec(pText);
         const cbMatch = colBreakRegex.exec(pText);
+        const ngMatch = noGapRegex.exec(pText);
 
         if (match) {
-            blocks.push({ type: 'image', url: match[1] ? match[1].trim() : '' });
+            const rawArg = match[1] ? match[1].trim() : '';
+            const parts = rawArg.split('|');
+            const url = parts[0].trim();
+            const rawParams = parts.length > 1 ? parts.slice(1).join('|') : '';
+            blocks.push({ type: 'image', url: url, dims: _extractImgDimensionsJS(rawParams) });
         } else if (tMatch) {
             let targetRow = null;
-            let captionText = tMatch[3].trim();
+            const rest = tMatch[3].trim();
+            let captionText = rest;
             const rowMatch = /^row=(\d+)\s*\|\s*(.*)$/i.exec(captionText);
             if (rowMatch) {
                 targetRow = parseInt(rowMatch[1]);
@@ -683,11 +764,16 @@ window.renderPublisherPages = async (text) => {
                 templateNum: parseInt(tMatch[1]),
                 url: tMatch[2].trim(),
                 content: captionText,
-                targetRow: targetRow
+                targetRow: targetRow,
+                dims: _extractImgDimensionsJS(rest)
             });
             blocks.push({ type: 'column_break' });
         } else if (cbMatch || pText.toLowerCase() === 'column-break' || pText.toLowerCase() === 'column_break') {
             blocks.push({ type: 'column_break' });
+        } else if (ngMatch) {
+            blocks.push({ type: 'no_gap' });
+        } else if (hrRegex.test(pText)) {
+            blocks.push({ type: 'horizontal_rule' });
         } else if (pText.startsWith('### ')) {
             blocks.push({ type: 'h3', content: pText.substring(4).trim(), raw: pText });
         } else if (pText.startsWith('## ')) {
@@ -706,7 +792,7 @@ window.renderPublisherPages = async (text) => {
         const cleanLine = line.trim();
         if (cleanLine === "") {
             commitParagraph();
-        } else if (cleanLine.startsWith('# ') || cleanLine.startsWith('## ') || cleanLine.startsWith('### ') || cleanLine.startsWith('* ') || cleanLine.startsWith('- ') || cleanLine.startsWith('{{') || cleanLine.startsWith('[[')) {
+        } else if (cleanLine.startsWith('# ') || cleanLine.startsWith('## ') || cleanLine.startsWith('### ') || cleanLine.startsWith('* ') || cleanLine.startsWith('- ') || cleanLine.startsWith('{{') || cleanLine.startsWith('[[') || hrRegex.test(cleanLine)) {
             commitParagraph();
             currentParagraph = cleanLine;
             commitParagraph();
@@ -716,11 +802,33 @@ window.renderPublisherPages = async (text) => {
     }
     commitParagraph();
 
-    for (let block of blocks) {
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        const block = blocks[bIdx];
+        if (block.type === 'no_gap') {
+            continue;
+        }
         if (block.type === 'column_break') {
             if (currentY > GRID_TOP) {
                 advanceToNextColumn();
             }
+            continue;
+        }
+        if (block.type === 'horizontal_rule') {
+            if (currentY + ROW_HEIGHT > maxY) {
+                advanceToNextColumn();
+            }
+            const x = columnsX[colIndex];
+            const ruleY = currentY + (ROW_HEIGHT / 2);
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(x, ruleY);
+            ctx.lineTo(x + colWidth, ruleY);
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#000000';
+            ctx.stroke();
+            ctx.restore();
+            currentY += ROW_HEIGHT;
+            currentPageTextParts.push('---');
             continue;
         }
 
@@ -730,36 +838,42 @@ window.renderPublisherPages = async (text) => {
             if (targetUrl && targetUrl.trim().length > 0) {
                 img = await loadImage(targetUrl);
             }
-            let drawHeight = 400;
+            let drawHeight = colWidth / 0.625;
             if (img && img.width > 0 && img.height > 0) {
                 drawHeight = colWidth * (img.height / img.width);
+            } else if (block.dims && block.dims.aspectRatio && block.dims.aspectRatio > 0) {
+                drawHeight = colWidth / block.dims.aspectRatio;
+            } else if (block.dims && block.dims.width && block.dims.height && block.dims.width > 0 && block.dims.height > 0) {
+                drawHeight = colWidth * (block.dims.height / block.dims.width);
             }
-            const minMarginBottom = 14;
-            const rowsNeeded = Math.ceil((drawHeight + minMarginBottom) / ROW_HEIGHT);
+            const rowsNeeded = Math.max(1, Math.ceil(drawHeight / ROW_HEIGHT));
             const totalImageBlockHeight = rowsNeeded * ROW_HEIGHT;
 
             if (currentY + totalImageBlockHeight > maxY) {
                 advanceToNextColumn();
             }
+            // Bottom-align image flush against the bottom grid line of its displaced rows
+            const drawY = currentY + (totalImageBlockHeight - drawHeight);
+
             if (img) {
-                ctx.drawImage(img, columnsX[colIndex], currentY, colWidth, drawHeight);
+                ctx.drawImage(img, columnsX[colIndex], drawY, colWidth, drawHeight);
             } else {
                 ctx.fillStyle = '#f3f4f6';
-                ctx.fillRect(columnsX[colIndex], currentY, colWidth, drawHeight);
+                ctx.fillRect(columnsX[colIndex], drawY, colWidth, drawHeight);
                 ctx.lineWidth = 4;
                 ctx.strokeStyle = '#d1d5db';
-                ctx.strokeRect(columnsX[colIndex] + 10, currentY + 10, colWidth - 20, drawHeight - 20);
+                ctx.strokeRect(columnsX[colIndex] + 10, drawY + 10, colWidth - 20, drawHeight - 20);
                 ctx.lineWidth = 2;
                 ctx.beginPath();
-                ctx.moveTo(columnsX[colIndex] + 10, currentY + 10);
-                ctx.lineTo(columnsX[colIndex] + colWidth - 10, currentY + drawHeight - 10);
-                ctx.moveTo(columnsX[colIndex] + colWidth - 10, currentY + 10);
-                ctx.lineTo(columnsX[colIndex] + 10, currentY + drawHeight - 10);
+                ctx.moveTo(columnsX[colIndex] + 10, drawY + 10);
+                ctx.lineTo(columnsX[colIndex] + colWidth - 10, drawY + drawHeight - 10);
+                ctx.moveTo(columnsX[colIndex] + colWidth - 10, drawY + 10);
+                ctx.lineTo(columnsX[colIndex] + 10, drawY + drawHeight - 10);
                 ctx.stroke();
                 ctx.font = 'bold 24px "Arimo", sans-serif';
                 ctx.fillStyle = '#9ca3af';
                 ctx.textAlign = 'center';
-                ctx.fillText('Image Asset Placeholder', columnsX[colIndex] + colWidth / 2, currentY + drawHeight / 2);
+                ctx.fillText('Image Asset Placeholder', columnsX[colIndex] + colWidth / 2, drawY + drawHeight / 2);
                 ctx.textAlign = 'left';
             }
             currentY += totalImageBlockHeight;
@@ -770,15 +884,19 @@ window.renderPublisherPages = async (text) => {
             if (targetUrl && targetUrl.trim().length > 0) {
                 img = await loadImage(targetUrl);
             }
-            let imgHeight = 400;
+            let imgHeight = colWidth / 0.625;
             if (img && img.width > 0 && img.height > 0) {
                 imgHeight = colWidth * (img.height / img.width);
+            } else if (block.dims && block.dims.aspectRatio && block.dims.aspectRatio > 0) {
+                imgHeight = colWidth / block.dims.aspectRatio;
+            } else if (block.dims && block.dims.width && block.dims.height && block.dims.width > 0 && block.dims.height > 0) {
+                imgHeight = colWidth * (block.dims.height / block.dims.width);
             }
-            const fontSize = 24;
+            const fontSize = 40;
             const fontName = 'Arimo';
-            const linesToDraw = wrapText(block.content, fontSize, fontName, false);
-            const textLeadingStep = fontSize * 1.4;
-            const totalTextHeight = linesToDraw.length * textLeadingStep + 12;
+            const captionStep = gridStepForFontSize(fontSize);
+            const linesToDraw = wrapText(_toVisualDisplayTextJS(block.content), fontSize, fontName, false);
+            const totalTextHeight = linesToDraw.length * captionStep;
 
             if (block.targetRow !== null && block.targetRow !== undefined) {
                 let targetYBottom = GRID_TOP + block.targetRow * ROW_HEIGHT;
@@ -794,59 +912,73 @@ window.renderPublisherPages = async (text) => {
                     ctx.fillStyle = '#f3f4f6';
                     ctx.fillRect(columnsX[colIndex], targetYTop, colWidth, imgHeight);
                 }
-                currentY = targetYTop + imgHeight + 16;
+                let captionY = targetYBottom;
                 ctx.font = `${fontSize}px "${fontName}", Arimo, sans-serif`;
                 ctx.fillStyle = '#1a1a1a';
                 for (let line of linesToDraw) {
-                    ctx.fillText(line, columnsX[colIndex], currentY + fontSize);
-                    currentY += textLeadingStep;
+                    if (captionY + captionStep > maxY) {
+                        advanceToNextColumn();
+                        captionY = currentY;
+                        ctx.font = `${fontSize}px "${fontName}", Arimo, sans-serif`;
+                        ctx.fillStyle = '#1a1a1a';
+                    }
+                    ctx.fillText(line, columnsX[colIndex], captionY + fontSize);
+                    captionY += captionStep;
                 }
-                currentY = snapToGrid(currentY + 14);
+                currentY = linesToDraw.length > 0 ? captionY + ROW_HEIGHT : captionY;
             } else {
-                const compositeBlockHeight = imgHeight + totalTextHeight + 20;
-                const rowsNeeded = Math.ceil((compositeBlockHeight + 14) / ROW_HEIGHT);
-                const totalBlockHeight = rowsNeeded * ROW_HEIGHT;
+                const imgRowsNeeded = Math.max(1, Math.ceil(imgHeight / ROW_HEIGHT));
+                const imgBlockHeight = imgRowsNeeded * ROW_HEIGHT;
+                const totalBlockHeight = imgBlockHeight + totalTextHeight;
                 if (currentY + totalBlockHeight > maxY) {
                     advanceToNextColumn();
                 }
+                const imgY = currentY + (imgBlockHeight - imgHeight);
                 if (img) {
-                    ctx.drawImage(img, columnsX[colIndex], currentY, colWidth, imgHeight);
+                    ctx.drawImage(img, columnsX[colIndex], imgY, colWidth, imgHeight);
                 } else {
                     ctx.fillStyle = '#f3f4f6';
-                    ctx.fillRect(columnsX[colIndex], currentY, colWidth, imgHeight);
+                    ctx.fillRect(columnsX[colIndex], imgY, colWidth, imgHeight);
                 }
-                let captionY = currentY + imgHeight + 16;
+                let captionY = currentY + imgBlockHeight;
                 ctx.font = `${fontSize}px "${fontName}", Arimo, sans-serif`;
                 ctx.fillStyle = '#1a1a1a';
                 for (let line of linesToDraw) {
+                    if (captionY + captionStep > maxY) {
+                        advanceToNextColumn();
+                        captionY = currentY;
+                        ctx.font = `${fontSize}px "${fontName}", Arimo, sans-serif`;
+                        ctx.fillStyle = '#1a1a1a';
+                    }
                     ctx.fillText(line, columnsX[colIndex], captionY + fontSize);
-                    captionY += textLeadingStep;
+                    captionY += captionStep;
                 }
-                currentY += totalBlockHeight;
+                currentY = linesToDraw.length > 0 ? captionY + ROW_HEIGHT : captionY;
             }
             currentPageTextParts.push(`{{TEMPLATE_1: ${targetUrl} | ${block.content}}}`);
         } else {
             let fontSize, fontName, bold = false;
-            let step = ROW_HEIGHT;
             if (block.type === 'h1') {
-                fontSize = 42; fontName = 'Anton'; bold = false; step = 56;
+                fontSize = 60; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h2') {
-                fontSize = 36; fontName = 'Anton'; bold = false; step = 48;
+                fontSize = 46; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h3') {
-                fontSize = 28; fontName = 'Anton'; bold = false; step = ROW_HEIGHT;
+                fontSize = 40; fontName = 'Anton'; bold = false;
             } else {
-                fontSize = 28; fontName = 'Arimo'; bold = false; step = ROW_HEIGHT;
+                fontSize = 40; fontName = 'Arimo'; bold = false;
             }
+            const step = gridStepForFontSize(fontSize);
 
             const isBullet = block.type === 'bullet';
-            const textToWrap = isBullet ? "    " + block.content : block.content;
+            const visualContent = _toVisualDisplayTextJS(block.content);
+            const textToWrap = isBullet ? "    " + visualContent : visualContent;
             const linesToDraw = wrapText(textToWrap, fontSize, fontName, bold);
             ctx.font = `${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
             ctx.fillStyle = '#1a1a1a';
             let currentParagraphRenderedLines = [];
             for (let i = 0; i < linesToDraw.length; i++) {
                 const line = linesToDraw[i];
-                if (currentY + fontSize > maxY) {
+                if (currentY + step > maxY) {
                     if (currentParagraphRenderedLines.length > 0) {
                         currentPageTextParts.push(currentParagraphRenderedLines.join(' '));
                         currentParagraphRenderedLines = [];
@@ -876,13 +1008,16 @@ window.renderPublisherPages = async (text) => {
                 currentY += step;
                 currentParagraphRenderedLines.push(line);
             }
-            currentY = snapToGrid(currentY + 14);
-            if (currentParagraphRenderedLines.length > 0) {
-                if (block.type === 'h1') currentPageTextParts.push('# ' + currentParagraphRenderedLines.join(' '));
-                else if (block.type === 'h2') currentPageTextParts.push('## ' + currentParagraphRenderedLines.join(' '));
-                else if (block.type === 'h3') currentPageTextParts.push('### ' + currentParagraphRenderedLines.join(' '));
-                else if (block.type === 'bullet') currentPageTextParts.push('* ' + currentParagraphRenderedLines.join(' '));
-                else currentPageTextParts.push(currentParagraphRenderedLines.join(' '));
+            const suppressTrailingRow = (bIdx + 1 < blocks.length && blocks[bIdx + 1].type === 'no_gap');
+            if (!suppressTrailingRow) {
+                currentY += ROW_HEIGHT;
+            }
+            if (block.content && block.content.trim()) {
+                if (block.type === 'h1') currentPageTextParts.push('# ' + block.content);
+                else if (block.type === 'h2') currentPageTextParts.push('## ' + block.content);
+                else if (block.type === 'h3') currentPageTextParts.push('### ' + block.content);
+                else if (block.type === 'bullet') currentPageTextParts.push('* ' + block.content);
+                else currentPageTextParts.push(block.content);
             }
         }
     }
