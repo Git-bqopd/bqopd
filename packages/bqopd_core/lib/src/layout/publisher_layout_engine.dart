@@ -10,6 +10,7 @@ enum LayoutBlockType {
   h1,
   h2,
   h3,
+  h4,
   bullet,
   image,
   templateBlock,
@@ -267,6 +268,12 @@ class PublisherLayoutEngine {
           type: LayoutBlockType.horizontalRule,
           raw: pText,
         ));
+      } else if (pText.startsWith('#### ')) {
+        blocks.add(LayoutBlock(
+          type: LayoutBlockType.h4,
+          content: pText.substring(5).trim(),
+          raw: pText,
+        ));
       } else if (pText.startsWith('### ')) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.h3,
@@ -310,6 +317,7 @@ class PublisherLayoutEngine {
       } else if (cleanLine.startsWith('# ') ||
           cleanLine.startsWith('## ') ||
           cleanLine.startsWith('### ') ||
+          cleanLine.startsWith('#### ') ||
           cleanLine.startsWith('* ') ||
           cleanLine.startsWith('- ') ||
           cleanLine.startsWith('{{') ||
@@ -612,6 +620,7 @@ class PublisherLayoutEngine {
       double fontSize = 40.0;
       String fontFamily = 'Arimo';
       bool isBold = false;
+      bool isItalic = false;
 
       if (block.type == LayoutBlockType.h1) {
         fontSize = 60.0;
@@ -625,6 +634,11 @@ class PublisherLayoutEngine {
         fontSize = 40.0;
         fontFamily = 'Anton';
         isBold = false;
+      } else if (block.type == LayoutBlockType.h4) {
+        fontSize = 30.0;
+        fontFamily = 'Arimo';
+        isBold = false;
+        isItalic = true;
       } else {
         fontSize = 40.0;
         fontFamily = 'Arimo';
@@ -644,6 +658,7 @@ class PublisherLayoutEngine {
         fontFamily: fontFamily,
         fontSize: fontSize,
         isBold: isBold,
+        isItalic: isItalic,
       );
 
       final List<String> currentParagraphRenderedLines = [];
@@ -672,6 +687,7 @@ class PublisherLayoutEngine {
                 fontFamily: fontFamily,
                 fontSize: fontSize,
                 isBold: isBold,
+                isItalic: isItalic,
               );
             }
             final double spaceDiff = kColumnWidth - wordsWidth;
@@ -684,6 +700,7 @@ class PublisherLayoutEngine {
               fontFamily: fontFamily,
               fontSize: fontSize,
               isBold: isBold,
+              isItalic: isItalic,
               color: '#1a1a1a',
               textAlign: 'justify',
               wordSpacing: wordSpacing,
@@ -696,6 +713,7 @@ class PublisherLayoutEngine {
               fontFamily: fontFamily,
               fontSize: fontSize,
               isBold: isBold,
+              isItalic: isItalic,
               color: '#1a1a1a',
               textAlign: 'left',
             ));
@@ -708,6 +726,7 @@ class PublisherLayoutEngine {
             fontFamily: fontFamily,
             fontSize: fontSize,
             isBold: isBold,
+            isItalic: isItalic,
             color: '#1a1a1a',
             textAlign: 'left',
           ));
@@ -731,6 +750,8 @@ class PublisherLayoutEngine {
           currentPageTextParts.add('## ${block.content}');
         } else if (block.type == LayoutBlockType.h3) {
           currentPageTextParts.add('### ${block.content}');
+        } else if (block.type == LayoutBlockType.h4) {
+          currentPageTextParts.add('#### ${block.content}');
         } else if (block.type == LayoutBlockType.bullet) {
           currentPageTextParts.add('* ${block.content}');
         } else {

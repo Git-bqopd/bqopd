@@ -43,6 +43,12 @@ class TextHtmlRenderer {
         continue;
       }
 
+      // 1b. Skip layout spacing control tokens ({{NO_GAP}} / [[NO_GAP]])
+      if (_isNoGap(trimmed)) {
+        i++;
+        continue;
+      }
+
       // 2. Column Break controls
       if (_isColumnBreak(trimmed)) {
         buffer.writeln(
@@ -108,7 +114,10 @@ class TextHtmlRenderer {
           addressResolver: addressResolver,
         );
 
-        buffer.writeln(_buildHeadingTag(level, contentHtml, baseFontSize));
+        final bool suppressGap = _isFollowedByNoGap(lines, i + 1);
+        buffer.writeln(
+          _buildHeadingTag(level, contentHtml, baseFontSize, noGap: suppressGap),
+        );
         i++;
         continue;
       }
@@ -191,8 +200,11 @@ class TextHtmlRenderer {
           addressResolver: addressResolver,
         );
 
+        final bool suppressGap = _isFollowedByNoGap(lines, i);
+        final int bottomMargin = suppressGap ? 2 : 14;
+
         buffer.writeln(
-          '<p style="font-family: $kBodyFontFamily; font-size: ${baseFontSize}px; line-height: 1.6; color: #2d3748; text-align: justify; margin: 0 0 14px 0; word-break: break-word;">'
+          '<p style="font-family: $kBodyFontFamily; font-size: ${baseFontSize}px; line-height: 1.6; color: #2d3748; text-align: justify; margin: 0 0 ${bottomMargin}px 0; word-break: break-word;">'
               '$contentHtml'
               '</p>',
         );
@@ -402,13 +414,30 @@ class TextHtmlRenderer {
     return result;
   }
 
-  /// Constructs semantic heading tags using the Anton display font family.
-  static String _buildHeadingTag(int level, String contentHtml, double baseSize) {
+  /// Constructs semantic heading tags using the Anton display font family for H1-H3,
+  /// and Arimo italic metadata styling for H4 (matching the 30px italic print plate).
+  static String _buildHeadingTag(
+      int level,
+      String contentHtml,
+      double baseSize, {
+        bool noGap = false,
+      }) {
+    final int bottomMargin = noGap ? 2 : 8;
+
+    // H4 renders in Arimo Italic slightly smaller than body text (e.g. writer @username row)
+    if (level == 4) {
+      final double h4Size = (baseSize * 0.82).clamp(11.0, 24.0);
+      return '<h4 style="font-family: $kBodyFontFamily; font-size: ${h4Size.toStringAsFixed(1)}px; '
+          'font-style: italic; font-weight: normal; line-height: 1.35; color: #475569; '
+          'margin: 0 0 ${bottomMargin}px 0; text-transform: none; letter-spacing: normal;">'
+          '$contentHtml'
+          '</h4>';
+    }
+
     final double fontSize = switch (level) {
       1 => baseSize + 16.0, // ~31px
       2 => baseSize + 11.0, // ~26px
       3 => baseSize + 6.0,  // ~21px
-      4 => baseSize + 3.0,  // ~18px
       _ => baseSize + 1.0,  // ~16px
     };
 
@@ -420,7 +449,7 @@ class TextHtmlRenderer {
     };
 
     return '<h$level style="font-family: $kHeadingFontFamily; font-size: ${fontSize.toStringAsFixed(1)}px; '
-        'line-height: 1.2; color: #111827; margin: ${topMargin}px 0 8px 0; font-weight: normal; '
+        'line-height: 1.2; color: #111827; margin: ${topMargin}px 0 ${bottomMargin}px 0; font-weight: normal; '
         'text-transform: uppercase; letter-spacing: 0.5px;">'
         '$contentHtml'
         '</h$level>';
@@ -478,11 +507,26 @@ class TextHtmlRenderer {
   );
   static final RegExp _columnBreakRegex =
   RegExp(r'^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$', caseSensitive: false);
+  static final RegExp _noGapRegex =
+  RegExp(r'^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$', caseSensitive: false);
 
   static bool _isColumnBreak(String line) {
     if (_columnBreakRegex.hasMatch(line)) return true;
     final lower = line.toLowerCase();
     return lower == 'column-break' || lower == 'column_break';
+  }
+
+  static bool _isNoGap(String line) {
+    return _noGapRegex.hasMatch(line);
+  }
+
+  static bool _isFollowedByNoGap(List<String> lines, int startIndex) {
+    for (int j = startIndex; j < lines.length; j++) {
+      final t = lines[j].trim();
+      if (t.isEmpty) continue;
+      return _isNoGap(t);
+    }
+    return false;
   }
 
   static bool _isSpecialBlockStart(String line) {
@@ -491,6 +535,7 @@ class TextHtmlRenderer {
         line.startsWith('- ') ||
         _numberedListRegex.hasMatch(line) ||
         _isColumnBreak(line) ||
+        _isNoGap(line) ||
         _imageRegex.hasMatch(line) ||
         _templateRegex.hasMatch(line) ||
         _hrRegex.hasMatch(line);

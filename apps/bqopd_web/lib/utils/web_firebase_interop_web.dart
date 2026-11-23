@@ -314,6 +314,7 @@ window.measurePublisherPages = (text) => {
     const colWidth = 608;
     const maxY = 3120;
     const ctx = getScratchMeasureCtx();
+    const hrRegex = /^(?:-{3,}|\*{3,}|_{3,})$/;
 
     function gridStepForFontSize(fontSize) {
         const rows = Math.max(1, Math.ceil(fontSize / ROW_HEIGHT));
@@ -339,8 +340,8 @@ window.measurePublisherPages = (text) => {
         }
     }
 
-    function wrapText(textToWrap, fontSize, fontName, bold) {
-        ctx.font = `${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
+    function wrapText(textToWrap, fontSize, fontName, bold, italic = false) {
+        ctx.font = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
         const words = textToWrap.split(' ');
         const lines = [];
         let currentLine = "";
@@ -369,7 +370,6 @@ window.measurePublisherPages = (text) => {
         const templateRegex = /^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$/i;
         const colBreakRegex = /^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$/i;
         const noGapRegex = /^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$/i;
-        const hrRegex = /^(?:-{3,}|\*{3,}|_{3,})$/;
 
         const match = imageRegex.exec(pText);
         const tMatch = templateRegex.exec(pText);
@@ -407,6 +407,8 @@ window.measurePublisherPages = (text) => {
             blocks.push({ type: 'no_gap' });
         } else if (hrRegex.test(pText)) {
             blocks.push({ type: 'horizontal_rule' });
+        } else if (pText.startsWith('#### ')) {
+            blocks.push({ type: 'h4', content: pText.substring(5).trim(), raw: pText });
         } else if (pText.startsWith('### ')) {
             blocks.push({ type: 'h3', content: pText.substring(4).trim(), raw: pText });
         } else if (pText.startsWith('## ')) {
@@ -425,7 +427,17 @@ window.measurePublisherPages = (text) => {
         const cleanLine = line.trim();
         if (cleanLine === "") {
             commitParagraph();
-        } else if (cleanLine.startsWith('# ') || cleanLine.startsWith('## ') || cleanLine.startsWith('### ') || cleanLine.startsWith('* ') || cleanLine.startsWith('- ') || cleanLine.startsWith('{{') || cleanLine.startsWith('[[') || hrRegex.test(cleanLine)) {
+        } else if (
+            cleanLine.startsWith('# ') ||
+            cleanLine.startsWith('## ') ||
+            cleanLine.startsWith('### ') ||
+            cleanLine.startsWith('#### ') ||
+            cleanLine.startsWith('* ') ||
+            cleanLine.startsWith('- ') ||
+            cleanLine.startsWith('{{') ||
+            cleanLine.startsWith('[[') ||
+            hrRegex.test(cleanLine)
+        ) {
             commitParagraph();
             currentParagraph = cleanLine;
             commitParagraph();
@@ -468,7 +480,7 @@ window.measurePublisherPages = (text) => {
             const fontSize = 40;
             const fontName = 'Arimo';
             const captionStep = gridStepForFontSize(fontSize);
-            const linesToDraw = wrapText(_toVisualDisplayTextJS(block.content), fontSize, fontName, false);
+            const linesToDraw = wrapText(_toVisualDisplayTextJS(block.content), fontSize, fontName, false, false);
             const totalTextHeight = linesToDraw.length * captionStep;
 
             if (block.targetRow !== null && block.targetRow !== undefined) {
@@ -506,13 +518,15 @@ window.measurePublisherPages = (text) => {
                 currentY = linesToDraw.length > 0 ? captionY + ROW_HEIGHT : captionY;
             }
         } else {
-            let fontSize, fontName, bold = false;
+            let fontSize, fontName, bold = false, italic = false;
             if (block.type === 'h1') {
                 fontSize = 60; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h2') {
                 fontSize = 46; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h3') {
                 fontSize = 40; fontName = 'Anton'; bold = false;
+            } else if (block.type === 'h4') {
+                fontSize = 30; fontName = 'Arimo'; bold = false; italic = true;
             } else {
                 fontSize = 40; fontName = 'Arimo'; bold = false;
             }
@@ -521,7 +535,7 @@ window.measurePublisherPages = (text) => {
             const isBullet = block.type === 'bullet';
             const visualContent = _toVisualDisplayTextJS(block.content);
             const textToWrap = isBullet ? "    " + visualContent : visualContent;
-            const linesToDraw = wrapText(textToWrap, fontSize, fontName, bold);
+            const linesToDraw = wrapText(textToWrap, fontSize, fontName, bold, italic);
 
             for (let i = 0; i < linesToDraw.length; i++) {
                 if (currentY + step > maxY) {
@@ -551,6 +565,7 @@ window.renderPublisherPages = async (text) => {
     const columnsX = [33, 696, 1359];
     const colWidth = 608;
     const maxY = 3120;
+    const hrRegex = /^(?:-{3,}|\*{3,}|_{3,})$/;
 
     function gridStepForFontSize(fontSize) {
         const rows = Math.max(1, Math.ceil(fontSize / ROW_HEIGHT));
@@ -580,8 +595,8 @@ window.renderPublisherPages = async (text) => {
     let currentY = GRID_TOP;
     let currentPageTextParts = [];
 
-    function wrapText(textToWrap, fontSize, fontName, bold) {
-        ctx.font = `${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
+    function wrapText(textToWrap, fontSize, fontName, bold, italic = false) {
+        ctx.font = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
         const words = textToWrap.split(' ');
         const lines = [];
         let currentLine = "";
@@ -676,7 +691,6 @@ window.renderPublisherPages = async (text) => {
         const templateRegex = /^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$/i;
         const colBreakRegex = /^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$/i;
         const noGapRegex = /^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$/i;
-        const hrRegex = /^(?:-{3,}|\*{3,}|_{3,})$/;
 
         const match = imageRegex.exec(pText);
         const tMatch = templateRegex.exec(pText);
@@ -714,6 +728,8 @@ window.renderPublisherPages = async (text) => {
             blocks.push({ type: 'no_gap' });
         } else if (hrRegex.test(pText)) {
             blocks.push({ type: 'horizontal_rule' });
+        } else if (pText.startsWith('#### ')) {
+            blocks.push({ type: 'h4', content: pText.substring(5).trim(), raw: pText });
         } else if (pText.startsWith('### ')) {
             blocks.push({ type: 'h3', content: pText.substring(4).trim(), raw: pText });
         } else if (pText.startsWith('## ')) {
@@ -732,7 +748,17 @@ window.renderPublisherPages = async (text) => {
         const cleanLine = line.trim();
         if (cleanLine === "") {
             commitParagraph();
-        } else if (cleanLine.startsWith('# ') || cleanLine.startsWith('## ') || cleanLine.startsWith('### ') || cleanLine.startsWith('* ') || cleanLine.startsWith('- ') || cleanLine.startsWith('{{') || cleanLine.startsWith('[[') || hrRegex.test(cleanLine)) {
+        } else if (
+            cleanLine.startsWith('# ') ||
+            cleanLine.startsWith('## ') ||
+            cleanLine.startsWith('### ') ||
+            cleanLine.startsWith('#### ') ||
+            cleanLine.startsWith('* ') ||
+            cleanLine.startsWith('- ') ||
+            cleanLine.startsWith('{{') ||
+            cleanLine.startsWith('[[') ||
+            hrRegex.test(cleanLine)
+        ) {
             commitParagraph();
             currentParagraph = cleanLine;
             commitParagraph();
@@ -835,7 +861,7 @@ window.renderPublisherPages = async (text) => {
             const fontSize = 40;
             const fontName = 'Arimo';
             const captionStep = gridStepForFontSize(fontSize);
-            const linesToDraw = wrapText(_toVisualDisplayTextJS(block.content), fontSize, fontName, false);
+            const linesToDraw = wrapText(_toVisualDisplayTextJS(block.content), fontSize, fontName, false, false);
             const totalTextHeight = linesToDraw.length * captionStep;
 
             if (block.targetRow !== null && block.targetRow !== undefined) {
@@ -897,13 +923,15 @@ window.renderPublisherPages = async (text) => {
             }
             currentPageTextParts.push(`{{TEMPLATE_1: ${targetUrl} | ${block.content}}}`);
         } else {
-            let fontSize, fontName, bold = false;
+            let fontSize, fontName, bold = false, italic = false;
             if (block.type === 'h1') {
                 fontSize = 60; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h2') {
                 fontSize = 46; fontName = 'Anton'; bold = false;
             } else if (block.type === 'h3') {
                 fontSize = 40; fontName = 'Anton'; bold = false;
+            } else if (block.type === 'h4') {
+                fontSize = 30; fontName = 'Arimo'; bold = false; italic = true;
             } else {
                 fontSize = 40; fontName = 'Arimo'; bold = false;
             }
@@ -912,8 +940,9 @@ window.renderPublisherPages = async (text) => {
             const isBullet = block.type === 'bullet';
             const visualContent = _toVisualDisplayTextJS(block.content);
             const textToWrap = isBullet ? "    " + visualContent : visualContent;
-            const linesToDraw = wrapText(textToWrap, fontSize, fontName, bold);
-            ctx.font = `${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
+            const linesToDraw = wrapText(textToWrap, fontSize, fontName, bold, italic);
+            const canvasFont = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
+            ctx.font = canvasFont;
             ctx.fillStyle = '#1a1a1a';
             let currentParagraphRenderedLines = [];
             for (let i = 0; i < linesToDraw.length; i++) {
@@ -924,7 +953,7 @@ window.renderPublisherPages = async (text) => {
                         currentParagraphRenderedLines = [];
                     }
                     advanceToNextColumn();
-                    ctx.font = `${bold ? 'bold ' : ''}${fontSize}px "${fontName}", Arimo, sans-serif`;
+                    ctx.font = canvasFont;
                     ctx.fillStyle = '#1a1a1a';
                 }
                 const isLastLine = i === linesToDraw.length - 1;
@@ -956,6 +985,7 @@ window.renderPublisherPages = async (text) => {
                 if (block.type === 'h1') currentPageTextParts.push('# ' + block.content);
                 else if (block.type === 'h2') currentPageTextParts.push('## ' + block.content);
                 else if (block.type === 'h3') currentPageTextParts.push('### ' + block.content);
+                else if (block.type === 'h4') currentPageTextParts.push('#### ' + block.content);
                 else if (block.type === 'bullet') currentPageTextParts.push('* ' + block.content);
                 else currentPageTextParts.push(block.content);
             }

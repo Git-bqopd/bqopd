@@ -17,17 +17,21 @@ class RadiusFolioResult {
   });
 }
 
-/// Resolved Firestore profile identity + mailing address for a historical letter writer.
+/// Resolved Firestore profile identity + structured mailing address for a historical letter writer.
 class _ResolvedAuthorIdentity {
   final String? uid;
   final String? username;
   final String displayName;
+  final String streetLine;
+  final String cityStateZipLine;
   final String fullMailingAddress;
 
   const _ResolvedAuthorIdentity({
     this.uid,
     this.username,
     required this.displayName,
+    this.streetLine = '',
+    this.cityStateZipLine = '',
     this.fullMailingAddress = '',
   });
 
@@ -286,10 +290,54 @@ class AddressRadiusLetters {
     return loc;
   }
 
-  /// Extracts whatever mailing address parts are stored on a `/profiles/{uid}` document
-  /// (`street1`, `street2`, `city`, `state`, `zipCode`, `geo.formatted`, `location`),
-  /// falling back to the letter's cleaned location metadata if the profile has no address.
-  static String _extractMailingAddressFromProfile(
+  /// Splits a single-line formatted address (such as `geo.formatted`) into
+  /// a street line and a city/state/ZIP line for envelope-style mailing display.
+  static ({String streetLine, String cityStateZipLine}) _splitFormattedAddress(
+      String rawFormatted,
+      ) {
+    var clean = rawFormatted.trim();
+    if (clean.isEmpty) {
+      return (streetLine: '', cityStateZipLine: '');
+    }
+
+    // Strip redundant trailing US country suffixes for clean US mailing display
+    clean = clean.replaceAll(
+      RegExp(r',\s*(?:USA|U\.S\.A\.|United States)\s*$', caseSensitive: false),
+      '',
+    ).trim();
+
+    final parts = clean
+        .split(',')
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+
+    if (parts.length >= 3) {
+      return (
+      streetLine: parts.first,
+      cityStateZipLine: parts.sublist(1).join(', '),
+      );
+    }
+
+    if (parts.length == 2 && RegExp(r'^\d+\s+').hasMatch(parts[0])) {
+      return (
+      streetLine: parts[0],
+      cityStateZipLine: parts[1],
+      );
+    }
+
+    return (
+    streetLine: '',
+    cityStateZipLine: clean,
+    );
+  }
+
+  /// Extracts structured mailing address lines (`streetLine`, `cityStateZipLine`, and
+  /// `fullAddress`) from a `/profiles/{uid}` document (`street1`, `street2`, `city`,
+  /// `state`, `zipCode`, `geo.formatted`, `location`), falling back to the letter's
+  /// cleaned location metadata when the profile has no address fields.
+  static ({String streetLine, String cityStateZipLine, String fullAddress})
+  _extractMailingAddressPartsFromProfile(
       Map<String, dynamic>? profileData,
       HistoricalLetterEntry entry,
       Map<String, dynamic> rawComment,
@@ -314,23 +362,42 @@ class AddressRadiusLetters {
         if (state.isNotEmpty) state,
       ].join(', ');
 
-      final cityStateZip = zipCode.isNotEmpty
+      String cityStateZip = zipCode.isNotEmpty
           ? (cityState.isNotEmpty ? '$cityState $zipCode' : zipCode)
           : cityState;
 
-      final fullParts = [
-        if (streetPart.isNotEmpty) streetPart,
-        if (cityStateZip.isNotEmpty) cityStateZip,
-      ];
+      if (cityStateZip.isEmpty && location.isNotEmpty) {
+        cityStateZip = cleanLocation(location);
+      }
 
-      if (fullParts.isNotEmpty) {
-        return fullParts.join(', ');
+      if (streetPart.isNotEmpty || cityStateZip.isNotEmpty) {
+        final fullParts = [
+          if (streetPart.isNotEmpty) streetPart,
+          if (cityStateZip.isNotEmpty) cityStateZip,
+        ];
+        return (
+        streetLine: streetPart,
+        cityStateZipLine: cityStateZip,
+        fullAddress: fullParts.join(', '),
+        );
       }
+
       if (geoFormatted.isNotEmpty) {
-        return geoFormatted;
+        final split = _splitFormattedAddress(geoFormatted);
+        return (
+        streetLine: split.streetLine,
+        cityStateZipLine: split.cityStateZipLine,
+        fullAddress: geoFormatted,
+        );
       }
+
       if (location.isNotEmpty) {
-        return cleanLocation(location);
+        final cleaned = cleanLocation(location);
+        return (
+        streetLine: '',
+        cityStateZipLine: cleaned,
+        fullAddress: cleaned,
+        );
       }
     }
 
@@ -338,13 +405,25 @@ class AddressRadiusLetters {
     final commentGeo = rawComment['geo'] is Map ? (rawComment['geo'] as Map) : null;
     final commentGeoFormatted = commentGeo?['formatted']?.toString().trim() ?? '';
     if (commentGeoFormatted.isNotEmpty) {
-      return commentGeoFormatted;
+      final split = _splitFormattedAddress(commentGeoFormatted);
+      return (
+      streetLine: split.streetLine,
+      cityStateZipLine: split.cityStateZipLine,
+      fullAddress: commentGeoFormatted,
+      );
     }
+
     final rawLoc = entry.location?.trim() ?? '';
     if (rawLoc.isNotEmpty) {
-      return cleanLocation(rawLoc);
+      final cleaned = cleanLocation(rawLoc);
+      return (
+      streetLine: '',
+      cityStateZipLine: cleaned,
+      fullAddress: cleaned,
+      );
     }
-    return '';
+
+    return (streetLine: '', cityStateZipLine: '', fullAddress: '');
   }
 
   /// Resolves the center target address into geographic coordinates using
@@ -454,10 +533,12 @@ class AddressRadiusLetters {
   }
 
   /// Calculates estimated height structured around the strict 63-row (49px) baseline grid
-  /// using natural aspect ratios for images and 40px body / 60px H1 typography.
+  /// using natural aspect ratios for images, 40px body / 30px italic H4 / 40-60px Anton typography,
+  /// and 1-row horizontal dividers.
   static double estimateMarkdownHeight(String markdown) {
     const double rowHeight = PublisherLayoutEngine.kRowHeight; // 49.0px
     const double colWidth = PublisherLayoutEngine.kColumnWidth; // 608.0px
+    final hrRegex = RegExp(r'^(?:-{3,}|\*{3,}|_{3,})$');
     double totalHeight = 0.0;
     final lines = markdown.split('\n');
 
@@ -490,6 +571,12 @@ class AddressRadiusLetters {
       } else if (line == '{{NO_GAP}}' || line == '[[NO_GAP]]') {
         // Cancels the trailing blank grid row of the preceding text/heading line
         totalHeight -= rowHeight;
+      } else if (hrRegex.hasMatch(line)) {
+        // Horizontal rule occupies 1 exact baseline row
+        totalHeight += rowHeight;
+      } else if (line.startsWith('#### ')) {
+        // 30px Arimo italic: 1 row per line + 1 blank row
+        totalHeight += 2.0 * rowHeight;
       } else if (line.startsWith('### ')) {
         // 40px Anton: 1 row per line + 1 blank row
         totalHeight += 2.0 * rowHeight;
@@ -512,45 +599,105 @@ class AddressRadiusLetters {
     return totalHeight;
   }
 
-  /// Replaces the first plain-text occurrence of [targetPhrase] outside existing
-  /// `[[...]]` blocks with [replacement], returning the updated string and whether
-  /// a replacement occurred.
-  static ({String text, bool replaced}) _replacePlainTextOutsideWikilinks(
-      String source,
-      String targetPhrase,
-      String replacement,
+  /// Writes the 5-row letter author header block into [buffer] before the letter body:
+  /// - Row 1: `### [[<displayName>|user:<uid>|address:<fullMailingAddress>]]` (Anton 40px)
+  /// - Row 2: `#### @<username>` (Arimo 30px Italic)
+  /// - Row 3: `<streetLine>` (Arimo 40px)
+  /// - Row 4: `<cityStateZipLine>` (Arimo 40px)
+  /// - Row 5: `---` (horizontal divider rule)
+  ///
+  /// Returns `true` if a combined wikilink for the writer was embedded in the header.
+  static bool _writeAuthorHeaderMarkdown(
+      StringBuffer buffer, {
+        required String displayName,
+        String? username,
+        String? uid,
+        String? streetLine,
+        String? cityStateZipLine,
+        String? fullMailingAddress,
+      }) {
+    final String cleanDisplay = displayName.trim();
+    final String cleanUsername = (username ?? '').trim().replaceAll('@', '');
+    final String? cleanUid =
+    (uid != null && uid.trim().isNotEmpty) ? uid.trim() : null;
+    final String cleanStreet = (streetLine ?? '').trim();
+    final String cleanCityStateZip = (cityStateZipLine ?? '').trim();
+    final String cleanFullAddr = (fullMailingAddress ?? '').trim();
+
+    bool emittedHeaderRow = false;
+    bool embeddedEntityLink = false;
+
+    // Row 1: Display Name in Anton 40px (carries the single combined wikilink)
+    if (cleanDisplay.isNotEmpty) {
+      final tagParts = <String>[cleanDisplay];
+      if (cleanUid != null) {
+        tagParts.add('user:$cleanUid');
+      }
+      if (cleanFullAddr.isNotEmpty) {
+        tagParts.add('address:$cleanFullAddr');
+      }
+      final String combinedWikilink = '[[${tagParts.join('|')}]]';
+      buffer.writeln('### $combinedWikilink');
+      buffer.writeln('{{NO_GAP}}');
+      emittedHeaderRow = true;
+      embeddedEntityLink = true;
+    }
+
+    // Row 2: Username in Arimo 30px Italic
+    if (cleanUsername.isNotEmpty) {
+      buffer.writeln('#### @$cleanUsername');
+      buffer.writeln('{{NO_GAP}}');
+      emittedHeaderRow = true;
+    }
+
+    // Row 3: Street address in Arimo 40px
+    if (cleanStreet.isNotEmpty) {
+      buffer.writeln(cleanStreet);
+      buffer.writeln('{{NO_GAP}}');
+      emittedHeaderRow = true;
+    }
+
+    // Row 4: City, State ZIP (or location rollup) in Arimo 40px
+    if (cleanCityStateZip.isNotEmpty) {
+      buffer.writeln(cleanCityStateZip);
+      buffer.writeln('{{NO_GAP}}');
+      emittedHeaderRow = true;
+    }
+
+    // Row 5: Horizontal divider rule separating header from letter body
+    if (emittedHeaderRow) {
+      buffer.writeln('---');
+      buffer.writeln();
+    }
+
+    return embeddedEntityLink;
+  }
+
+  /// Cleans standalone location-only wikilinks inside [letterText] so duplicate
+  /// address-only entity cards aren't emitted alongside the writer's combined entity card.
+  static String _unwrapStandaloneLocationWikilinks(
+      String letterText,
+      HistoricalLetterEntry entry,
       ) {
-    final cleanPhrase = targetPhrase.trim();
-    if (cleanPhrase.isEmpty) {
-      return (text: source, replaced: false);
-    }
+    final String rawLoc = entry.location?.trim() ?? '';
+    final String cleanedLoc = rawLoc.isNotEmpty ? cleanLocation(rawLoc) : '';
+    final Set<String> locationLabelsToUnwrap = {
+      if (rawLoc.isNotEmpty) rawLoc.toLowerCase(),
+      if (cleanedLoc.isNotEmpty) cleanedLoc.toLowerCase(),
+    };
 
-    final pattern = RegExp(
-      '(?<![\\w])${RegExp.escape(cleanPhrase)}(?![\\w])',
-      caseSensitive: false,
-    );
-
-    final parts = source.split(RegExp(r'(\[\[.*?\]\])'));
-    final matches = RegExp(r'\[\[.*?\]\]').allMatches(source).toList();
-    final buffer = StringBuffer();
-    bool replaced = false;
-
-    for (int i = 0; i < parts.length; i++) {
-      String segment = parts[i];
-      if (!replaced) {
-        final m = pattern.firstMatch(segment);
-        if (m != null) {
-          segment = segment.replaceRange(m.start, m.end, replacement);
-          replaced = true;
-        }
+    return letterText.replaceAllMapped(RegExp(r'\[\[(.*?)\]\]'), (m) {
+      final content = m.group(1) ?? '';
+      final parts = content.split('|');
+      final firstLabel = parts.isNotEmpty ? parts[0].trim() : '';
+      final hasUser = parts.any((p) => p.trim().startsWith('user:'));
+      final hasAddr = parts.any((p) => p.trim().startsWith('address:'));
+      if (!hasUser &&
+          (hasAddr || locationLabelsToUnwrap.contains(firstLabel.toLowerCase()))) {
+        return firstLabel;
       }
-      buffer.write(segment);
-      if (i < matches.length) {
-        buffer.write(matches[i].group(0));
-      }
-    }
-
-    return (text: buffer.toString(), replaced: replaced);
+      return m.group(0)!;
+    });
   }
 
   /// Builds a Markdown representation of a historical letter, embedding the
@@ -558,16 +705,17 @@ class AddressRadiusLetters {
   /// rendering the publication header across two distinct baseline rows:
   /// - Row 1: `### <Title> (<WholeNumber>)` (Anton 40px)
   /// - Row 2: `<PublishedDate>` (Arimo 40px)
-  /// and encoding ONE combined `[[Display Name|user:<uid>|address:<profileAddress>]]`
-  /// wikilink per letter writer so each letter produces a single 3-row entity card
-  /// (`Name` / `Street` / `City, State ZIP`) that links to the writer's profile
-  /// and plots a pin on the Entities column header map.
+  /// followed by the 5-row letter author header (`displayName`, `@username`,
+  /// `street1`, `city, state zipCode`, and `---`) and the letter body text.
   static String buildLetterMarkdown(
       HistoricalLetterEntry entry, {
         Map<String, dynamic>? coverMetadata,
         Map<String, dynamic>? pageMetadata,
         String? resolvedAuthorUid,
+        String? resolvedAuthorUsername,
         String? resolvedAuthorDisplayName,
+        String? authorStreetLine,
+        String? authorCityStateZipLine,
         String? profileMailingAddress,
       }) {
     final buffer = StringBuffer();
@@ -614,215 +762,111 @@ class AddressRadiusLetters {
       buffer.writeln();
     }
 
-    // 5. Consolidate writer + profile mailing address into ONE single combined wikilink
-    // so there is only 1 entity card per letter writer (displaying Full Name + Address).
-    String bodyText = entry.letterText;
+    // 5. 5-Row Letter Author Header + Letter Body Text
     final String rawAuthorName = entry.authorName?.trim() ?? '';
     final String effectiveAuthorName = (resolvedAuthorDisplayName != null &&
         resolvedAuthorDisplayName.trim().isNotEmpty)
         ? resolvedAuthorDisplayName.trim()
         : rawAuthorName;
-    final String? uid =
-    (resolvedAuthorUid != null && resolvedAuthorUid.trim().isNotEmpty)
-        ? resolvedAuthorUid.trim()
-        : null;
+    final String effectiveUsername = (resolvedAuthorUsername != null &&
+        resolvedAuthorUsername.trim().isNotEmpty)
+        ? resolvedAuthorUsername.trim()
+        : (entry.authorHandle?.trim() ?? '');
     final String mailingAddress = (profileMailingAddress ?? '').trim();
 
-    final String rawLoc = entry.location?.trim() ?? '';
-    final String cleanedLoc = rawLoc.isNotEmpty ? cleanLocation(rawLoc) : '';
-    final Set<String> locationLabelsToUnwrap = {
-      if (rawLoc.isNotEmpty) rawLoc.toLowerCase(),
-      if (cleanedLoc.isNotEmpty) cleanedLoc.toLowerCase(),
-    };
+    String effectiveStreet = (authorStreetLine ?? '').trim();
+    String effectiveCityStateZip = (authorCityStateZipLine ?? '').trim();
+    if (effectiveStreet.isEmpty &&
+        effectiveCityStateZip.isEmpty &&
+        mailingAddress.isNotEmpty) {
+      final split = _splitFormattedAddress(mailingAddress);
+      effectiveStreet = split.streetLine;
+      effectiveCityStateZip = split.cityStateZipLine;
+    }
 
-    // Unwrap any standalone location-only wikilinks inside the letter text so we don't
-    // emit duplicate address-only cards alongside the writer's combined entity card.
-    bodyText = bodyText.replaceAllMapped(RegExp(r'\[\[(.*?)\]\]'), (m) {
-      final content = m.group(1) ?? '';
-      final parts = content.split('|');
-      final firstLabel = parts.isNotEmpty ? parts[0].trim() : '';
-      final hasUser = parts.any((p) => p.trim().startsWith('user:'));
-      final hasAddr = parts.any((p) => p.trim().startsWith('address:'));
-      if (!hasUser &&
-          (hasAddr || locationLabelsToUnwrap.contains(firstLabel.toLowerCase()))) {
-        return firstLabel;
-      }
-      return m.group(0)!;
-    });
+    final bool embeddedInHeader = _writeAuthorHeaderMarkdown(
+      buffer,
+      displayName: effectiveAuthorName,
+      username: effectiveUsername,
+      uid: resolvedAuthorUid,
+      streetLine: effectiveStreet,
+      cityStateZipLine: effectiveCityStateZip,
+      fullMailingAddress: mailingAddress,
+    );
 
-    final String entityLabel = effectiveAuthorName.isNotEmpty
-        ? effectiveAuthorName
-        : (mailingAddress.isNotEmpty ? mailingAddress : '');
+    final String bodyText = _unwrapStandaloneLocationWikilinks(
+      entry.letterText,
+      entry,
+    );
 
-    if (entityLabel.isNotEmpty) {
-      final tagParts = <String>[entityLabel];
-      if (uid != null) {
-        tagParts.add('user:$uid');
-      }
-      if (mailingAddress.isNotEmpty) {
-        tagParts.add('address:$mailingAddress');
-      }
-      final String combinedWikilink = '[[${tagParts.join('|')}]]';
+    buffer.writeln(bodyText);
+    buffer.writeln();
 
-      final candidateAuthorLabels = <String>{
-        if (effectiveAuthorName.isNotEmpty) effectiveAuthorName.toLowerCase(),
-        if (rawAuthorName.isNotEmpty) rawAuthorName.toLowerCase(),
-      };
-
-      // Upgrade any existing author wikilink in the body to the combined tag
-      bool upgradedExisting = false;
-      bodyText = bodyText.replaceAllMapped(RegExp(r'\[\[(.*?)\]\]'), (m) {
-        final content = m.group(1) ?? '';
-        final parts = content.split('|');
-        final firstLabel = parts.isNotEmpty ? parts[0].trim().toLowerCase() : '';
-        final hasMatchingUid = uid != null &&
-            parts.any((p) => p.trim().toLowerCase() == 'user:${uid.toLowerCase()}');
-        if (!upgradedExisting &&
-            (hasMatchingUid || candidateAuthorLabels.contains(firstLabel))) {
-          upgradedExisting = true;
-          return combinedWikilink;
-        }
-        return m.group(0)!;
-      });
-
-      bool insertedInBody = upgradedExisting;
-      if (!insertedInBody) {
-        for (final labelCand in [
-          if (rawAuthorName.isNotEmpty) rawAuthorName,
-          if (effectiveAuthorName.isNotEmpty) effectiveAuthorName,
-        ]) {
-          final res = _replacePlainTextOutsideWikilinks(
-            bodyText,
-            labelCand,
-            combinedWikilink,
-          );
-          if (res.replaced) {
-            bodyText = res.text;
-            insertedInBody = true;
-            break;
-          }
-        }
-      }
-
-      buffer.writeln(bodyText);
-      buffer.writeln();
-
-      if (!insertedInBody) {
-        buffer.writeln('**$combinedWikilink**');
-        buffer.writeln();
-      }
-    } else {
-      buffer.writeln(bodyText);
+    // If the letter had no displayName but did have a mailing address, emit a single
+    // address entity tag so it still appears on the Entities map.
+    if (!embeddedInHeader && mailingAddress.isNotEmpty) {
+      buffer.writeln('**[[$mailingAddress|address:$mailingAddress]]**');
       buffer.writeln();
     }
 
+    buffer.writeln('---');
     return buffer.toString();
   }
 
-  /// Builds the single-letter body + author wikilink + trailing horizontal divider (`---`)
+  /// Builds the 5-row letter author header + letter body + trailing horizontal divider (`---`)
   /// used inside grouped Fanzine -> Page Scan containers.
   static String _buildLetterBodyOnlyMarkdown(
       HistoricalLetterEntry entry, {
         String? resolvedAuthorUid,
+        String? resolvedAuthorUsername,
         String? resolvedAuthorDisplayName,
+        String? authorStreetLine,
+        String? authorCityStateZipLine,
         String? profileMailingAddress,
       }) {
     final buffer = StringBuffer();
 
-    String bodyText = entry.letterText;
     final String rawAuthorName = entry.authorName?.trim() ?? '';
     final String effectiveAuthorName = (resolvedAuthorDisplayName != null &&
         resolvedAuthorDisplayName.trim().isNotEmpty)
         ? resolvedAuthorDisplayName.trim()
         : rawAuthorName;
-    final String? uid =
-    (resolvedAuthorUid != null && resolvedAuthorUid.trim().isNotEmpty)
-        ? resolvedAuthorUid.trim()
-        : null;
+    final String effectiveUsername = (resolvedAuthorUsername != null &&
+        resolvedAuthorUsername.trim().isNotEmpty)
+        ? resolvedAuthorUsername.trim()
+        : (entry.authorHandle?.trim() ?? '');
     final String mailingAddress = (profileMailingAddress ?? '').trim();
 
-    final String rawLoc = entry.location?.trim() ?? '';
-    final String cleanedLoc = rawLoc.isNotEmpty ? cleanLocation(rawLoc) : '';
-    final Set<String> locationLabelsToUnwrap = {
-      if (rawLoc.isNotEmpty) rawLoc.toLowerCase(),
-      if (cleanedLoc.isNotEmpty) cleanedLoc.toLowerCase(),
-    };
+    String effectiveStreet = (authorStreetLine ?? '').trim();
+    String effectiveCityStateZip = (authorCityStateZipLine ?? '').trim();
+    if (effectiveStreet.isEmpty &&
+        effectiveCityStateZip.isEmpty &&
+        mailingAddress.isNotEmpty) {
+      final split = _splitFormattedAddress(mailingAddress);
+      effectiveStreet = split.streetLine;
+      effectiveCityStateZip = split.cityStateZipLine;
+    }
 
-    bodyText = bodyText.replaceAllMapped(RegExp(r'\[\[(.*?)\]\]'), (m) {
-      final content = m.group(1) ?? '';
-      final parts = content.split('|');
-      final firstLabel = parts.isNotEmpty ? parts[0].trim() : '';
-      final hasUser = parts.any((p) => p.trim().startsWith('user:'));
-      final hasAddr = parts.any((p) => p.trim().startsWith('address:'));
-      if (!hasUser &&
-          (hasAddr || locationLabelsToUnwrap.contains(firstLabel.toLowerCase()))) {
-        return firstLabel;
-      }
-      return m.group(0)!;
-    });
+    final bool embeddedInHeader = _writeAuthorHeaderMarkdown(
+      buffer,
+      displayName: effectiveAuthorName,
+      username: effectiveUsername,
+      uid: resolvedAuthorUid,
+      streetLine: effectiveStreet,
+      cityStateZipLine: effectiveCityStateZip,
+      fullMailingAddress: mailingAddress,
+    );
 
-    final String entityLabel = effectiveAuthorName.isNotEmpty
-        ? effectiveAuthorName
-        : (mailingAddress.isNotEmpty ? mailingAddress : '');
+    final String bodyText = _unwrapStandaloneLocationWikilinks(
+      entry.letterText,
+      entry,
+    );
 
-    if (entityLabel.isNotEmpty) {
-      final tagParts = <String>[entityLabel];
-      if (uid != null) {
-        tagParts.add('user:$uid');
-      }
-      if (mailingAddress.isNotEmpty) {
-        tagParts.add('address:$mailingAddress');
-      }
-      final String combinedWikilink = '[[${tagParts.join('|')}]]';
+    buffer.writeln(bodyText);
+    buffer.writeln();
 
-      final candidateAuthorLabels = <String>{
-        if (effectiveAuthorName.isNotEmpty) effectiveAuthorName.toLowerCase(),
-        if (rawAuthorName.isNotEmpty) rawAuthorName.toLowerCase(),
-      };
-
-      bool upgradedExisting = false;
-      bodyText = bodyText.replaceAllMapped(RegExp(r'\[\[(.*?)\]\]'), (m) {
-        final content = m.group(1) ?? '';
-        final parts = content.split('|');
-        final firstLabel = parts.isNotEmpty ? parts[0].trim().toLowerCase() : '';
-        final hasMatchingUid = uid != null &&
-            parts.any((p) => p.trim().toLowerCase() == 'user:${uid.toLowerCase()}');
-        if (!upgradedExisting &&
-            (hasMatchingUid || candidateAuthorLabels.contains(firstLabel))) {
-          upgradedExisting = true;
-          return combinedWikilink;
-        }
-        return m.group(0)!;
-      });
-
-      bool insertedInBody = upgradedExisting;
-      if (!insertedInBody) {
-        for (final labelCand in [
-          if (rawAuthorName.isNotEmpty) rawAuthorName,
-          if (effectiveAuthorName.isNotEmpty) effectiveAuthorName,
-        ]) {
-          final res = _replacePlainTextOutsideWikilinks(
-            bodyText,
-            labelCand,
-            combinedWikilink,
-          );
-          if (res.replaced) {
-            bodyText = res.text;
-            insertedInBody = true;
-            break;
-          }
-        }
-      }
-
-      buffer.writeln(bodyText);
-      buffer.writeln();
-
-      if (!insertedInBody) {
-        buffer.writeln('**$combinedWikilink**');
-        buffer.writeln();
-      }
-    } else {
-      buffer.writeln(bodyText);
+    if (!embeddedInHeader && mailingAddress.isNotEmpty) {
+      buffer.writeln('**[[$mailingAddress|address:$mailingAddress]]**');
       buffer.writeln();
     }
 
@@ -849,8 +893,8 @@ class AddressRadiusLetters {
   }
 
   /// Groups selected letters into Fanzine -> Page Scan -> Letter containers,
-  /// emitting each fanzine cover once, each page scan image once, and `---`
-  /// at the end of every letter.
+  /// emitting each fanzine cover once, each page scan image once, each letter's
+  /// 5-row author header, and `---` at the end of every letter.
   static String _buildGroupedFolioMarkdown(
       List<_SelectedRadiusLetter> letters, {
         Map<String, Map<String, dynamic>>? coverMetadataCache,
@@ -962,7 +1006,10 @@ class AddressRadiusLetters {
           final letterBody = _buildLetterBodyOnlyMarkdown(
             item.entry,
             resolvedAuthorUid: item.author.uid,
+            resolvedAuthorUsername: item.author.username,
             resolvedAuthorDisplayName: item.author.displayName,
+            authorStreetLine: item.author.streetLine,
+            authorCityStateZipLine: item.author.cityStateZipLine,
             profileMailingAddress: item.author.fullMailingAddress,
           );
           buffer.writeln(letterBody);
@@ -1000,7 +1047,7 @@ class AddressRadiusLetters {
     }
   }
 
-  /// Resolves real Firestore profiles and their full mailing addresses in batch
+  /// Resolves real Firestore profiles and their structured mailing addresses in batch
   /// for candidate letters by checking embedded wikilink UIDs, explicit `profileId`,
   /// verified `userId` (managed profiles), explicit handles (`usernames/{handle}` /
   /// `shortcodes/{HANDLE}`), name lookups, and finally `authorUid` (guarded on
@@ -1336,8 +1383,8 @@ class AddressRadiusLetters {
 
       final Map<String, dynamic>? profileData =
       matchedUid != null ? profilesByUid[matchedUid] : null;
-      final String fullAddress =
-      _extractMailingAddressFromProfile(profileData, entry, raw);
+      final addressParts =
+      _extractMailingAddressPartsFromProfile(profileData, entry, raw);
 
       if (matchedUid != null) {
         final String resolvedUsername =
@@ -1350,14 +1397,18 @@ class AddressRadiusLetters {
           uid: matchedUid,
           username: resolvedUsername,
           displayName: resolvedDisplay,
-          fullMailingAddress: fullAddress,
+          streetLine: addressParts.streetLine,
+          cityStateZipLine: addressParts.cityStateZipLine,
+          fullMailingAddress: addressParts.fullAddress,
         ));
       } else {
         results.add(_ResolvedAuthorIdentity(
           uid: null,
-          username: null,
+          username: rawHandle.isNotEmpty ? rawHandle : null,
           displayName: authorName,
-          fullMailingAddress: fullAddress,
+          streetLine: addressParts.streetLine,
+          cityStateZipLine: addressParts.cityStateZipLine,
+          fullMailingAddress: addressParts.fullAddress,
         ));
       }
     }
@@ -1671,7 +1722,10 @@ class AddressRadiusLetters {
         coverMetadata: coverMeta,
         pageMetadata: pageMeta,
         resolvedAuthorUid: author.uid,
+        resolvedAuthorUsername: author.username,
         resolvedAuthorDisplayName: author.displayName,
+        authorStreetLine: author.streetLine,
+        authorCityStateZipLine: author.cityStateZipLine,
         profileMailingAddress: author.fullMailingAddress,
       );
       final dist = (raw['_calculatedDistanceMiles'] as num?)?.toDouble() ?? 0.0;

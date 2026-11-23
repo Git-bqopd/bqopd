@@ -501,6 +501,12 @@ def get_font_path_candidates(
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ])
+  elif italic:
+    candidates.extend([
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansOblique.ttf",
+    ])
   elif bold:
     candidates.extend([
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -605,10 +611,26 @@ def grid_step_for_font_size(font_size: float) -> float:
   """Returns the strict grid-multiple vertical advance for a line of font_size.
 
   Any font taller than ROW_HEIGHT (49px) occupies the exact integer number of
-  baseline rows required (e.g. 60px H1 -> 2 rows = 98px; 40-46px -> 1 row = 49px).
+  baseline rows required (e.g. 60px H1 -> 2 rows = 98px; 30-46px -> 1 row = 49px).
   """
   rows = max(1, math.ceil(font_size / float(ROW_HEIGHT)))
   return float(rows * ROW_HEIGHT)
+
+
+def to_visual_display_text(raw: str) -> str:
+  """Strips wikilink metadata (`[[Label|user:...|address:...]]` -> `Label`) and bold markers."""
+  if not raw:
+    return raw
+
+  def _replace_wikilink(match: re.Match) -> str:
+    inner = match.group(1) or ""
+    pipe_idx = inner.find("|")
+    label = inner[:pipe_idx] if pipe_idx >= 0 else inner
+    return label.strip()
+
+  cleaned = re.sub(r"\[\[(.*?)\]\]", _replace_wikilink, raw)
+  cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", cleaned)
+  return cleaned
 
 
 def hex_to_rgb(
@@ -879,7 +901,7 @@ def rasterize_display_sheet(sheet: Dict[str, Any]) -> Tuple[Image.Image, str, st
             width=2,
         )
 
-    # 4. Text Command (Font, Weight, Sub-Pixel Justification)
+    # 4. Text Command (Font, Weight, Italic, Sub-Pixel Justification)
     elif c_type == "text":
       text = str(cmd.get("text", "") or "")
       if not text:
@@ -1035,6 +1057,10 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
       blocks.append({"type": "no_gap"})
     elif re.match(hr_regex, p_text):
       blocks.append({"type": "horizontal_rule", "raw": p_text})
+    elif p_text.startswith("#### "):
+      blocks.append(
+          {"type": "h4", "content": p_text[5:].strip(), "raw": p_text}
+      )
     elif p_text.startswith("### "):
       blocks.append(
           {"type": "h3", "content": p_text[4:].strip(), "raw": p_text}
@@ -1065,6 +1091,7 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
         clean_line.startswith("# ")
         or clean_line.startswith("## ")
         or clean_line.startswith("### ")
+        or clean_line.startswith("#### ")
         or clean_line.startswith("* ")
         or clean_line.startswith("- ")
         or clean_line.startswith("{{")
@@ -1090,7 +1117,7 @@ def render_publisher_pages_internal(
   """Lays out and rasterizes markdown text across 2000x3200 3-column canvases in Pillow.
 
   Operates on the strict 63-row (49px) baseline grid with Anton (60/46/40),
-  Arimo (40), and bottom-aligned natural-aspect-ratio images.
+  Arimo (40 regular / 30 italic for H4), and bottom-aligned natural-aspect-ratio images.
   """
   pages_results: List[Tuple[Image.Image, str]] = []
   blocks = parse_markdown_to_blocks(raw_text)
@@ -1192,6 +1219,7 @@ def render_publisher_pages_internal(
     elif b_type == "template_block" and block.get("templateNum") == 1:
       target_url = block.get("url", "")
       caption = block.get("content", "")
+      visual_caption = to_visual_display_text(caption)
       target_row = block.get("targetRow")
 
       img_obj = download_remote_image(target_url) if target_url else None
@@ -1205,7 +1233,7 @@ def render_publisher_pages_internal(
       caption_font_size = 40
       font_caption = get_font("Arimo", caption_font_size, bold=False)
       caption_step = grid_step_for_font_size(float(caption_font_size))  # 49.0px
-      lines_to_draw = wrap_text_words(caption, font_caption, COL_WIDTH)
+      lines_to_draw = wrap_text_words(visual_caption, font_caption, COL_WIDTH)
       total_text_height = len(lines_to_draw) * caption_step
 
       x = COLUMNS_X[col_index]
@@ -1292,6 +1320,7 @@ def render_publisher_pages_internal(
       font_size = 40
       font_family = "Arimo"
       is_bold = False
+      is_italic = False
 
       if b_type == "h1":
         font_size = 60
@@ -1305,6 +1334,11 @@ def render_publisher_pages_internal(
         font_size = 40
         font_family = "Anton"
         is_bold = False
+      elif b_type == "h4":
+        font_size = 30
+        font_family = "Arimo"
+        is_bold = False
+        is_italic = True
       else:
         font_size = 40
         font_family = "Arimo"
@@ -1312,10 +1346,11 @@ def render_publisher_pages_internal(
 
       step = grid_step_for_font_size(float(font_size))
 
-      font = get_font(font_family, font_size, bold=is_bold)
-      content_str = block.get("content", "")
+      font = get_font(font_family, font_size, bold=is_bold, italic=is_italic)
+      raw_content_str = block.get("content", "")
+      visual_content_str = to_visual_display_text(raw_content_str)
       is_bullet = b_type == "bullet"
-      text_to_wrap = f"    {content_str}" if is_bullet else content_str
+      text_to_wrap = f"    {visual_content_str}" if is_bullet else visual_content_str
 
       lines_to_draw = wrap_text_words(text_to_wrap, font, COL_WIDTH)
       current_paragraph_lines: List[str] = []
@@ -1354,25 +1389,19 @@ def render_publisher_pages_internal(
       if not suppress_trailing_row:
         current_y += float(ROW_HEIGHT)
 
-      if current_paragraph_lines:
+      if raw_content_str.strip():
         if b_type == "h1":
-          current_page_text_parts.append(
-              "# " + " ".join(current_paragraph_lines)
-          )
+          current_page_text_parts.append(f"# {raw_content_str}")
         elif b_type == "h2":
-          current_page_text_parts.append(
-              "## " + " ".join(current_paragraph_lines)
-          )
+          current_page_text_parts.append(f"## {raw_content_str}")
         elif b_type == "h3":
-          current_page_text_parts.append(
-              "### " + " ".join(current_paragraph_lines)
-          )
+          current_page_text_parts.append(f"### {raw_content_str}")
+        elif b_type == "h4":
+          current_page_text_parts.append(f"#### {raw_content_str}")
         elif b_type == "bullet":
-          current_page_text_parts.append(
-              "* " + " ".join(current_paragraph_lines)
-          )
+          current_page_text_parts.append(f"* {raw_content_str}")
         else:
-          current_page_text_parts.append(" ".join(current_paragraph_lines))
+          current_page_text_parts.append(raw_content_str)
 
   if current_y > GRID_TOP or col_index > 0:
     finalize_current_page()
@@ -1394,20 +1423,24 @@ def check_server_fonts(req: https_fn.CallableRequest) -> Dict[str, Any]:
   system_paths = [
       "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
       "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+      "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
       "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
   ]
   system_found = [p for p in system_paths if os.path.exists(p)]
 
   tests = {}
-  for family, sz, bold, name in [
-      ("Anton", 60, False, "Anton_60"),
-      ("Anton", 46, False, "Anton_46"),
-      ("Arimo", 40, False, "Arimo_40"),
+  for family, sz, bold, italic, name in [
+      ("Anton", 60, False, False, "Anton_60"),
+      ("Anton", 46, False, False, "Anton_46"),
+      ("Anton", 40, False, False, "Anton_40"),
+      ("Arimo", 40, False, False, "Arimo_40"),
+      ("Arimo", 30, False, True, "Arimo_30_Italic"),
   ]:
-    f_obj = get_font(family, sz, bold=bold)
+    f_obj = get_font(family, sz, bold=bold, italic=italic)
     source = _font_resolved_sources.get(
-        (family.lower(), sz, bold, False), "unknown"
+        (family.lower(), sz, bold, italic), "unknown"
     )
     width = measure_text_width("THE FANTASY FAN 1934", f_obj)
     tests[name] = {
