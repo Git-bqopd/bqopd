@@ -146,13 +146,19 @@ class AuthorProfileLocationData {
 }
 
 /// Looks up author profile metadata, pulling coordinates and physical locations.
-Future<AuthorProfileLocationData> lookupAuthorProfileData({String? uid, String? username}) async {
+Future<AuthorProfileLocationData> lookupAuthorProfileData({
+  String? uid,
+  String? username,
+  String? displayName,
+}) async {
   String? resolvedUid = uid;
+  final String cleanHandle =
+  (username != null && username.trim().isNotEmpty) ? normalizeHandle(username) : '';
+
   if (resolvedUid == null || resolvedUid.isEmpty || resolvedUid.startsWith('archival_')) {
-    if (username != null && username.isNotEmpty) {
-      final handle = normalizeHandle(username);
+    if (cleanHandle.isNotEmpty) {
       try {
-        final res = await fsGetDoc('usernames/$handle');
+        final res = await fsGetDoc('usernames/$cleanHandle');
         final doc = jsonDecode(res);
         if (doc['exists'] == true) {
           final data = doc['data'] as Map<String, dynamic>? ?? {};
@@ -168,12 +174,26 @@ Future<AuthorProfileLocationData> lookupAuthorProfileData({String? uid, String? 
           }
         }
       } catch (_) {}
+
+      if (resolvedUid == null || resolvedUid.isEmpty) {
+        try {
+          final scRes = await fsGetDoc('shortcodes/${cleanHandle.toUpperCase()}');
+          final scDoc = jsonDecode(scRes);
+          if (scDoc['exists'] == true && scDoc['data'] is Map) {
+            final scData = scDoc['data'] as Map;
+            if (scData['type'] == 'user' && scData['contentId'] != null) {
+              resolvedUid = scData['contentId'].toString().trim();
+            }
+          }
+        } catch (_) {}
+      }
     }
   }
 
   Map<String, dynamic>? resolvedGeo;
   String resolvedLocation = '';
   String? resolvedDisplayName;
+  bool profileDocFound = false;
 
   if (resolvedUid != null && resolvedUid.isNotEmpty && !resolvedUid.startsWith('archival_')) {
     // 1. Check public profile document first (where verified geo is stored)
@@ -181,6 +201,7 @@ Future<AuthorProfileLocationData> lookupAuthorProfileData({String? uid, String? 
       final pRes = await fsGetDoc('profiles/$resolvedUid');
       final pDoc = jsonDecode(pRes);
       if (pDoc['exists'] == true) {
+        profileDocFound = true;
         final pData = pDoc['data'] as Map<String, dynamic>? ?? {};
         resolvedDisplayName = pData['displayName'] ?? pData['username'];
         resolvedLocation = extractLocationFromData(pData);
@@ -199,6 +220,7 @@ Future<AuthorProfileLocationData> lookupAuthorProfileData({String? uid, String? 
         final uRes = await fsGetDoc('Users/$resolvedUid');
         final uDoc = jsonDecode(uRes);
         if (uDoc['exists'] == true) {
+          profileDocFound = true;
           final uData = uDoc['data'] as Map<String, dynamic>? ?? {};
           if (resolvedLocation.isEmpty) {
             resolvedLocation = extractLocationFromData(uData);
@@ -212,12 +234,42 @@ Future<AuthorProfileLocationData> lookupAuthorProfileData({String? uid, String? 
         }
       } catch (_) {}
     }
-  } else if (username != null && username.isNotEmpty) {
+
+    // If the passed-in uid belonged to a deleted duplicate profile, clear it
+    // so we can fall back to looking up by username / displayName.
+    if (!profileDocFound) {
+      resolvedUid = null;
+    }
+  }
+
+  if ((resolvedUid == null || resolvedUid.isEmpty) && cleanHandle.isNotEmpty) {
     try {
-      final pQuery = await fsQuery('profiles', 'username', '==', jsonEncode(normalizeHandle(username)), '');
+      final pQuery = await fsQuery('profiles', 'username', '==', jsonEncode(cleanHandle), '');
       final List pDocs = jsonDecode(pQuery);
       if (pDocs.isNotEmpty) {
         final firstDoc = pDocs.first;
+        resolvedUid = firstDoc['id'] ?? (firstDoc['data'] as Map?)?['uid'];
+        final pData = firstDoc['data'] as Map<String, dynamic>? ?? {};
+        resolvedDisplayName = pData['displayName'] ?? pData['username'];
+        resolvedLocation = extractLocationFromData(pData);
+        if (pData['geo'] is Map) {
+          final g = pData['geo'] as Map;
+          if (g['lat'] != null && g['lng'] != null) {
+            resolvedGeo = _sanitizeGeoMap(g);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Fallback: match by displayName on profiles if handle lookup did not find a profile
+  final String cleanDisplay = (displayName ?? '').trim();
+  if ((resolvedUid == null || resolvedUid.isEmpty) && cleanDisplay.isNotEmpty) {
+    try {
+      final dQuery = await fsQuery('profiles', 'displayName', '==', jsonEncode(cleanDisplay), '');
+      final List dDocs = jsonDecode(dQuery);
+      if (dDocs.isNotEmpty) {
+        final firstDoc = dDocs.first;
         resolvedUid = firstDoc['id'] ?? (firstDoc['data'] as Map?)?['uid'];
         final pData = firstDoc['data'] as Map<String, dynamic>? ?? {};
         resolvedDisplayName = pData['displayName'] ?? pData['username'];
@@ -445,7 +497,10 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
     if (cleanHandle.isEmpty) return;
     setState(() => _isLookingUpAuthor = true);
     try {
-      final data = await lookupAuthorProfileData(username: cleanHandle);
+      final data = await lookupAuthorProfileData(
+        username: cleanHandle,
+        displayName: _authorName,
+      );
       if (data.uid != null && data.uid!.isNotEmpty && mounted) {
         setState(() {
           _profileFound = true;
@@ -493,7 +548,11 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
       return;
     }
     setState(() => _isLookingUpAuthor = true);
-    final data = await lookupAuthorProfileData(uid: _resolvedAuthorUid, username: handle);
+    final data = await lookupAuthorProfileData(
+      uid: _resolvedAuthorUid,
+      username: handle,
+      displayName: _authorName,
+    );
     if (mounted) {
       setState(() {
         _isLookingUpAuthor = false;
@@ -1311,7 +1370,10 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
     if (cleanHandle.isEmpty) return;
     setState(() => _isLookingUpAuthor = true);
     try {
-      final data = await lookupAuthorProfileData(username: cleanHandle);
+      final data = await lookupAuthorProfileData(
+        username: cleanHandle,
+        displayName: _authorName,
+      );
       if (data.uid != null && data.uid!.isNotEmpty && mounted) {
         setState(() {
           _profileFound = true;
@@ -1359,7 +1421,11 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
       return;
     }
     setState(() => _isLookingUpAuthor = true);
-    final data = await lookupAuthorProfileData(uid: _resolvedAuthorUid, username: handle);
+    final data = await lookupAuthorProfileData(
+      uid: _resolvedAuthorUid,
+      username: handle,
+      displayName: _authorName,
+    );
     if (mounted) {
       setState(() {
         _isLookingUpAuthor = false;
@@ -2024,6 +2090,7 @@ class _CommentItemState extends State<CommentItem> {
   String _editHistoricalDate = '';
   String _editAuthorName = '';
   String _editAuthorHandle = '';
+  String? _editAuthorUid;
   String? _locationRefreshedMessage;
 
   final IUserRepository _userRepo = createUserRepository();
@@ -2094,6 +2161,7 @@ class _CommentItemState extends State<CommentItem> {
     _editText = component.data['text'] ?? '';
     _editAuthorName = component.data['displayName'] ?? '';
     _editAuthorHandle = component.data['username'] ?? '';
+    _editAuthorUid = component.data['userId']?.toString();
     _editHistoricalDate = component.data['historicalDate'] ?? '';
     _editLocation = component.data['location'] ?? '';
     _editGeo = component.data['geo'] is Map ? Map<String, dynamic>.from(component.data['geo']) : null;
@@ -2103,11 +2171,16 @@ class _CommentItemState extends State<CommentItem> {
       _refreshingLocation = true;
       setState(() => _isEditing = true);
 
-      final uid = component.data['userId'];
-      final username = component.data['username'];
-      final pulled = await lookupAuthorProfileData(uid: uid, username: username);
+      final pulled = await lookupAuthorProfileData(
+        uid: _editAuthorUid,
+        username: _editAuthorHandle,
+        displayName: _editAuthorName,
+      );
       if (mounted) {
         setState(() {
+          if (pulled.uid != null && pulled.uid!.isNotEmpty) {
+            _editAuthorUid = pulled.uid;
+          }
           if (pulled.geo != null) {
             _editGeo = pulled.geo;
           }
@@ -2137,12 +2210,26 @@ class _CommentItemState extends State<CommentItem> {
 
   Future<void> _manualRefreshLocation() async {
     setState(() => _refreshingLocation = true);
-    final uid = component.data['userId'];
-    final username = _editAuthorHandle.isNotEmpty ? _editAuthorHandle : component.data['username'];
-    final pulled = await lookupAuthorProfileData(uid: uid, username: handleOrUser(username));
+    final rawHandle = _editAuthorHandle.trim().isNotEmpty
+        ? _editAuthorHandle.trim()
+        : (_editAuthorName.trim().isNotEmpty
+        ? normalizeHandle(_editAuthorName)
+        : handleOrUser(component.data['username']));
+    final originalHandle = normalizeHandle(handleOrUser(component.data['username']));
+    final updatedHandle = normalizeHandle(rawHandle);
+    // If the curator changed the handle or name, do not reuse the stale userId from a deleted duplicate profile.
+    final bool handleChanged = updatedHandle.isNotEmpty && updatedHandle != originalHandle;
+    final pulled = await lookupAuthorProfileData(
+      uid: handleChanged ? null : _editAuthorUid,
+      username: rawHandle,
+      displayName: _editAuthorName,
+    );
     if (mounted) {
       setState(() {
         _refreshingLocation = false;
+        if (pulled.uid != null && pulled.uid!.isNotEmpty) {
+          _editAuthorUid = pulled.uid;
+        }
         if (pulled.geo != null) {
           _editGeo = pulled.geo;
           if (pulled.location.isNotEmpty) {
@@ -2168,6 +2255,33 @@ class _CommentItemState extends State<CommentItem> {
     if (commentId == null || _isSaving) return;
     setState(() => _isSaving = true);
     try {
+      final cleanHandle = normalizeHandle(
+        _editAuthorHandle.trim().isNotEmpty ? _editAuthorHandle : _editAuthorName,
+      );
+      final originalHandle = normalizeHandle(handleOrUser(component.data['username']));
+      String? targetUid = _editAuthorUid;
+
+      // Resolve the target profile UID if the handle/name changed or if the old UID was deleted.
+      if (targetUid == null ||
+          targetUid.isEmpty ||
+          targetUid.startsWith('archival_') ||
+          cleanHandle != originalHandle) {
+        final resolved = await lookupAuthorProfileData(
+          uid: cleanHandle == originalHandle ? targetUid : null,
+          username: cleanHandle,
+          displayName: _editAuthorName,
+        );
+        if (resolved.uid != null && resolved.uid!.isNotEmpty) {
+          targetUid = resolved.uid;
+          if (_editGeo == null && resolved.geo != null) {
+            _editGeo = resolved.geo;
+          }
+          if (_editLocation.trim().isEmpty && resolved.location.isNotEmpty) {
+            _editLocation = resolved.location;
+          }
+        }
+      }
+
       Map<String, dynamic>? geoData = _editGeo;
       if (geoData == null && _editLocation.trim().isNotEmpty) {
         geoData = await resolveGeoForLocation(_editLocation.trim());
@@ -2179,7 +2293,8 @@ class _CommentItemState extends State<CommentItem> {
         if (geoData != null) 'geo': geoData,
         'historicalDate': _editHistoricalDate.trim(),
         'displayName': _editAuthorName.trim(),
-        'username': normalizeHandle(_editAuthorHandle),
+        'username': cleanHandle,
+        if (targetUid != null && targetUid.isNotEmpty) 'userId': targetUid,
         'updatedAt': WebFieldValue.serverTimestamp(),
       };
       await fsUpdateDoc('artifacts/bqopd/public/data/comments/$commentId', jsonEncode(updates));
@@ -2190,7 +2305,11 @@ class _CommentItemState extends State<CommentItem> {
       if (geoData != null) component.data['geo'] = geoData;
       component.data['historicalDate'] = _editHistoricalDate.trim();
       component.data['displayName'] = _editAuthorName.trim();
-      component.data['username'] = normalizeHandle(_editAuthorHandle);
+      component.data['username'] = cleanHandle;
+      if (targetUid != null && targetUid.isNotEmpty) {
+        component.data['userId'] = targetUid;
+        _loadProfile();
+      }
 
       if (mounted) {
         setState(() {

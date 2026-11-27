@@ -1506,7 +1506,7 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
     )
 
   limit = int(data.get("limit", 20))
-  limit = max(1, min(limit, 160))
+  limit = max(1, min(limit, 480))
   max_radius = float(data.get("max_radius_miles", 5000.0))
 
   db = firestore.client()
@@ -1598,7 +1598,7 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
         comments_col.where(
             filter=firestore.FieldFilter("sourceType", "==", "letter_column")
         )
-        .limit(500)
+        .limit(max(500, limit * 2))
         .stream()
     )
 

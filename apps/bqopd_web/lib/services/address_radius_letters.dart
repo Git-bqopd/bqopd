@@ -243,6 +243,51 @@ class AddressRadiusLetters {
     return DateTime(year, month, day);
   }
 
+  /// Formats an ISO date string (e.g. `"1955-07-01"`) using `publishedDateMode`
+  /// (`"month"` -> `"July, 1955"`, `"year"` -> `"1955"`, `"day"` -> `"July 1, 1955"`).
+  static String _formatFanzinePublishedDate(
+      dynamic rawPublishedDate,
+      dynamic rawMode,
+      ) {
+    final String raw = (rawPublishedDate ?? '').toString().trim();
+    if (raw.isEmpty) return '';
+
+    final String mode = (rawMode ?? '').toString().trim().toLowerCase();
+    final isoMatch = RegExp(r'^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?').firstMatch(raw);
+    if (isoMatch == null) {
+      return raw;
+    }
+
+    final int year = int.parse(isoMatch.group(1)!);
+    final int? month = isoMatch.group(2) != null ? int.tryParse(isoMatch.group(2)!) : null;
+    final int? day = isoMatch.group(3) != null ? int.tryParse(isoMatch.group(3)!) : null;
+
+    const monthNames = [
+      '',
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+
+    if (mode == 'year' || month == null || month < 1 || month > 12) {
+      return '$year';
+    }
+    final monthName = monthNames[month];
+    if (mode == 'day' && day != null && day >= 1 && day <= 31) {
+      return '$monthName $day, $year';
+    }
+    return '$monthName, $year';
+  }
+
   /// Calculates geodesic distance between two latitude/longitude points in miles (Haversine formula).
   static double calculateDistanceMiles(
       double lat1,
@@ -530,6 +575,48 @@ class AddressRadiusLetters {
       return distA.compareTo(distB);
     });
     return matchingLetters.take(limit).toList();
+  }
+
+  /// Deduplicates candidate letters so each linked Firestore writer (`author.uid`)
+  /// appears at most once, keeping only their shortest letter (`entry.letterText.trim().length`).
+  /// Ties in character count break by closer `distance`, then earlier `publishedDate`.
+  /// Unlinked writers (`author.uid == null`) are passed through untouched.
+  static List<_SelectedRadiusLetter> _deduplicateByWriterShortestLetter(
+      List<_SelectedRadiusLetter> candidates,
+      ) {
+    final Map<String, _SelectedRadiusLetter> shortestByUid = {};
+    final List<_SelectedRadiusLetter> unlinked = [];
+
+    for (final candidate in candidates) {
+      final uid = candidate.author.uid?.trim();
+      if (uid == null || uid.isEmpty) {
+        unlinked.add(candidate);
+        continue;
+      }
+
+      final existing = shortestByUid[uid];
+      if (existing == null) {
+        shortestByUid[uid] = candidate;
+      } else {
+        final int candidateLen = candidate.entry.letterText.trim().length;
+        final int existingLen = existing.entry.letterText.trim().length;
+
+        if (candidateLen < existingLen) {
+          shortestByUid[uid] = candidate;
+        } else if (candidateLen == existingLen) {
+          if (candidate.distance < existing.distance ||
+              (candidate.distance == existing.distance &&
+                  candidate.publishedDate.isBefore(existing.publishedDate))) {
+            shortestByUid[uid] = candidate;
+          }
+        }
+      }
+    }
+
+    return [
+      ...shortestByUid.values,
+      ...unlinked,
+    ];
   }
 
   /// Calculates estimated height structured around the strict 63-row (49px) baseline grid
@@ -976,6 +1063,18 @@ class AddressRadiusLetters {
     fanzineGroups.sort((a, b) {
       final dComp = a.publishedDate.compareTo(b.publishedDate);
       if (dComp != 0) return dComp;
+
+      final titleA = a.representativeEntry.fanzineTitle.trim().toLowerCase();
+      final titleB = b.representativeEntry.fanzineTitle.trim().toLowerCase();
+      final tComp = titleA.compareTo(titleB);
+      if (tComp != 0) return tComp;
+
+      final numA = int.tryParse(a.representativeEntry.wholeNumber?.trim() ?? '');
+      final numB = int.tryParse(b.representativeEntry.wholeNumber?.trim() ?? '');
+      if (numA != null && numB != null && numA != numB) {
+        return numA.compareTo(numB);
+      }
+
       return a.minDistance.compareTo(b.minDistance);
     });
 
@@ -1424,18 +1523,59 @@ class AddressRadiusLetters {
         Map<String, Map<String, dynamic>>? coverMetadataCache,
       }) async {
     final Map<String, Map<String, dynamic>> fanzineCache = {};
+    final Map<String, String> fanzineIdByShortCode = {};
+    final Map<String, List<MapEntry<String, Map<String, dynamic>>>> fanzinesByLowerTitle = {};
     final Map<String, String> imageCache = {};
     final Map<String, String> coverUrlByFanzine = {};
     final Map<String, String> coverImageIdByFanzine = {};
     final Set<String> fzIdsToFetch = {};
+    final Set<String> shortCodesToFetch = {};
+    final Set<String> titlesToFetch = {};
     final Set<String> imgIdsToFetch = {};
 
+    void registerFanzineRecord(String docId, Map<String, dynamic> data) {
+      if (docId.isEmpty) return;
+      fanzineCache[docId] = data;
+      final sc = (data['shortCode'] ?? '').toString().trim();
+      final scKey = (data['shortCodeKey'] ?? '').toString().trim().toUpperCase();
+      if (sc.isNotEmpty) {
+        fanzineIdByShortCode[sc.toUpperCase()] = docId;
+      }
+      if (scKey.isNotEmpty) {
+        fanzineIdByShortCode[scKey] = docId;
+      }
+      final title = (data['title'] ?? '').toString().trim().toLowerCase();
+      if (title.isNotEmpty) {
+        final list = fanzinesByLowerTitle.putIfAbsent(title, () => []);
+        if (!list.any((e) => e.key == docId)) {
+          list.add(MapEntry(docId, data));
+        }
+      }
+    }
+
     for (var raw in rawComments) {
-      final contextMap = raw['context'] is Map ? (raw['context'] as Map<String, dynamic>) : {};
-      final fzId = (contextMap['fanzineId'] ?? '').toString();
-      final imgId = (raw['contentId'] ?? '').toString();
+      final contextMap =
+      raw['context'] is Map ? (raw['context'] as Map<String, dynamic>) : {};
+      final fzId = (contextMap['fanzineId'] ?? raw['fanzineId'] ?? '').toString().trim();
+      final fzCode = (contextMap['fanzineShortCode'] ??
+          contextMap['shortCode'] ??
+          raw['fanzineShortCode'] ??
+          '')
+          .toString()
+          .trim();
+      final fzTitle = (contextMap['fanzineTitle'] ?? raw['fanzineTitle'] ?? '')
+          .toString()
+          .trim();
+      final imgId = (raw['contentId'] ?? '').toString().trim();
+
       if (fzId.isNotEmpty && !UnsavedFanzineRegistry.fanzines.containsKey(fzId)) {
         fzIdsToFetch.add(fzId);
+      }
+      if (fzCode.isNotEmpty) {
+        shortCodesToFetch.add(fzCode.toUpperCase());
+      }
+      if (fzTitle.isNotEmpty) {
+        titlesToFetch.add(fzTitle);
       }
       if (imgId.isNotEmpty) {
         imgIdsToFetch.add(imgId);
@@ -1449,38 +1589,61 @@ class AddressRadiusLetters {
           try {
             final doc = jsonDecode(fzRes);
             if (doc['exists'] == true) {
-              fanzineCache[fzId] = doc['data'] as Map<String, dynamic>? ?? {};
+              registerFanzineRecord(
+                fzId,
+                doc['data'] as Map<String, dynamic>? ?? {},
+              );
             }
           } catch (_) {}
         }),
       );
-      // Also inspect Page 1 of each fanzine so we capture the cover's true natural dimensions
+    }
+    for (var codeUpper in shortCodesToFetch) {
       parallelFetches.add(
-        fsQuery('fanzines/$fzId/pages', '', '', '', 'pageNumber').then((pagesRes) {
+        fsQuery('fanzines', 'shortCodeKey', '==', jsonEncode(codeUpper), '').then((res) {
           try {
-            final List pList = jsonDecode(pagesRes) as List;
-            if (pList.isNotEmpty) {
-              final p0 = pList.first['data'] as Map<String, dynamic>? ?? {};
-              final p0Url = (p0['gridUrl'] ?? p0['imageUrl'])?.toString();
-              if (p0Url != null && p0Url.isNotEmpty) {
-                coverUrlByFanzine[fzId] = p0Url;
-              }
-              final p0ImageId = p0['imageId']?.toString();
-              if (p0ImageId != null && p0ImageId.isNotEmpty) {
-                coverImageIdByFanzine[fzId] = p0ImageId;
-              }
-              final num? w = p0['width'] as num?;
-              final num? h = p0['height'] as num?;
-              if (coverMetadataCache != null && w != null && h != null && w > 0 && h > 0) {
-                coverMetadataCache[fzId] = {
-                  'width': w.toInt(),
-                  'height': h.toInt(),
-                  'aspectRatio': w.toDouble() / h.toDouble(),
-                };
+            final List list = jsonDecode(res) as List;
+            for (final item in list) {
+              final id = (item['id'] ?? '').toString().trim();
+              final data = item['data'] as Map<String, dynamic>? ?? {};
+              if (id.isNotEmpty) {
+                registerFanzineRecord(id, data);
               }
             }
           } catch (_) {}
-        }),
+        }).catchError((_) {}),
+      );
+      parallelFetches.add(
+        fsGetDoc('shortcodes/$codeUpper').then((scRes) {
+          try {
+            final doc = jsonDecode(scRes);
+            if (doc['exists'] == true && doc['data'] is Map) {
+              final scData = doc['data'] as Map;
+              final cid = (scData['contentId'] ?? scData['fanzineId'] ?? '')
+                  .toString()
+                  .trim();
+              if (cid.isNotEmpty) {
+                fanzineIdByShortCode[codeUpper] = cid;
+              }
+            }
+          } catch (_) {}
+        }).catchError((_) {}),
+      );
+    }
+    for (var title in titlesToFetch) {
+      parallelFetches.add(
+        fsQuery('fanzines', 'title', '==', jsonEncode(title), '').then((res) {
+          try {
+            final List list = jsonDecode(res) as List;
+            for (final item in list) {
+              final id = (item['id'] ?? '').toString().trim();
+              final data = item['data'] as Map<String, dynamic>? ?? {};
+              if (id.isNotEmpty) {
+                registerFanzineRecord(id, data);
+              }
+            }
+          } catch (_) {}
+        }).catchError((_) {}),
       );
     }
     for (var imgId in imgIdsToFetch) {
@@ -1504,6 +1667,73 @@ class AddressRadiusLetters {
     }
     if (parallelFetches.isNotEmpty) {
       await Future.wait(parallelFetches);
+    }
+
+    // Fetch any missing fanzine docs discovered via `shortcodes/{CODE}` -> `contentId`
+    final Set<String> discoveredFanzineIds = {
+      ...fanzineCache.keys,
+      ...fanzineIdByShortCode.values,
+    };
+    final Set<String> missingFzDocs = discoveredFanzineIds
+        .where((id) =>
+    id.isNotEmpty &&
+        !fanzineCache.containsKey(id) &&
+        !UnsavedFanzineRegistry.fanzines.containsKey(id))
+        .toSet();
+    if (missingFzDocs.isNotEmpty) {
+      await Future.wait(
+        missingFzDocs.map((fzId) => fsGetDoc('fanzines/$fzId').then((fzRes) {
+          try {
+            final doc = jsonDecode(fzRes);
+            if (doc['exists'] == true) {
+              registerFanzineRecord(
+                fzId,
+                doc['data'] as Map<String, dynamic>? ?? {},
+              );
+            }
+          } catch (_) {}
+        }).catchError((_) {})),
+      );
+    }
+
+    // Inspect Page 1 of all resolved fanzines so we capture the cover's true natural dimensions
+    final Set<String> allResolvedFzIds = {
+      ...fzIdsToFetch,
+      ...fanzineCache.keys,
+    };
+    if (allResolvedFzIds.isNotEmpty) {
+      await Future.wait(
+        allResolvedFzIds.map((fzId) =>
+            fsQuery('fanzines/$fzId/pages', '', '', '', 'pageNumber').then((pagesRes) {
+              try {
+                final List pList = jsonDecode(pagesRes) as List;
+                if (pList.isNotEmpty) {
+                  final p0 = pList.first['data'] as Map<String, dynamic>? ?? {};
+                  final p0Url = (p0['gridUrl'] ?? p0['imageUrl'])?.toString();
+                  if (p0Url != null && p0Url.isNotEmpty) {
+                    coverUrlByFanzine[fzId] = p0Url;
+                  }
+                  final p0ImageId = p0['imageId']?.toString();
+                  if (p0ImageId != null && p0ImageId.isNotEmpty) {
+                    coverImageIdByFanzine[fzId] = p0ImageId;
+                  }
+                  final num? w = p0['width'] as num?;
+                  final num? h = p0['height'] as num?;
+                  if (coverMetadataCache != null &&
+                      w != null &&
+                      h != null &&
+                      w > 0 &&
+                      h > 0) {
+                    coverMetadataCache[fzId] = {
+                      'width': w.toInt(),
+                      'height': h.toInt(),
+                      'aspectRatio': w.toDouble() / h.toDouble(),
+                    };
+                  }
+                }
+              } catch (_) {}
+            }).catchError((_) {})),
+      );
     }
 
     // For any cover whose Page 1 doc didn't store width/height directly, fetch its `images/$coverImageId` doc
@@ -1532,10 +1762,62 @@ class AddressRadiusLetters {
       }
     }
 
+    String resolveEffectiveFanzineId(HistoricalLetterEntry entry) {
+      final directId = entry.fanzineId.trim();
+      if (directId.isNotEmpty &&
+          (fanzineCache.containsKey(directId) ||
+              UnsavedFanzineRegistry.fanzines.containsKey(directId))) {
+        return directId;
+      }
+      // Sometimes `fanzineId` or `fanzineShortCode` holds the 7-char shortCode
+      for (final codeCandidate in [
+        directId,
+        (entry.fanzineShortCode ?? '').trim(),
+      ]) {
+        if (codeCandidate.isEmpty) continue;
+        final mappedId = fanzineIdByShortCode[codeCandidate.toUpperCase()];
+        if (mappedId != null && mappedId.isNotEmpty) {
+          return mappedId;
+        }
+      }
+      // Fallback: match by exact title + wholeNumber / issue
+      final titleLower = entry.fanzineTitle.trim().toLowerCase();
+      final titleMatches = fanzinesByLowerTitle[titleLower];
+      if (titleMatches != null && titleMatches.isNotEmpty) {
+        final targetWhole = (entry.wholeNumber ?? '').trim();
+        final targetIssue = (entry.issue ?? '').trim();
+        final targetVol = (entry.volume ?? '').trim();
+
+        for (final candidate in titleMatches) {
+          final d = candidate.value;
+          final cWhole = (d['wholeNumber'] ?? d['wholeNum'] ?? '').toString().trim();
+          final cIssue = (d['issue'] ?? '').toString().trim();
+          final cVol = (d['volume'] ?? '').toString().trim();
+
+          if (targetWhole.isNotEmpty && cWhole == targetWhole) {
+            return candidate.key;
+          }
+          if (targetIssue.isNotEmpty &&
+              cIssue == targetIssue &&
+              (targetVol.isEmpty || cVol == targetVol)) {
+            return candidate.key;
+          }
+          if (targetWhole.isNotEmpty && cIssue == targetWhole) {
+            return candidate.key;
+          }
+        }
+        if (titleMatches.length == 1) {
+          return titleMatches.first.key;
+        }
+      }
+      return directId;
+    }
+
     final List<HistoricalLetterEntry> entries = [];
     for (var raw in rawComments) {
       final dist = (raw['_calculatedDistanceMiles'] as num?)?.toDouble();
       final entry = HistoricalLetterEntry.fromCommentMap(raw, distanceMiles: dist);
+      final String effectiveFzId = resolveEffectiveFanzineId(entry);
       String resolvedTitle = entry.fanzineTitle;
       String? resolvedVolume = entry.volume;
       String? resolvedIssue = entry.issue;
@@ -1551,47 +1833,60 @@ class AddressRadiusLetters {
         resolvedPageUrl = imageCache[entry.imageId];
       }
 
-      if (entry.fanzineId.isNotEmpty) {
-        if (UnsavedFanzineRegistry.fanzines.containsKey(entry.fanzineId)) {
-          final fz = UnsavedFanzineRegistry.fanzines[entry.fanzineId]!;
+      if (effectiveFzId.isNotEmpty) {
+        if (UnsavedFanzineRegistry.fanzines.containsKey(effectiveFzId)) {
+          final fz = UnsavedFanzineRegistry.fanzines[effectiveFzId]!;
           resolvedTitle = fz.title;
           resolvedVolume ??= fz.volume;
           resolvedIssue ??= fz.issue;
           resolvedWholeNumber ??= fz.wholeNumber;
           resolvedShortCode ??= fz.shortCode;
-          resolvedPubDate ??= fz.publishedDate;
-          final pgs = UnsavedFanzineRegistry.pages[entry.fanzineId] ?? [];
+          if (resolvedPubDate == null || resolvedPubDate.trim().isEmpty) {
+            resolvedPubDate = _formatFanzinePublishedDate(
+              fz.publishedDate,
+              fz.publishedDateMode,
+            );
+          }
+          final pgs = UnsavedFanzineRegistry.pages[effectiveFzId] ?? [];
           if (pgs.isNotEmpty) {
             final p0 = pgs.first;
             resolvedCover ??= p0.gridUrl ?? p0.imageUrl;
             if (coverMetadataCache != null &&
-                !coverMetadataCache.containsKey(entry.fanzineId) &&
+                !coverMetadataCache.containsKey(effectiveFzId) &&
                 p0.width != null &&
                 p0.height != null &&
                 p0.width! > 0 &&
                 p0.height! > 0) {
-              coverMetadataCache[entry.fanzineId] = {
+              coverMetadataCache[effectiveFzId] = {
                 'width': p0.width,
                 'height': p0.height,
                 'aspectRatio': p0.width! / p0.height!,
               };
             }
           }
-        } else if (fanzineCache.containsKey(entry.fanzineId)) {
-          final fzData = fanzineCache[entry.fanzineId]!;
+        } else if (fanzineCache.containsKey(effectiveFzId)) {
+          final fzData = fanzineCache[effectiveFzId]!;
           resolvedTitle = fzData['title'] ?? resolvedTitle;
           resolvedVolume ??= fzData['volume']?.toString();
           resolvedIssue ??= fzData['issue']?.toString();
           resolvedWholeNumber ??= (fzData['wholeNumber'] ?? fzData['wholeNum'])?.toString();
           resolvedShortCode ??= fzData['shortCode'];
-          resolvedPubDate ??= fzData['publishedDate'];
-          resolvedCover ??= fzData['gridCoverImage'] ?? coverUrlByFanzine[entry.fanzineId];
+          if (resolvedPubDate == null || resolvedPubDate.trim().isEmpty) {
+            final formattedDate = _formatFanzinePublishedDate(
+              fzData['publishedDate'],
+              fzData['publishedDateMode'],
+            );
+            if (formattedDate.isNotEmpty) {
+              resolvedPubDate = formattedDate;
+            }
+          }
+          resolvedCover ??= fzData['gridCoverImage'] ?? coverUrlByFanzine[effectiveFzId];
         }
       }
 
       entries.add(HistoricalLetterEntry(
         commentId: entry.commentId,
-        fanzineId: entry.fanzineId,
+        fanzineId: effectiveFzId,
         fanzineTitle: resolvedTitle,
         volume: resolvedVolume,
         issue: resolvedIssue,
@@ -1613,8 +1908,9 @@ class AddressRadiusLetters {
   }
 
   /// Orchestrates geocoding, candidate spatial querying, parallel metadata resolution,
-  /// two-way convergence layout fitting, chronological sorting, map cover generation,
-  /// and compiles publisher pages with frozen, pre-baked static HTML ready for zero-latency reading.
+  /// per-writer shortest-letter deduplication, two-way convergence layout fitting,
+  /// chronological sorting, map cover generation, and compiles publisher pages
+  /// with frozen, pre-baked static HTML ready for zero-latency reading.
   static Future<RadiusFolioResult> buildFolio({
     required String targetAddress,
     int targetPages = 4,
@@ -1648,8 +1944,8 @@ class AddressRadiusLetters {
     final String formattedCenter = targetCoords['formatted'] as String? ?? cleanTargetAddr;
     print('[AddressRadiusLetters] Target coordinates: $targetLat, $targetLng ($formattedCenter)');
 
-    // 2. Fetch nearest candidate letters (broad pool to guarantee full page coverage)
-    final int candidateLimit = (contentPagesCount * 6).clamp(32, 160);
+    // 2. Fetch nearest candidate letters (expanded pool to account for per-writer deduplication)
+    final int candidateLimit = (contentPagesCount * 16).clamp(64, 480);
     onProgress?.call('Querying closest candidate letters...');
     final candidateLetters = await _fetchNearestLetters(
       lat: targetLat,
@@ -1707,8 +2003,8 @@ class AddressRadiusLetters {
       }
     }
 
-    // Build complete pool of candidate radius letters ordered by proximity (closest first)
-    final List<_SelectedRadiusLetter> allCandidates = [];
+    // Build complete pool of candidate radius letters
+    final List<_SelectedRadiusLetter> rawCandidates = [];
     for (int i = 0; i < resolvedEntries.length; i++) {
       final entry = resolvedEntries[i];
       final raw = candidateLetters[i];
@@ -1729,12 +2025,14 @@ class AddressRadiusLetters {
         profileMailingAddress: author.fullMailingAddress,
       );
       final dist = (raw['_calculatedDistanceMiles'] as num?)?.toDouble() ?? 0.0;
-      final pubDate = parseHistoricalDate(
-        raw['historicalDate'] ?? (raw['context'] is Map ? raw['context']['publishedDate'] : null),
-        letterMd,
-      );
+      final dynamic rawPubDate = (entry.publishedDate != null &&
+          entry.publishedDate!.trim().isNotEmpty)
+          ? entry.publishedDate!.trim()
+          : (raw['historicalDate'] ??
+          (raw['context'] is Map ? raw['context']['publishedDate'] : null));
+      final pubDate = parseHistoricalDate(rawPubDate);
       final estHeight = estimateMarkdownHeight(letterMd);
-      allCandidates.add(_SelectedRadiusLetter(
+      rawCandidates.add(_SelectedRadiusLetter(
         entry: entry,
         raw: raw,
         author: author,
@@ -1745,10 +2043,14 @@ class AddressRadiusLetters {
       ));
     }
 
+    // Limit to at most one letter per linked writer (keeping their shortest letter)
+    final List<_SelectedRadiusLetter> allCandidates =
+    _deduplicateByWriterShortestLetter(rawCandidates);
+
     // Guarantee strict proximity ordering (closest first) before layout fitting
     allCandidates.sort((a, b) => a.distance.compareTo(b.distance));
 
-    print('[AddressRadiusLetters] Successfully resolved ${allCandidates.length} entries. Performing two-way convergence fitting for $contentPagesCount letter ${contentPagesCount == 1 ? "page" : "pages"}...');
+    print('[AddressRadiusLetters] Resolved ${rawCandidates.length} entries (${allCandidates.length} after per-writer deduplication). Performing two-way convergence fitting for $contentPagesCount letter ${contentPagesCount == 1 ? "page" : "pages"}...');
     onProgress?.call('Fitting letters to $contentPagesCount letter ${contentPagesCount == 1 ? "page" : "pages"}...');
 
     // Phase 1: Generous initial estimate to reach full page capacity
