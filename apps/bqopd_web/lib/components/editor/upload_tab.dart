@@ -130,7 +130,7 @@ class _UploadTabState extends State<UploadTab> {
           'fileUrl': downloadUrl,
           'fileName': fileName,
           'title': fileName,
-          'status': 'approved',
+          'status': component.fanzine.isLive ? 'published' : 'draft',
           'tags': {},
           'indicia': '',
           'creators': [],
@@ -182,7 +182,8 @@ class _UploadTabState extends State<UploadTab> {
             component.bloc.add(AddExistingImageRequested(imageId, url, width: width, height: height));
           } else {
             await fsUpdateDoc('images/$imageId', jsonEncode({
-              'usedInFanzines': WebFieldValue.arrayUnion([component.fanzine.id])
+              'usedInFanzines': WebFieldValue.arrayUnion([component.fanzine.id]),
+              if (component.fanzine.isLive) 'status': 'published',
             }));
           }
         }

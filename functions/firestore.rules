@@ -87,19 +87,26 @@ match /audit_log/{logId} {
 // Images / UGC Pool
 // ===========================================================================
 match /images/{id} {
-  // Public reads allowed for published items; draft items accessible by uploader & staff
+  function isImageUploader() {
+    return isSignedIn() && (
+      resource.data.get('uploaderId', '') == request.auth.uid ||
+      resource.data.get('uid', '') == request.auth.uid
+    );
+  }
+
+  // Public reads allowed ONLY when status == 'published';
+  // pending/draft/approved/ready items remain private to uploader & staff
   allow read: if resource.data.get('status', 'draft') == 'published' ||
-                 (isSignedIn() && (
-                   resource.data.uploaderId == request.auth.uid ||
-                   isStaff()
-                 ));
+                 isImageUploader() ||
+                 isStaff();
 
   // Create: Must be signed in and must be the uploader
-  allow create: if isSignedIn() && request.resource.data.uploaderId == request.auth.uid;
+  allow create: if isSignedIn() &&
+                   request.resource.data.get('uploaderId', request.resource.data.get('uid', '')) == request.auth.uid;
 
   // Update: Uploader, Moderator, Curator (curated items), or Admin
   allow update: if isSignedIn() && (
-    resource.data.uploaderId == request.auth.uid ||
+    isImageUploader() ||
     isStaff() ||
     // Allow bounded engagement counter updates from any authenticated user
     request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -109,7 +116,7 @@ match /images/{id} {
   );
 
   allow delete: if isSignedIn() && (
-    resource.data.uploaderId == request.auth.uid || isAdmin() || isModerator()
+    isImageUploader() || isAdmin() || isModerator()
   );
 }
 
@@ -212,17 +219,12 @@ match /artifacts/{appId}/public/data/game_battles/{battleId} {
 
 match /artifacts/{appId}/public/data/comments/{commentId} {
   allow read: if true;
-  allow create: if isSignedIn() && (
-    request.resource.data.get('authorUid', request.resource.data.get('userId', '')) == request.auth.uid ||
-    isCurator()
-  );
+  allow create: if isSignedIn() && request.resource.data.authorUid == request.auth.uid;
   allow update: if isSignedIn() && (
-    resource.data.get('authorUid', resource.data.get('userId', '')) == request.auth.uid ||
-    isCurator()
+    resource.data.authorUid == request.auth.uid || isStaff()
   );
   allow delete: if isSignedIn() && (
-    resource.data.get('authorUid', resource.data.get('userId', '')) == request.auth.uid ||
-    isCurator()
+    resource.data.authorUid == request.auth.uid || isStaff()
   );
 }
 

@@ -63,6 +63,73 @@ class WebFanzineRepository implements IFanzineRepository {
     return controller.stream;
   }
 
+  /// Synchronizes `images/{imageId}.status` across all pages and inline assets
+  /// belonging to [fanzineId] whenever `isLive` changes (`true` -> `'published'`,
+  /// `false` -> `'draft'`).
+  Future<void> _syncFanzineImageStatuses({
+    required String fanzineId,
+    required bool isLive,
+    List<FanzinePage>? knownPages,
+  }) async {
+    final String targetStatus = isLive ? 'published' : 'draft';
+    final Set<String> imageIds = {};
+
+    if (knownPages != null) {
+      for (final p in knownPages) {
+        if (p.imageId != null && p.imageId!.isNotEmpty) {
+          imageIds.add(p.imageId!);
+        }
+      }
+    } else {
+      try {
+        final pagesRes = await fsQuery(
+          'fanzines/$fanzineId/pages',
+          '',
+          '',
+          '',
+          '',
+        );
+        final List decodedPages = jsonDecode(pagesRes) as List;
+        for (final item in decodedPages) {
+          final pData = item['data'] as Map<String, dynamic>? ?? {};
+          final imgId = pData['imageId']?.toString() ?? '';
+          if (imgId.isNotEmpty) {
+            imageIds.add(imgId);
+          }
+        }
+      } catch (e) {
+        print('[WebFanzineRepository] Error querying pages for status sync: $e');
+      }
+    }
+
+    // Also include inline assets whose folioContext matches this fanzine
+    try {
+      final contextRes = await fsQuery(
+        'images',
+        'folioContext',
+        '==',
+        jsonEncode(fanzineId),
+        '',
+      );
+      final List decodedImgs = jsonDecode(contextRes) as List;
+      for (final item in decodedImgs) {
+        final id = item['id']?.toString() ?? '';
+        if (id.isNotEmpty) {
+          imageIds.add(id);
+        }
+      }
+    } catch (_) {}
+
+    if (imageIds.isEmpty) return;
+
+    final statusPayload = jsonEncode({'status': targetStatus});
+    await Future.wait(
+      imageIds.map(
+            (id) => fsUpdateDoc('images/$id', statusPayload).catchError((_) {}),
+      ),
+    );
+  }
+
   @override
   Future<void> updateFanzine(String fanzineId, Map<String, dynamic> data) async {
     if (UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
@@ -175,13 +242,27 @@ class WebFanzineRepository implements IFanzineRepository {
               'fanzines/$fanzineId/pages/${p.id}', jsonEncode(pageData), true);
         }
 
+        await _syncFanzineImageStatuses(
+          fanzineId: fanzineId,
+          isLive: updatedFz.isLive,
+          knownPages: pages,
+        );
+
         UnsavedFanzineRegistry.remove(fanzineId);
         UnsavedFanzineRegistry.getOrCreateFanzineController(fanzineId).add(updatedFz);
         UnsavedFanzineRegistry.getOrCreatePagesController(fanzineId).add(pages);
       }
       return;
     }
+
     await fsUpdateDoc('fanzines/$fanzineId', jsonEncode(data));
+
+    if (data.containsKey('isLive')) {
+      await _syncFanzineImageStatuses(
+        fanzineId: fanzineId,
+        isLive: data['isLive'] == true,
+      );
+    }
   }
 
   @override
@@ -251,7 +332,8 @@ class WebFanzineRepository implements IFanzineRepository {
       final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
       UnsavedFanzineRegistry.add(fz, updatedPages);
       await fsUpdateDoc('images/$imageId', jsonEncode({
-        'usedInFanzines': WebFieldValue.arrayUnion([fanzineId])
+        'usedInFanzines': WebFieldValue.arrayUnion([fanzineId]),
+        if (fz.isLive) 'status': 'published',
       }));
       return;
     }
@@ -270,8 +352,19 @@ class WebFanzineRepository implements IFanzineRepository {
           'createdAt': WebFieldValue.serverTimestamp(),
         }),
         true);
+
+    bool isParentLive = false;
+    try {
+      final fzRes = await fsGetDoc('fanzines/$fanzineId');
+      final fzDoc = jsonDecode(fzRes);
+      if (fzDoc['exists'] == true && fzDoc['data'] is Map) {
+        isParentLive = (fzDoc['data'] as Map)['isLive'] == true;
+      }
+    } catch (_) {}
+
     await fsUpdateDoc('images/$imageId', jsonEncode({
-      'usedInFanzines': WebFieldValue.arrayUnion([fanzineId])
+      'usedInFanzines': WebFieldValue.arrayUnion([fanzineId]),
+      if (isParentLive) 'status': 'published',
     }));
   }
 
@@ -439,11 +532,26 @@ class WebFanzineRepository implements IFanzineRepository {
       print('[insertPublisherPage WebP Compile Error] $e');
     }
 
+    // Determine initial status based on whether parent fanzine is already live
+    bool isParentLive = false;
+    if (UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
+      isParentLive = UnsavedFanzineRegistry.fanzines[fanzineId]!.isLive;
+    } else {
+      try {
+        final fzRes = await fsGetDoc('fanzines/$fanzineId');
+        final fzDoc = jsonDecode(fzRes);
+        if (fzDoc['exists'] == true && fzDoc['data'] is Map) {
+          isParentLive = (fzDoc['data'] as Map)['isLive'] == true;
+        }
+      } catch (_) {}
+    }
+
     final imageMetadata = {
       'uid': uid,
       'uploaderId': uid,
       'type': 'template',
       'templateId': templateId,
+      'status': isParentLive ? 'published' : 'draft',
       'text': initialText,
       'text_corrected': initialText,
       'text_linked': initialText,

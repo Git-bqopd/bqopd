@@ -226,16 +226,16 @@ class _ProfilePageState extends State<ProfilePage> {
               (jsonStr) {
             try {
               final List decoded = jsonDecode(jsonStr);
-              int approvedCount = 0;
+              int publishedCount = 0;
               for (var d in decoded) {
                 final data = d['data'] as Map<String, dynamic>? ?? {};
-                if (data['status'] == 'approved' || data['status'] != 'pending') {
-                  approvedCount++;
+                if (data['status'] == 'published') {
+                  publishedCount++;
                 }
               }
               if (mounted) {
                 setState(() {
-                  _publicImagesCount = approvedCount;
+                  _publicImagesCount = publishedCount;
                 });
               }
             } catch (_) {}

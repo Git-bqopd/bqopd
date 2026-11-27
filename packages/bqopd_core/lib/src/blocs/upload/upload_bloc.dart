@@ -34,13 +34,19 @@ class SubmitUploadRequested extends UploadEvent {
   final String caption;
   final String indicia;
   final List<Map<String, dynamic>> creators;
+  final String status;
+
   SubmitUploadRequested({
     required this.userId,
     required this.title,
     required this.caption,
     required this.indicia,
     required this.creators,
+    this.status = 'published',
   });
+
+  @override
+  List<Object?> get props => [userId, title, caption, indicia, creators, status];
 }
 
 enum UploadStatus { initial, ready, submitting, success, failure }
@@ -132,7 +138,7 @@ class UploadBloc extends Bloc<UploadEvent, UploadState> {
         'fileName': state.fileName,
         'title': event.title,
         'description': event.caption,
-        'status': 'pending',
+        'status': event.status,
         'tags': {},
         'indicia': event.indicia,
         'creators': event.creators,

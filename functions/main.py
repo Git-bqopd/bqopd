@@ -261,6 +261,21 @@ def generate_shortcode() -> str:
   return "".join(random.choices(chars, k=7))
 
 
+def resolve_parent_image_status(db: firestore.Client, fanzine_id: str) -> str:
+  """Returns 'published' if the parent fanzine is already live (`isLive == True`), else 'draft'."""
+  if not fanzine_id:
+    return "draft"
+  try:
+    fz_doc = db.collection("fanzines").document(fanzine_id).get()
+    if fz_doc.exists:
+      fz_data = fz_doc.to_dict() or {}
+      if fz_data.get("isLive") is True or fz_data.get("status") == "live":
+        return "published"
+  except Exception as e:
+    print(f"[resolve_parent_image_status] Lookup warning for '{fanzine_id}': {e}")
+  return "draft"
+
+
 def resolve_or_cache_geocode(
     address: str,
     db: Optional[firestore.Client] = None,
@@ -1718,6 +1733,7 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   db = firestore.client()
   bucket = storage.bucket()
+  image_status = resolve_parent_image_status(db, fanzine_id)
 
   # 1. Primary: Use pre-calculated PageDisplayList from Dart layout engine
   pages_and_text: List[Tuple[Image.Image, str, str]] = []
@@ -1770,6 +1786,7 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
         "uploaderId": owner_user_id,
         "type": "template",
         "templateId": template_id,
+        "status": image_status,
         "text": page_text,
         "text_corrected": page_text,
         "text_linked": page_text,
@@ -1851,6 +1868,7 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   db = firestore.client()
   bucket = storage.bucket()
+  image_status = resolve_parent_image_status(db, fanzine_id)
 
   # 1. Check for structured sheet payload
   page_html = ""
@@ -1893,7 +1911,7 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "fileUrl": orig_url,
       "listUrl": list_url,
       "gridUrl": grid_url,
-      "status": "ready",
+      "status": image_status,
       "updatedAt": firestore.SERVER_TIMESTAMP,
   }
   if page_html:
@@ -1940,6 +1958,7 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   db = firestore.client()
   bucket = storage.bucket()
+  image_status = resolve_parent_image_status(db, fanzine_id)
   api_key = get_maps_api_key(data.get("apiKey") or data.get("api_key"))
 
   markers_payload: List[Dict[str, Any]] = []
@@ -2022,6 +2041,7 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "uploaderId": owner_user_id,
       "type": "template",
       "templateId": "map_cover",
+      "status": image_status,
       "title": "Map Cover",
       "isGenerated": True,
       "width": PAGE_WIDTH,

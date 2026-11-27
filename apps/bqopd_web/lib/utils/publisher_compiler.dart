@@ -124,6 +124,22 @@ class PublisherCompiler {
     );
   }
 
+  /// Resolves whether the parent fanzine [fanzineId] is already live (`isLive == true`).
+  static Future<bool> _isParentFanzineLive(String fanzineId) async {
+    if (fanzineId.isEmpty) return false;
+    if (UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
+      return UnsavedFanzineRegistry.fanzines[fanzineId]!.isLive;
+    }
+    try {
+      final fzRes = await fsGetDoc('fanzines/$fanzineId');
+      final fzDoc = jsonDecode(fzRes);
+      if (fzDoc['exists'] == true && fzDoc['data'] is Map) {
+        return (fzDoc['data'] as Map)['isLive'] == true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   /// Compiles a single 2000x3200 page from markdown.
   /// Generates a pre-calculated [PageDisplayList] in pure Dart, bakes static HTML,
   /// and calls the server-side Cloud Function `compile_publisher_page` (falling back to client if offline).
@@ -338,6 +354,9 @@ class PublisherCompiler {
       addressMap: addressMap,
     );
 
+    final bool isParentLive = await _isParentFanzineLive(fanzineId);
+    final String initialImageStatus = isParentLive ? 'published' : 'draft';
+
     // 1. Primary: Server-side Cloud Function bulk compilation & storage upload
     try {
       final payload = {
@@ -371,11 +390,12 @@ class PublisherCompiler {
           )
               : ''));
 
-          // Backfill baked text_html in Firestore images collection
+          // Backfill baked text_html and synchronized lifecycle status in Firestore images collection
           final imgId = pMap['imageId']?.toString();
-          if (imgId != null && imgId.isNotEmpty && sheetHtml.isNotEmpty) {
+          if (imgId != null && imgId.isNotEmpty) {
             fsUpdateDoc('images/$imgId', jsonEncode({
-              'text_html': sheetHtml,
+              'status': initialImageStatus,
+              if (sheetHtml.isNotEmpty) 'text_html': sheetHtml,
             })).catchError((_) => null);
           }
 
@@ -446,6 +466,7 @@ class PublisherCompiler {
         'uploaderId': uid,
         'type': 'template',
         'templateId': templateId,
+        'status': initialImageStatus,
         'text': sheetText,
         'text_corrected': sheetText,
         'text_linked': sheetText,
