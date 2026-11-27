@@ -140,25 +140,105 @@ window.loginWithFirebase = function(email, password) {
 };
 
 window.registerWithFirebase = function(email, password, username) {
-  return firebase.auth().createUserWithEmailAndPassword(email, password).then(function(userCredential) {
+  var cleanEmail = (email || '').trim();
+  var cleanHandle = (username || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9_-]/g, '');
+
+  if (!cleanHandle) {
+    return Promise.reject(new Error('Please enter a valid username (letters, numbers, hyphens, or underscores).'));
+  }
+
+  var shortcodeKey = cleanHandle.toUpperCase();
+
+  // Pre-check handle and shortcode availability before creating the Firebase Auth account
+  return Promise.all([
+    db.collection('usernames').doc(cleanHandle).get(),
+    db.collection('shortcodes').doc(shortcodeKey).get()
+  ]).then(function(snapshots) {
+    if (snapshots[0].exists || snapshots[1].exists) {
+      throw new Error('Username @' + cleanHandle + ' is already taken.');
+    }
+
+    return firebase.auth().createUserWithEmailAndPassword(cleanEmail, password);
+  }).then(function(userCredential) {
     var user = userCredential.user;
+    var serverNow = firebase.firestore.FieldValue.serverTimestamp();
     var batch = db.batch();
+
+    // 1. Private user account document
     batch.set(db.collection('Users').doc(user.uid), {
       uid: user.uid,
       email: user.email,
-      username: username,
-      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      username: cleanHandle,
+      firstName: '',
+      lastName: '',
+      street1: '',
+      street2: '',
+      city: '',
+      state: '',
+      zipCode: '',
+      country: '',
+      addressVisibility: 'private',
+      isAddressPublic: false,
+      profileType: 'person',
+      isBusiness: false,
+      isOpenToPublic: false,
       Editor: false,
       bio: '',
-      firstName: '',
-      lastName: ''
+      createdAt: serverNow,
+      updatedAt: serverNow
     });
-    batch.set(db.collection('usernames').doc(username.toLowerCase()), {
+
+    // 2. Lowercase handle lookup document
+    batch.set(db.collection('usernames').doc(cleanHandle), {
       uid: user.uid,
       email: user.email,
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      isManaged: false,
+      createdAt: serverNow,
+      updatedAt: serverNow
     });
-    return batch.commit();
+
+    // 3. Public profile document (prevents empty states in ProfilePage, FanzineHeader, and /publisher circulation)
+    batch.set(db.collection('profiles').doc(user.uid), {
+      uid: user.uid,
+      username: cleanHandle,
+      displayName: cleanHandle,
+      bio: '',
+      photoUrl: '',
+      profileType: 'person',
+      isBusiness: false,
+      isOpenToPublic: false,
+      isManaged: false,
+      isCurator: false,
+      isAdmin: false,
+      addressVisibility: 'private',
+      isAddressPublic: false,
+      followerCount: 0,
+      followingCount: 0,
+      xHandle: '',
+      instagramHandle: '',
+      githubHandle: '',
+      createdAt: serverNow,
+      updatedAt: serverNow
+    });
+
+    // 4. Uppercase shortcode registry document (resolves bqopd.com/@handle and bqopd.com/HANDLE)
+    batch.set(db.collection('shortcodes').doc(shortcodeKey), {
+      type: 'user',
+      contentId: user.uid,
+      displayCode: cleanHandle,
+      createdAt: serverNow
+    });
+
+    return batch.commit().catch(function(batchErr) {
+      // Roll back the newly created Auth user if the atomic Firestore commit fails
+      return user.delete().catch(function() {}).then(function() {
+        throw batchErr;
+      });
+    });
   });
 };
 

@@ -25,6 +25,20 @@ class _RegisterPageState extends State<RegisterPage> {
   String _password = '';
   String _username = '';
 
+  /// Strips raw SDK/Dart exception prefixes so validation and collision messages
+  /// render cleanly to the user.
+  String _formatAuthError(String? rawError) {
+    if (rawError == null || rawError.trim().isEmpty) {
+      return 'Registration failed';
+    }
+    return rawError
+        .replaceFirst(RegExp(r'^Exception:\s*', caseSensitive: false), '')
+        .replaceFirst(RegExp(r'^FirebaseError:\s*', caseSensitive: false), '')
+        .replaceFirst(RegExp(r'^Firebase:\s*', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*\(auth/[^)]+\)\.?$'), '')
+        .trim();
+  }
+
   @override
   Component build(BuildContext context) {
     if (component.authState?.status == AuthStatus.authenticated) {
@@ -97,7 +111,7 @@ class _RegisterPageState extends State<RegisterPage> {
                   classes: 'error-msg',
                   [
                     Component.text(
-                      component.authState?.errorMessage ?? 'Registration failed',
+                      _formatAuthError(component.authState?.errorMessage),
                     ),
                   ],
                 ),
