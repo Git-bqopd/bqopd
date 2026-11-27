@@ -10,10 +10,10 @@ class WebEngagementRepository implements IEngagementRepository {
     if (uid == null || imageId.isEmpty) return;
 
     if (isCurrentlyLiked) {
-      await fsUpdateDoc('images/$imageId', jsonEncode(WebFieldValue.increment(-1)));
+      await fsUpdateDoc('images/$imageId', jsonEncode({'likeCount': WebFieldValue.increment(-1)}));
       await fsDeleteDoc('Users/$uid/activity/likes/images/$imageId');
     } else {
-      await fsUpdateDoc('images/$imageId', jsonEncode(WebFieldValue.increment(1)));
+      await fsUpdateDoc('images/$imageId', jsonEncode({'likeCount': WebFieldValue.increment(1)}));
       await fsSetDoc('Users/$uid/activity/likes/images/$imageId', jsonEncode({
         'imageId': imageId, 'fanzineContext': fanzineId, 'likedAt': WebFieldValue.serverTimestamp()
       }), true);
