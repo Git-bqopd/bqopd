@@ -56,6 +56,8 @@ String? getCurrentUserId() => null;
 
 String? getCurrentUserEmail() => null;
 
+Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async => const {};
+
 void onAuthStateChangedListener(void Function(String?, String?) callback) {}
 
 Future<String> fsGetDoc(String path) async => '{"exists": false}';

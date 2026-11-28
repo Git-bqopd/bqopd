@@ -1072,6 +1072,22 @@ String? getCurrentUserId() => _getCurrentUserId()?.toDart;
 external JSString? _getCurrentUserEmail();
 String? getCurrentUserEmail() => _getCurrentUserEmail()?.toDart;
 
+@JS('getAuthClaims')
+external JSPromise _getAuthClaims(JSBoolean forceRefresh);
+Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async {
+  try {
+    final jsRes = await _getAuthClaims(forceRefresh.toJS).toDart;
+    final str = (jsRes as JSString).toDart;
+    final decoded = jsonDecode(str);
+    if (decoded is Map) {
+      return Map<String, dynamic>.from(decoded);
+    }
+  } catch (e) {
+    print('[getAuthClaims Error] $e');
+  }
+  return const {};
+}
+
 @JS('onAuthStateChangedListener')
 external void _onAuthStateChangedListener(JSFunction callback);
 void onAuthStateChangedListener(void Function(String?, String?) callback) {

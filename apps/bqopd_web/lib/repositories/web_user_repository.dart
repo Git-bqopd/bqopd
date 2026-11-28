@@ -22,18 +22,147 @@ class WebUserRepository implements IUserRepository {
     return controller.stream;
   }
 
+  static const List<String> _capabilityRoleKeys = [
+    'admin',
+    'moderator',
+    'curator',
+    'terminalGM',
+  ];
+
+  /// Merges the private `Users/{uid}` document with the authoritative `roles/{uid}`
+  /// Firestore mirror and Firebase Auth custom claims (`tokenClaims`).
+  static Map<String, dynamic> mergeAccountWithRoles(
+    Map<String, dynamic>? userData,
+    Map<String, dynamic>? rolesData, [
+    Map<String, dynamic>? tokenClaims,
+  ]) {
+    final merged = <String, dynamic>{...?userData};
+    final rawRoles = List<String>.from(merged['roles'] ?? const <String>[]);
+    final legacyRole = (merged['role'] ?? 'user').toString();
+
+    final effectiveClaims = <String, bool>{};
+    for (final key in _capabilityRoleKeys) {
+      if (rolesData != null && rolesData.containsKey(key)) {
+        effectiveClaims[key] = rolesData[key] == true;
+      } else if (tokenClaims != null && tokenClaims.containsKey(key)) {
+        effectiveClaims[key] = tokenClaims[key] == true;
+      }
+    }
+
+    for (final entry in effectiveClaims.entries) {
+      final key = entry.key;
+      final enabled = entry.value;
+      merged[key] = enabled;
+
+      if (key == 'admin') {
+        merged['isAdmin'] = enabled;
+      } else if (key == 'moderator') {
+        merged['isModerator'] = enabled;
+      } else if (key == 'curator') {
+        merged['isCuratorRole'] = enabled;
+        merged['isCurator'] = enabled;
+      } else if (key == 'terminalGM') {
+        merged['isTerminalGM'] = enabled;
+      }
+
+      if (enabled) {
+        if (!rawRoles.contains(key)) rawRoles.add(key);
+      } else {
+        rawRoles.remove(key);
+        if (legacyRole == key) {
+          merged['role'] = 'user';
+        }
+      }
+    }
+
+    merged['roles'] = rawRoles;
+    return merged;
+  }
+
   @override
   Stream<UserAccount?> watchUserAccount(String uid) {
     final controller = StreamController<UserAccount?>();
-    final unsub = fsListenDoc('Users/$uid', (String jsonStr) {
-      final decoded = jsonDecode(jsonStr);
-      if (decoded['exists'] == true) {
-        controller.add(UserAccount.fromMap(decoded['id'], restoreTimestamps(decoded['data'])));
-      } else {
+
+    bool hasUserSnap = false;
+    bool userExists = false;
+    Map<String, dynamic>? userData;
+
+    bool hasRolesSnap = false;
+    Map<String, dynamic>? rolesData;
+
+    Map<String, dynamic>? tokenClaims;
+    bool fallbackFired = false;
+    bool didForceRefreshToken = false;
+
+    void maybeRefreshTokenClaims() {
+      if (didForceRefreshToken || uid != getCurrentUserId()) return;
+      if (rolesData == null || tokenClaims == null) return;
+
+      final needsRefresh = _capabilityRoleKeys.any((key) =>
+          rolesData!.containsKey(key) &&
+          (rolesData![key] == true) != (tokenClaims![key] == true));
+      if (needsRefresh) {
+        didForceRefreshToken = true;
+        getAuthClaims(forceRefresh: true).then((freshClaims) {
+          tokenClaims = freshClaims;
+        });
+      }
+    }
+
+    void emitIfReady() {
+      if (controller.isClosed) return;
+      if (!hasUserSnap || (!hasRolesSnap && !fallbackFired)) return;
+
+      if (!userExists && (rolesData == null || rolesData!.isEmpty)) {
         controller.add(null);
+        return;
+      }
+
+      maybeRefreshTokenClaims();
+      final merged = mergeAccountWithRoles(userData, rolesData, tokenClaims);
+      controller.add(UserAccount.fromMap(uid, restoreTimestamps(merged)));
+    }
+
+    final fallbackTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!hasRolesSnap && !controller.isClosed) {
+        fallbackFired = true;
+        emitIfReady();
       }
     });
-    controller.onCancel = () { unsub.callAsFunction(); };
+
+    if (uid == getCurrentUserId()) {
+      getAuthClaims().then((claims) {
+        tokenClaims = claims;
+        if (!controller.isClosed && hasUserSnap && (hasRolesSnap || fallbackFired)) {
+          emitIfReady();
+        }
+      });
+    }
+
+    final userUnsub = fsListenDoc('Users/$uid', (String jsonStr) {
+      final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
+      hasUserSnap = true;
+      userExists = decoded['exists'] == true;
+      userData = userExists && decoded['data'] is Map
+          ? Map<String, dynamic>.from(decoded['data'] as Map)
+          : null;
+      emitIfReady();
+    });
+
+    final rolesUnsub = fsListenDoc('roles/$uid', (String jsonStr) {
+      final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
+      hasRolesSnap = true;
+      rolesData = decoded['exists'] == true && decoded['data'] is Map
+          ? Map<String, dynamic>.from(decoded['data'] as Map)
+          : null;
+      emitIfReady();
+    });
+
+    controller.onCancel = () {
+      fallbackTimer.cancel();
+      userUnsub.callAsFunction();
+      rolesUnsub.callAsFunction();
+    };
     return controller.stream;
   }
 

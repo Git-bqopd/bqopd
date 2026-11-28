@@ -246,6 +246,16 @@ window.registerWithFirebase = function(email, password, username) {
 window.logoutFromFirebase = function() { return firebase.auth().signOut(); };
 window.getCurrentUserId = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.uid : null; };
 window.getCurrentUserEmail = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.email : null; };
+window.getAuthClaims = function(forceRefresh) {
+  var user = firebase.auth().currentUser;
+  if (!user) return Promise.resolve('{}');
+  return user.getIdTokenResult(!!forceRefresh).then(function(res) {
+    return JSON.stringify(res.claims || {});
+  }).catch(function(err) {
+    console.error("getAuthClaims error:", err);
+    return '{}';
+  });
+};
 window.onAuthStateChangedListener = function(callback) {
   firebase.auth().onAuthStateChanged(function(user) {
     callback(user ? user.uid : null, user ? user.email : null);

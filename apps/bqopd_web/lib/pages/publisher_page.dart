@@ -50,12 +50,15 @@ class _PublisherPageState extends State<PublisherPage> {
 
   bool _authorized = false;
   bool _authCheckCompleted = false;
+  String? _checkedUid;
   StreamSubscription<UserAccount?>? _viewerAccountSub;
 
   @override
   void initState() {
     super.initState();
-    _checkAuthorization();
+    if (kIsWeb) {
+      _checkAuthorization();
+    }
     _initBlankFolioSession();
     _setupLikesPipeline();
     _activeBlueprintSub = UnsavedFanzineRegistry.watchActivePublisherFanzine().listen((fanzineId) {
@@ -65,12 +68,44 @@ class _PublisherPageState extends State<PublisherPage> {
     });
   }
 
+  @override
+  void didUpdateComponent(PublisherPage oldComponent) {
+    super.didUpdateComponent(oldComponent);
+    if (!kIsWeb) return;
+    if (oldComponent.authState?.user?.uid != component.authState?.user?.uid ||
+        oldComponent.authState?.status != component.authState?.status) {
+      _checkAuthorization();
+    }
+  }
+
   void _checkAuthorization() {
     final uid = component.authState?.user?.uid ?? getCurrentUserId();
     if (uid == null || component.userRepository == null) {
-      if (mounted) setState(() => _authCheckCompleted = true);
+      _viewerAccountSub?.cancel();
+      _viewerAccountSub = null;
+      _checkedUid = null;
+      final isAuthStillLoading =
+          component.authState?.status == AuthStatus.initial ||
+          component.authState?.status == AuthStatus.loading;
+      if (mounted) {
+        setState(() {
+          _authorized = false;
+          _authCheckCompleted = !isAuthStillLoading;
+        });
+      }
       return;
     }
+
+    if (uid == _checkedUid && _viewerAccountSub != null) return;
+
+    _viewerAccountSub?.cancel();
+    _checkedUid = uid;
+    if (mounted) {
+      setState(() {
+        _authCheckCompleted = false;
+      });
+    }
+
     _viewerAccountSub = component.userRepository!.watchUserAccount(uid).listen((account) {
       if (mounted) {
         final bool canAccess = account != null && (account.isAdmin || account.isModerator);
