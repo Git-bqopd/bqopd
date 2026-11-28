@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
@@ -32,9 +33,19 @@ class CuratorUploadTab extends StatefulComponent {
 
 class _CuratorUploadTabState extends State<CuratorUploadTab> {
   dynamic _imagesSub;
+  StreamSubscription<FanzineEditorState>? _blocSub;
   List<Map<String, dynamic>> _userImages = [];
   bool _showOrphanModal = false;
   bool _isGcsUploading = false;
+
+  // Shortcode import states
+  String _shortcodeInput = '';
+  String? _shortcodeError;
+  String? _shortcodeSuccess;
+  bool _awaitingShortcodeAdd = false;
+  bool _sawProcessingStart = false;
+  int _pagesCountBeforeAdd = 0;
+  String _pendingShortcodeLabel = '';
 
   // Custom warning dialog states
   String? _pendingDeleteId;
@@ -44,12 +55,115 @@ class _CuratorUploadTabState extends State<CuratorUploadTab> {
   void initState() {
     super.initState();
     _listenToUserImages();
+    _subscribeToBloc();
+  }
+
+  @override
+  void didUpdateComponent(CuratorUploadTab oldComponent) {
+    super.didUpdateComponent(oldComponent);
+    if (oldComponent.bloc != component.bloc) {
+      _subscribeToBloc();
+    }
   }
 
   @override
   void dispose() {
     _imagesSub?.cancel();
+    _blocSub?.cancel();
     super.dispose();
+  }
+
+  void _subscribeToBloc() {
+    _blocSub?.cancel();
+    _blocSub = component.bloc.stream.listen((state) {
+      if (!_awaitingShortcodeAdd || !mounted) return;
+      if (state is FanzineEditorFailure) {
+        final cleanMsg =
+            state.message.replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+        setState(() {
+          _awaitingShortcodeAdd = false;
+          _sawProcessingStart = false;
+          _shortcodeError =
+              cleanMsg.isNotEmpty ? cleanMsg : 'failed to add shortcode.';
+          _shortcodeSuccess = null;
+        });
+      } else if (state is FanzineEditorLoaded) {
+        if (state.isProcessing) {
+          _sawProcessingStart = true;
+        } else if (_sawProcessingStart) {
+          final addedCount = state.pages.length - _pagesCountBeforeAdd;
+          setState(() {
+            _awaitingShortcodeAdd = false;
+            _sawProcessingStart = false;
+            _shortcodeInput = '';
+            _shortcodeError = null;
+            _shortcodeSuccess = addedCount > 1
+                ? 'added $addedCount pages from $_pendingShortcodeLabel'
+                : 'added $_pendingShortcodeLabel to folio';
+          });
+        }
+      }
+    });
+  }
+
+  String _normalizeShortcodeInput(String raw) {
+    var value = raw.trim();
+    if (value.isEmpty) return '';
+
+    final queryIdx = value.indexOf('?');
+    if (queryIdx != -1) value = value.substring(0, queryIdx);
+    final hashIdx = value.indexOf('#');
+    if (hashIdx != -1) value = value.substring(0, hashIdx);
+    value = value.trim();
+    if (value.isEmpty) return '';
+
+    if (value.contains('://')) {
+      final uri = Uri.tryParse(value);
+      if (uri != null) {
+        final segments =
+            uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
+        if (segments.isNotEmpty) {
+          return segments.first.trim();
+        }
+        return '';
+      }
+    }
+
+    if (value.contains('/')) {
+      final segments =
+          value.split('/').where((s) => s.trim().isNotEmpty).toList();
+      if (segments.isEmpty) return '';
+      if (segments.first.contains('.') && segments.length > 1) {
+        return segments[1].trim();
+      }
+      return segments.first.trim();
+    }
+
+    return value;
+  }
+
+  void _submitShortcode() {
+    if (_isUploading || _awaitingShortcodeAdd) return;
+    final cleanCode = _normalizeShortcodeInput(_shortcodeInput);
+    if (cleanCode.isEmpty) {
+      setState(() {
+        _shortcodeError =
+            'enter an image or folio shortcode (or bqopd.com link)';
+        _shortcodeSuccess = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _shortcodeError = null;
+      _shortcodeSuccess = null;
+      _awaitingShortcodeAdd = true;
+      _sawProcessingStart = false;
+      _pagesCountBeforeAdd = component.pages.length;
+      _pendingShortcodeLabel = cleanCode;
+    });
+
+    component.bloc.add(AddPageRequested(cleanCode));
   }
 
   bool get _isUploading => _isGcsUploading || component.isUploading;
@@ -301,6 +415,33 @@ Start typing directly inside the text editor panel below to generate columns of 
       return contextId == component.fanzine.id || usedIn.contains(component.fanzine.id);
     }).toList();
 
+    final seenImageIds = folioImages
+        .map((img) => img['id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    for (final p in component.pages) {
+      final imgId = p.imageId?.trim() ?? '';
+      if (imgId.isNotEmpty && !seenImageIds.contains(imgId)) {
+        seenImageIds.add(imgId);
+        final tmpl = p.templateId != null
+            ? PageTemplateRegistry.getTemplate(p.templateId)
+            : null;
+        folioImages.add({
+          'id': imgId,
+          'fileUrl': p.imageUrl ?? p.gridUrl ?? p.listUrl ?? '',
+          'gridUrl': p.gridUrl ?? p.imageUrl ?? p.listUrl ?? '',
+          if (p.listUrl != null) 'listUrl': p.listUrl,
+          'title': tmpl?.name.toLowerCase() ??
+              (p.pageNumber > 0 ? 'imported page ${p.pageNumber}' : 'imported page'),
+          if (p.width != null) 'width': p.width,
+          if (p.height != null) 'height': p.height,
+          'is5x8': p.is5x8 ?? true,
+          if (p.templateId != null) 'templateId': p.templateId,
+          'isImported': true,
+        });
+      }
+    }
+
     folioImages.sort((a, b) {
       final aT = a['timestamp'] ?? a['createdAt'] ?? '';
       final bT = b['timestamp'] ?? b['createdAt'] ?? '';
@@ -382,7 +523,7 @@ Start typing directly inside the text editor panel below to generate columns of 
         div(
             attributes: const {
               'style':
-              'display: flex; gap: 12px; justify-content: center; width: 100%; margin-bottom: 20px; flex-wrap: wrap;'
+              'display: flex; gap: 12px; justify-content: center; width: 100%; margin-bottom: 12px; flex-wrap: wrap;'
             },
             [
               button(
@@ -426,6 +567,86 @@ Start typing directly inside the text editor panel below to generate columns of 
                   }
               ),
             ]
+        ),
+        div(
+          attributes: const {
+            'style':
+                'display: flex; flex-direction: column; align-items: center; width: 100%; margin-bottom: 16px; gap: 6px;'
+          },
+          [
+            div(
+              attributes: const {
+                'style':
+                    'display: flex; gap: 8px; justify-content: center; align-items: center; width: 100%; max-width: 380px;'
+              },
+              [
+                input(
+                  type: InputType.text,
+                  attributes: {
+                    'placeholder': 'add by shortcode or bqopd.com/code',
+                    'value': _shortcodeInput,
+                    'style':
+                        'flex: 1; min-width: 0; padding: 8px 12px; font-size: 11px; border: 1px solid #d4d4d8; border-radius: 20px; background: #fff; color: #111; outline: none; box-sizing: border-box;',
+                    if (_isUploading || _awaitingShortcodeAdd) 'disabled': 'true',
+                  },
+                  events: {
+                    'input': (e) {
+                      setState(() {
+                        _shortcodeInput = getInputValue(e);
+                        if (_shortcodeError != null || _shortcodeSuccess != null) {
+                          _shortcodeError = null;
+                          _shortcodeSuccess = null;
+                        }
+                      });
+                    },
+                    'keypress': (e) {
+                      try {
+                        if ((e as dynamic).key == 'Enter') {
+                          _submitShortcode();
+                        }
+                      } catch (_) {}
+                    },
+                  },
+                ),
+                button(
+                  [
+                    span(
+                      [Component.text(_awaitingShortcodeAdd ? 'progress_activity' : 'add_link')],
+                      classes: 'material-symbols-outlined',
+                      attributes: {
+                        'style': _awaitingShortcodeAdd
+                            ? 'font-size: 16px; margin-right: 4px; animation: spin 1s linear infinite;'
+                            : 'font-size: 16px; margin-right: 4px;'
+                      },
+                    ),
+                    Component.text(_awaitingShortcodeAdd ? 'adding...' : 'add')
+                  ],
+                  attributes: {
+                    'style':
+                        'background-color: #111; color: white; border-radius: 20px; border: none; padding: 8px 14px; font-size: 11px; font-weight: bold; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;',
+                    if (_isUploading || _awaitingShortcodeAdd) 'disabled': 'true',
+                  },
+                  events: {
+                    'click': (e) => _submitShortcode(),
+                  },
+                ),
+              ],
+            ),
+            if (_shortcodeError != null)
+              span(
+                [Component.text(_shortcodeError!)],
+                attributes: const {
+                  'style': 'font-size: 11px; color: #dc2626; font-weight: 600;'
+                },
+              )
+            else if (_shortcodeSuccess != null)
+              span(
+                [Component.text(_shortcodeSuccess!)],
+                attributes: const {
+                  'style': 'font-size: 11px; color: #16a34a; font-weight: 600;'
+                },
+              ),
+          ],
         ),
         if (_isUploading)
           div(
@@ -541,8 +762,9 @@ Start typing directly inside the text editor panel below to generate columns of 
       }) {
     final String imageId = doc['id'] ?? '';
     final String? optimalUrl = doc['gridUrl'] ?? doc['fileUrl'] ?? doc['imageUrl'];
-    final bool isDirect = doc['folioContext'] == component.fanzine.id;
-    final bool isTemplate = doc['isGenerated'] == true || doc['type'] == 'template';
+    final bool isImported = doc['isImported'] == true;
+    final bool isDirect = !isImported && doc['folioContext'] == component.fanzine.id;
+    final bool isTemplate = !isImported && (doc['isGenerated'] == true || doc['type'] == 'template');
     final String shortName = imageShortNames[imageId] ?? '';
 
     final cardData = Map<String, dynamic>.from(doc);

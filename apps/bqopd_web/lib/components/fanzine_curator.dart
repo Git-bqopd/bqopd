@@ -84,6 +84,9 @@ class _FanzineCuratorState extends State<FanzineCurator> {
       _bloc.add(LoadFanzineRequested(_frefFrefFanzineIdSafe));
       _blocSubscription = _bloc.stream.listen((state) {
         if (mounted) {
+          if (state is FanzineEditorFailure && _blocState is FanzineEditorLoaded) {
+            return;
+          }
           setState(() {
             _blocState = state;
           });

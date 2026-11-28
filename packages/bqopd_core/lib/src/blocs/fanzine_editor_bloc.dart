@@ -336,6 +336,7 @@ class FanzineEditorBloc extends Bloc<FanzineEditorEvent, FanzineEditorState> {
       await _repository.addPageByShortcode(fanzineId, event.shortcode);
     } catch (e) {
       emit(FanzineEditorFailure(e.toString()));
+      emit(current.copyWith(isProcessing: false));
     } finally {
       if (state is FanzineEditorLoaded) {
         emit((state as FanzineEditorLoaded).copyWith(isProcessing: false));

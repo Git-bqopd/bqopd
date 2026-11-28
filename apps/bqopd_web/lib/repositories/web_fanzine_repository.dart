@@ -207,9 +207,34 @@ class WebFanzineRepository implements IFanzineRepository {
 
     final payloadStr = jsonEncode(originPayload);
     await Future.wait(
-      targetImageIds.map(
-            (id) => fsUpdateDoc('images/$id', payloadStr).catchError((_) {}),
-      ),
+      targetImageIds.map((id) async {
+        try {
+          final docRes = await fsGetDoc('images/$id');
+          final decoded = jsonDecode(docRes);
+          if (decoded['exists'] != true) return;
+          final data = decoded['data'] as Map<String, dynamic>? ?? {};
+          final existingOriginFolioId =
+              (data['originFolioId'] ?? '').toString().trim();
+          final existingOriginShortCode =
+              (data['originShortCode'] ?? '').toString().trim();
+          final existingFolioContext =
+              (data['folioContext'] ?? '').toString().trim();
+
+          // Never overwrite origin metadata if this image originated in another folio
+          if (existingOriginFolioId.isNotEmpty &&
+              existingOriginFolioId != fanzineId) {
+            return;
+          }
+          // Preserve standalone single-image originShortCode when imported into another folio
+          if (existingOriginFolioId.isEmpty &&
+              existingOriginShortCode.isNotEmpty &&
+              existingFolioContext != fanzineId) {
+            return;
+          }
+
+          await fsUpdateDoc('images/$id', payloadStr);
+        } catch (_) {}
+      }),
     );
   }
 
@@ -319,6 +344,8 @@ class WebFanzineRepository implements IFanzineRepository {
             'width': p.width,
             'height': p.height,
             'is5x8': p.is5x8,
+            if (p.text != null) 'text': p.text,
+            if (p.textHtml != null) 'text_html': p.textHtml,
             'createdAt': WebFieldValue.serverTimestamp(),
           };
           await fsSetDoc(
@@ -401,6 +428,8 @@ class WebFanzineRepository implements IFanzineRepository {
           width: page.width,
           height: page.height,
           is5x8: page.is5x8,
+          text: page.text,
+          textHtml: page.textHtml,
         );
         final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
         UnsavedFanzineRegistry.add(fz, updatedPages);
@@ -413,16 +442,371 @@ class WebFanzineRepository implements IFanzineRepository {
     }));
   }
 
+  /// Normalizes user-pasted shortcodes or full `bqopd.com/<code >` URLs
+  /// down to the bare shortcode segment.
+  static String normalizeShortcodeInput(String raw) {
+    var value = raw.trim();
+    if (value.isEmpty) return '';
+
+    final queryIdx = value.indexOf('?');
+    if (queryIdx != -1) value = value.substring(0, queryIdx);
+    final hashIdx = value.indexOf('#');
+    if (hashIdx != -1) value = value.substring(0, hashIdx);
+    value = value.trim();
+    if (value.isEmpty) return '';
+
+    if (value.contains('://')) {
+      final uri = Uri.tryParse(value);
+      if (uri != null) {
+        final segments =
+            uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
+        if (segments.isNotEmpty) {
+          return segments.first.trim();
+        }
+        return '';
+      }
+    }
+
+    if (value.contains('/')) {
+      final segments =
+          value.split('/').where((s) => s.trim().isNotEmpty).toList();
+      if (segments.isEmpty) return '';
+      if (segments.first.contains('.') && segments.length > 1) {
+        return segments[1].trim();
+      }
+      return segments.first.trim();
+    }
+
+    return value;
+  }
+
   @override
   Future<void> addPageByShortcode(String fanzineId, String shortcode) async {
-    final imageQuery = await fsQuery(
-        'images', 'shortCode', '==', jsonEncode(shortcode), '');
-    final List docs = jsonDecode(imageQuery);
-    if (docs.isEmpty) throw Exception('Image shortcode not found.');
-    final doc = docs.first;
-    final data = doc['data'];
-    await addExistingImageToFolio(fanzineId, doc['id'], data['fileUrl'],
-        width: data['width'], height: data['height']);
+    final cleanCode = normalizeShortcodeInput(shortcode);
+    if (cleanCode.isEmpty) {
+      throw Exception('Please enter a valid shortcode or URL.');
+    }
+    final upperCode = cleanCode.toUpperCase();
+
+    // 1. Primary lookup in master `shortcodes/{CODE}` registry
+    try {
+      final scRes = await fsGetDoc('shortcodes/$upperCode');
+      final scDoc = jsonDecode(scRes) as Map<String, dynamic>;
+      if (scDoc['exists'] == true && scDoc['data'] is Map) {
+        final scData = scDoc['data'] as Map<String, dynamic>;
+        final type = (scData['type'] ?? '').toString().toLowerCase();
+        final contentId = (scData['contentId'] ?? '').toString();
+        if (type == 'image' && contentId.isNotEmpty) {
+          await _importSingleImageById(fanzineId, contentId);
+          return;
+        }
+        if (type == 'fanzine' && contentId.isNotEmpty) {
+          await _importFanzinePagesById(fanzineId, contentId, cleanCode);
+          return;
+        }
+        if (type.isNotEmpty) {
+          throw Exception(
+              'Shortcode "$cleanCode" points to a $type, not an image or folio.');
+        }
+      }
+    } catch (e) {
+      if (e.toString().contains('points to a')) rethrow;
+    }
+
+    // 2. Check local unsaved draft folios by shortcode
+    final localFanzine = UnsavedFanzineRegistry.getByCode(cleanCode);
+    if (localFanzine != null) {
+      await _importFanzinePagesById(fanzineId, localFanzine.id, cleanCode);
+      return;
+    }
+
+    // 3. Fallback query on `images.shortCode`
+    for (final candidate in {cleanCode, upperCode}) {
+      final imgQuery = await fsQuery(
+          'images', 'shortCode', '==', jsonEncode(candidate), '');
+      final List imgDocs = jsonDecode(imgQuery) as List;
+      if (imgDocs.isNotEmpty) {
+        final doc = imgDocs.first as Map<String, dynamic>;
+        final imgId = (doc['id'] ?? '').toString();
+        final imgData = doc['data'] as Map<String, dynamic>?;
+        if (imgId.isNotEmpty) {
+          await _importSingleImageById(fanzineId, imgId, prefetchedData: imgData);
+          return;
+        }
+      }
+    }
+
+    // 4. Fallback query on `fanzines.shortCode` and `fanzines.shortCodeKey`
+    for (final candidate in {cleanCode, upperCode}) {
+      final fzQuery = await fsQuery(
+          'fanzines', 'shortCode', '==', jsonEncode(candidate), '');
+      final List fzDocs = jsonDecode(fzQuery) as List;
+      if (fzDocs.isNotEmpty) {
+        final fzDoc = fzDocs.first as Map<String, dynamic>;
+        final sourceFanzineId = (fzDoc['id'] ?? '').toString();
+        if (sourceFanzineId.isNotEmpty) {
+          await _importFanzinePagesById(fanzineId, sourceFanzineId, cleanCode);
+          return;
+        }
+      }
+    }
+
+    final fzKeyQuery = await fsQuery(
+        'fanzines', 'shortCodeKey', '==', jsonEncode(upperCode), '');
+    final List fzKeyDocs = jsonDecode(fzKeyQuery) as List;
+    if (fzKeyDocs.isNotEmpty) {
+      final fzDoc = fzKeyDocs.first as Map<String, dynamic>;
+      final sourceFanzineId = (fzDoc['id'] ?? '').toString();
+      if (sourceFanzineId.isNotEmpty) {
+        await _importFanzinePagesById(fanzineId, sourceFanzineId, cleanCode);
+        return;
+      }
+    }
+
+    throw Exception('Shortcode "$cleanCode" not found.');
+  }
+
+  Map<String, dynamic> _buildPageSpecFromImageData(
+    String imageId,
+    Map<String, dynamic> imgData,
+  ) {
+    final fileUrl = (imgData['fileUrl'] ??
+            imgData['imageUrl'] ??
+            imgData['listUrl'] ??
+            imgData['gridUrl'] ??
+            '')
+        .toString();
+    final gridUrl = imgData['gridUrl']?.toString();
+    final listUrl = imgData['listUrl']?.toString();
+    final width = (imgData['width'] as num?)?.toInt();
+    final height = (imgData['height'] as num?)?.toInt();
+    final templateId = imgData['templateId']?.toString();
+    final text = (imgData['text_linked'] ??
+            imgData['text_corrected'] ??
+            imgData['text'])
+        ?.toString();
+    final textHtml = (imgData['text_html'] ?? imgData['textHtml'])?.toString();
+    final is5x8 = imgData['is5x8'] as bool? ?? true;
+
+    return {
+      'imageId': imageId,
+      'imageUrl': fileUrl,
+      if (gridUrl != null && gridUrl.isNotEmpty) 'gridUrl': gridUrl,
+      if (listUrl != null && listUrl.isNotEmpty) 'listUrl': listUrl,
+      if (width != null) 'width': width,
+      if (height != null) 'height': height,
+      if (templateId != null && templateId.isNotEmpty) 'templateId': templateId,
+      if (text != null) 'text': text,
+      if (textHtml != null) 'textHtml': textHtml,
+      'is5x8': is5x8,
+    };
+  }
+
+  Future<void> _importSingleImageById(
+    String fanzineId,
+    String imageId, {
+    Map<String, dynamic>? prefetchedData,
+  }) async {
+    Map<String, dynamic>? imgData = prefetchedData;
+    if (imgData == null) {
+      final imgRes = await fsGetDoc('images/$imageId');
+      final decoded = jsonDecode(imgRes) as Map<String, dynamic>;
+      if (decoded['exists'] != true || decoded['data'] is! Map) {
+        throw Exception('Image "$imageId" not found.');
+      }
+      imgData = decoded['data'] as Map<String, dynamic>;
+    }
+
+    final spec = _buildPageSpecFromImageData(imageId, imgData);
+    await _appendPageSpecsToFanzine(fanzineId, [spec]);
+
+    await fsUpdateDoc(
+      'images/$imageId',
+      jsonEncode({
+        'usedInFanzines': WebFieldValue.arrayUnion([fanzineId]),
+      }),
+    ).catchError((e) {
+      print('[WebFanzineRepository] Error updating usedInFanzines on $imageId: $e');
+    });
+  }
+
+  Future<void> _importFanzinePagesById(
+    String fanzineId,
+    String sourceFanzineId,
+    String displayCode,
+  ) async {
+    if (sourceFanzineId == fanzineId) {
+      throw Exception('Cannot import a folio into itself.');
+    }
+
+    List<FanzinePage> sourcePages;
+    if (UnsavedFanzineRegistry.fanzines.containsKey(sourceFanzineId)) {
+      sourcePages = List<FanzinePage>.from(
+          UnsavedFanzineRegistry.pages[sourceFanzineId] ?? []);
+    } else {
+      final pagesRes = await fsQuery(
+          'fanzines/$sourceFanzineId/pages', '', '', '', 'pageNumber');
+      final List decoded = jsonDecode(pagesRes) as List;
+      sourcePages = decoded
+          .map((d) => FanzinePage.fromMap(
+              d['id'].toString(), restoreTimestamps(d['data'])))
+          .toList();
+    }
+
+    final orderedImagePages = sourcePages
+        .where((p) =>
+            p.pageNumber > 0 &&
+            p.imageId != null &&
+            p.imageId!.trim().isNotEmpty)
+        .toList()
+      ..sort((a, b) => a.pageNumber.compareTo(b.pageNumber));
+
+    if (orderedImagePages.isEmpty) {
+      throw Exception('No ordered image pages found in folio "$displayCode".');
+    }
+
+    final List<Map<String, dynamic>> specs = [];
+    for (final p in orderedImagePages) {
+      final imgId = p.imageId!.trim();
+      String? imageUrl = p.imageUrl;
+      String? gridUrl = p.gridUrl;
+      String? listUrl = p.listUrl;
+      int? width = p.width;
+      int? height = p.height;
+      String? templateId = p.templateId;
+      String? text = p.text;
+      String? textHtml = p.textHtml;
+      bool is5x8 = p.is5x8 ?? true;
+
+      if (imageUrl == null ||
+          imageUrl.isEmpty ||
+          gridUrl == null ||
+          listUrl == null) {
+        try {
+          final imgRes = await fsGetDoc('images/$imgId');
+          final decoded = jsonDecode(imgRes) as Map<String, dynamic>;
+          if (decoded['exists'] == true && decoded['data'] is Map) {
+            final imgData = decoded['data'] as Map<String, dynamic>;
+            final enriched = _buildPageSpecFromImageData(imgId, imgData);
+            if (imageUrl == null || imageUrl.isEmpty) {
+              imageUrl = enriched['imageUrl']?.toString();
+            }
+            gridUrl ??= enriched['gridUrl']?.toString();
+            listUrl ??= enriched['listUrl']?.toString();
+            width ??= enriched['width'] as int?;
+            height ??= enriched['height'] as int?;
+            templateId ??= enriched['templateId']?.toString();
+            text ??= enriched['text']?.toString();
+            textHtml ??= enriched['textHtml']?.toString();
+          }
+        } catch (_) {}
+      }
+
+      specs.add({
+        'imageId': imgId,
+        'imageUrl': imageUrl ?? listUrl ?? gridUrl ?? '',
+        if (gridUrl != null && gridUrl.isNotEmpty) 'gridUrl': gridUrl,
+        if (listUrl != null && listUrl.isNotEmpty) 'listUrl': listUrl,
+        if (width != null) 'width': width,
+        if (height != null) 'height': height,
+        if (templateId != null && templateId.isNotEmpty)
+          'templateId': templateId,
+        if (text != null) 'text': text,
+        if (textHtml != null) 'textHtml': textHtml,
+        'is5x8': is5x8,
+      });
+    }
+
+    await _appendPageSpecsToFanzine(fanzineId, specs);
+
+    final distinctImageIds =
+        specs.map((s) => s['imageId'].toString()).where((id) => id.isNotEmpty).toSet();
+    await Future.wait(
+      distinctImageIds.map(
+        (imgId) => fsUpdateDoc(
+          'images/$imgId',
+          jsonEncode({
+            'usedInFanzines': WebFieldValue.arrayUnion([fanzineId]),
+          }),
+        ).catchError((_) {}),
+      ),
+    );
+  }
+
+  Future<void> _appendPageSpecsToFanzine(
+    String fanzineId,
+    List<Map<String, dynamic>> specs,
+  ) async {
+    if (specs.isEmpty) return;
+    final baseTs = DateTime.now().millisecondsSinceEpoch;
+
+    if (UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
+      final existingPages =
+          List<FanzinePage>.from(UnsavedFanzineRegistry.pages[fanzineId] ?? []);
+      int nextNum = 1;
+      for (final p in existingPages) {
+        if (p.pageNumber >= nextNum) {
+          nextNum = p.pageNumber + 1;
+        }
+      }
+      for (int i = 0; i < specs.length; i++) {
+        final s = specs[i];
+        existingPages.add(FanzinePage(
+          id: 'page_${baseTs}_${existingPages.length}_$i',
+          pageNumber: nextNum++,
+          imageId: s['imageId'] as String?,
+          imageUrl: s['imageUrl'] as String?,
+          gridUrl: s['gridUrl'] as String?,
+          listUrl: s['listUrl'] as String?,
+          status: 'ready',
+          templateId: s['templateId'] as String?,
+          width: s['width'] as int?,
+          height: s['height'] as int?,
+          is5x8: (s['is5x8'] as bool?) ?? true,
+          text: s['text'] as String?,
+          textHtml: s['textHtml'] as String?,
+        ));
+      }
+      final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
+      UnsavedFanzineRegistry.add(fz, existingPages);
+      return;
+    }
+
+    final resStr = await fsQuery('fanzines/$fanzineId/pages', '', '', '', '');
+    final List existingDocs = jsonDecode(resStr) as List;
+    int nextNum = 1;
+    for (final doc in existingDocs) {
+      final data = doc['data'] as Map<String, dynamic>? ?? {};
+      final numVal = (data['pageNumber'] as num?)?.toInt() ?? 0;
+      if (numVal >= nextNum) {
+        nextNum = numVal + 1;
+      }
+    }
+
+    for (int i = 0; i < specs.length; i++) {
+      final s = specs[i];
+      final pageId = 'page_${baseTs}_$i';
+      final pagePayload = {
+        'imageId': s['imageId'],
+        'imageUrl': s['imageUrl'],
+        if (s['gridUrl'] != null) 'gridUrl': s['gridUrl'],
+        if (s['listUrl'] != null) 'listUrl': s['listUrl'],
+        'pageNumber': nextNum++,
+        'status': 'ready',
+        if (s['templateId'] != null) 'templateId': s['templateId'],
+        if (s['width'] != null) 'width': s['width'],
+        if (s['height'] != null) 'height': s['height'],
+        'is5x8': (s['is5x8'] as bool?) ?? true,
+        if (s['text'] != null) 'text': s['text'],
+        if (s['textHtml'] != null) 'text_html': s['textHtml'],
+        'createdAt': WebFieldValue.serverTimestamp(),
+      };
+      await fsSetDoc(
+        'fanzines/$fanzineId/pages/$pageId',
+        jsonEncode(pagePayload),
+        true,
+      );
+    }
   }
 
   @override
@@ -505,6 +889,8 @@ class WebFanzineRepository implements IFanzineRepository {
             width: p.width,
             height: p.height,
             is5x8: p.is5x8,
+            text: p.text,
+            textHtml: p.textHtml,
           ));
         }
       }
@@ -548,6 +934,8 @@ class WebFanzineRepository implements IFanzineRepository {
           width: p.width,
           height: p.height,
           is5x8: p.is5x8,
+          text: p.text,
+          textHtml: p.textHtml,
         );
         final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
         UnsavedFanzineRegistry.add(fz, updatedPages);
@@ -588,6 +976,8 @@ class WebFanzineRepository implements IFanzineRepository {
           width: p.width,
           height: p.height,
           is5x8: p.is5x8,
+          text: p.text,
+          textHtml: p.textHtml,
         );
       }
       final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
@@ -710,6 +1100,8 @@ class WebFanzineRepository implements IFanzineRepository {
             width: p.width,
             height: p.height,
             is5x8: p.is5x8,
+            text: p.text,
+            textHtml: p.textHtml,
           );
         }
       }
