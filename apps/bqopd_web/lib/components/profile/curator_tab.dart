@@ -66,6 +66,7 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
 
   // Status Message
   String _uploadStatusMessage = '';
+  bool _isMigratingLegacy = false;
 
   // Deletion and Dialog confirmation modal states
   String? _pendingDeleteId;
@@ -159,32 +160,51 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
     _worksSub?.cancel();
     _worksFirebaseSub?.callAsFunction();
     _worksFirebaseSub = null;
+    if (component.targetUserId.trim().isEmpty) {
+      setState(() {
+        _userWorks = [];
+        _loadingWorks = false;
+      });
+      return;
+    }
+
     setState(() => _loadingWorks = true);
     final controller = StreamController<List<Map<String, dynamic>>>.broadcast();
-    _worksFirebaseSub = fsListenQuery('fanzines', '', '', '', '', false, (String jsonStr) {
-      scheduleMicrotask(() {
-        try {
-          final List decoded = jsonDecode(jsonStr);
-          final list = decoded.map((d) {
-            final rawData = d['data'];
-            final Map<String, dynamic> data =
-            rawData is Map ? Map<String, dynamic>.from(rawData) : {};
-            data['id'] = d['id'];
-            return data;
-          }).toList();
-          list.sort((a, b) {
-            final aT = a['creationDate'] ?? a['createdAt'] ?? '';
-            final bT = b['creationDate'] ?? b['createdAt'] ?? '';
-            return bT.toString().compareTo(aT.toString());
-          });
-          if (!controller.isClosed) {
-            controller.add(list);
+
+    // Stream only fanzines whose `curators` array contains `component.targetUserId`
+    _worksFirebaseSub = fsListenQuery(
+      'fanzines',
+      'curators',
+      'array-contains',
+      jsonEncode(component.targetUserId),
+      '',
+      false,
+          (String jsonStr) {
+        scheduleMicrotask(() {
+          try {
+            final List decoded = jsonDecode(jsonStr);
+            final list = decoded.map((d) {
+              final rawData = d['data'];
+              final Map<String, dynamic> data =
+              rawData is Map ? Map<String, dynamic>.from(rawData) : {};
+              data['id'] = d['id'];
+              return data;
+            }).toList();
+            list.sort((a, b) {
+              final aT = a['creationDate'] ?? a['createdAt'] ?? '';
+              final bT = b['creationDate'] ?? b['createdAt'] ?? '';
+              return bT.toString().compareTo(aT.toString());
+            });
+            if (!controller.isClosed) {
+              controller.add(list);
+            }
+          } catch (e) {
+            print("Error streaming curator fanzines: $e");
           }
-        } catch (e) {
-          print("Error streaming global fanzines: $e");
-        }
-      });
-    });
+        });
+      },
+    );
+
     _worksSub = controller.stream.listen((works) {
       if (mounted) {
         setState(() {
@@ -194,6 +214,79 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
         _syncPageErrorObservers(works);
       }
     });
+  }
+
+  /// One-time migration helper that claims legacy unassigned ingested fanzines
+  /// (`ownerId == 'system'` or missing `curators`) by adding `component.targetUserId`
+  /// into their `curators` array so they appear under the `array-contains` listener.
+  Future<void> _claimLegacyUnassignedIngests() async {
+    final uid = component.targetUserId.trim();
+    if (uid.isEmpty || _isMigratingLegacy) return;
+
+    setState(() {
+      _isMigratingLegacy = true;
+      _uploadStatusMessage = 'Scanning for legacy unassigned ingests...';
+    });
+
+    try {
+      final res = await fsQuery(
+        'fanzines',
+        'type',
+        '==',
+        jsonEncode('ingested'),
+        '',
+      );
+      final List decoded = jsonDecode(res) as List;
+      int migratedCount = 0;
+
+      for (final item in decoded) {
+        final String docId = (item['id'] ?? '').toString();
+        if (docId.isEmpty) continue;
+        final data = item['data'] as Map<String, dynamic>? ?? {};
+        final String owner =
+        (data['ownerId'] ?? data['editorId'] ?? data['uploaderId'] ?? '')
+            .toString();
+        final List editors = data['editors'] is List ? data['editors'] : const [];
+        final List curators =
+        data['curators'] is List ? data['curators'] : const [];
+
+        final bool isLegacyUnassigned =
+            (owner.isEmpty && editors.isEmpty && curators.isEmpty) ||
+                (owner == 'system' && !curators.contains(uid));
+
+        if (isLegacyUnassigned) {
+          await fsUpdateDoc(
+            'fanzines/$docId',
+            jsonEncode({
+              'curators': WebFieldValue.arrayUnion([uid]),
+              if (owner.isEmpty || owner == 'system') 'ownerId': uid,
+            }),
+          );
+          migratedCount++;
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _isMigratingLegacy = false;
+          _uploadStatusMessage = migratedCount > 0
+              ? 'Claimed $migratedCount legacy archival ${migratedCount == 1 ? "ingest" : "ingests"} into your curator queue!'
+              : 'All archival ingests are already assigned.';
+        });
+        Future.delayed(const Duration(seconds: 4), () {
+          if (mounted) {
+            setState(() => _uploadStatusMessage = '');
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isMigratingLegacy = false;
+          _uploadStatusMessage = 'Legacy migration error: $e';
+        });
+      }
+    }
   }
 
   void _syncPageErrorObservers(List<Map<String, dynamic>> works) {
@@ -246,26 +339,26 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
     _trainingFirebaseSub = null;
     setState(() => _loadingTraining = true);
     final controller = StreamController<List<Map<String, dynamic>>>.broadcast();
-    _trainingFirebaseSub =
-        fsListenQuery('images', 'isTrainingData', '==', 'true', '', false, (String jsonStr) {
-          scheduleMicrotask(() {
-            try {
-              final List decoded = jsonDecode(jsonStr);
-              final list = decoded.map((d) {
-                final rawData = d['data'];
-                final Map<String, dynamic> data =
-                rawData is Map ? Map<String, dynamic>.from(rawData) : {};
-                data['id'] = d['id'];
-                return data;
-              }).toList();
-              if (!controller.isClosed) {
-                controller.add(list);
-              }
-            } catch (e) {
-              print("Error streaming AI training images: $e");
-            }
-          });
-        });
+    _trainingFirebaseSub = fsListenQuery(
+        'images', 'isTrainingData', '==', 'true', '', false, (String jsonStr) {
+      scheduleMicrotask(() {
+        try {
+          final List decoded = jsonDecode(jsonStr);
+          final list = decoded.map((d) {
+            final rawData = d['data'];
+            final Map<String, dynamic> data =
+            rawData is Map ? Map<String, dynamic>.from(rawData) : {};
+            data['id'] = d['id'];
+            return data;
+          }).toList();
+          if (!controller.isClosed) {
+            controller.add(list);
+          }
+        } catch (e) {
+          print("Error streaming AI training images: $e");
+        }
+      });
+    });
     _trainingSub = controller.stream.listen((list) {
       if (mounted) {
         setState(() {
@@ -423,7 +516,8 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
     if (fanzineId.isEmpty) return;
     final bool newVal = !currentVal;
     try {
-      await fsSetDoc('fanzines/$fanzineId', jsonEncode({'inCurator': newVal}), true);
+      await fsSetDoc(
+          'fanzines/$fanzineId', jsonEncode({'inCurator': newVal}), true);
     } catch (e) {
       _showToast("Error updating curator state: $e", isError: true);
     }
@@ -528,12 +622,10 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
                     'style':
                     'margin: 0; font-size: 15px; font-weight: bold; letter-spacing: 0.5px;'
                   }),
-              span(
-                  [
-                    Component.text(
-                        "A complete historical log of all ingested fanzines curated by this profile.")
-                  ],
-                  attributes: const {'style': 'font-size: 11px; color: #666;'})
+              span([
+                Component.text(
+                    "A complete historical log of all ingested fanzines curated by this profile.")
+              ], attributes: const {'style': 'font-size: 11px; color: #666;'})
             ]),
           ],
         ),
@@ -551,9 +643,7 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
                     }),
               ])
             ]),
-            tbody([
-              for (var w in works) _buildCuratorListRow(w)
-            ])
+            tbody([for (var w in works) _buildCuratorListRow(w)])
           ],
         ),
       ],
@@ -597,16 +687,13 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
         )
       ]),
       td([
-        span(
-            [Component.text(isLive ? 'visible' : 'hidden')],
-            attributes: {
-              'style':
-              'font-size: 11px; font-weight: bold; text-transform: uppercase; color: ${isLive ? "#16a34a" : "#ca8a04"};'
-            })
+        span([Component.text(isLive ? 'visible' : 'hidden')], attributes: {
+          'style':
+          'font-size: 11px; font-weight: bold; text-transform: uppercase; color: ${isLive ? "#16a34a" : "#ca8a04"};'
+        })
       ]),
       td([
-        span(
-            [Component.text(processingStatus)],
+        span([Component.text(processingStatus)],
             attributes: const {
               'style':
               'font-size: 11px; font-weight: 500; font-family: monospace; color: #4b5563;'
@@ -637,12 +724,10 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
                       'position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: ${inCurator ? "#16a34a" : "#ccc"}; transition: .3s; border-radius: 24px;'
                     },
                     [
-                      span(
-                          [],
-                          attributes: {
-                            'style':
-                            'position: absolute; content: ""; height: 16px; width: 16px; left: 4px; bottom: 4px; background-color: white; transition: .3s; border-radius: 50%; transform: ${inCurator ? "translateX(20px)" : "translateX(0px)"};'
-                          })
+                      span([], attributes: {
+                        'style':
+                        'position: absolute; content: ""; height: 16px; width: 16px; left: 4px; bottom: 4px; background-color: white; transition: .3s; border-radius: 50%; transform: ${inCurator ? "translateX(20px)" : "translateX(0px)"};'
+                      })
                     ])
               ])
         ],
@@ -751,14 +836,12 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
                       [
                         span([Component.text(item['title'] ?? 'Archival Page')],
                             attributes: const {'style': 'font-weight: bold;'}),
-                        span(
-                            [
-                              Component.text(
-                                  "Correction Score: ${item['correctionScore'] ?? 0} | Link Score: ${item['linkingScore'] ?? 0}")
-                            ],
-                            attributes: const {
-                              'style': 'font-size: 11px; color: #666;'
-                            })
+                        span([
+                          Component.text(
+                              "Correction Score: ${item['correctionScore'] ?? 0} | Link Score: ${item['linkingScore'] ?? 0}")
+                        ], attributes: const {
+                          'style': 'font-size: 11px; color: #666;'
+                        })
                       ])
                 ])
         ]);
@@ -802,6 +885,24 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
               }
             },
             [Component.text("upload images")]),
+        button(
+            classes: 'profile-btn',
+            attributes: {
+              'style':
+              'width: 100%; height: 40px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: bold; border: 1px solid #ddd; border-radius: 0px !important; cursor: pointer; background: white; text-transform: none;',
+              if (_isMigratingLegacy) 'disabled': 'true',
+            },
+            events: {
+              'click': (e) {
+                setState(() => _showCatalogModal = false);
+                _claimLegacyUnassignedIngests();
+              }
+            },
+            [
+              Component.text(_isMigratingLegacy
+                  ? "syncing legacy ingests..."
+                  : "claim unassigned legacy ingests")
+            ]),
       ],
     );
   }
@@ -828,8 +929,7 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
                       'position: absolute; top: 12px; right: 12px; border: none; background: rgba(255,255,255,0.8); border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 16px; font-weight: bold; z-index: 200;'
                     },
                     events: {
-                      'click': (e) =>
-                          setState(() => _showCatalogModal = false)
+                      'click': (e) => setState(() => _showCatalogModal = false)
                     },
                     [Component.text('close')]),
                 _buildCatalogOptionsContent()

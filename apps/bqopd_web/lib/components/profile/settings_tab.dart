@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
@@ -5,6 +6,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
+import '../../services/profile_search_service.dart';
 import '../editor/modals/confirm_modal.dart';
 import './settings_social_buttons_page.dart';
 
@@ -47,6 +49,8 @@ class ProfileSettingsTab extends StatefulComponent {
 }
 
 class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
+  static const int _permissionsPageSize = 20;
+
   int _activeSubTab = 1; // 0: shortcodes (admin), 1: managed profiles, 2: permissions (admin), 3: social buttons (admin)
 
   // Create Managed Profile Inputs
@@ -72,16 +76,19 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   String? _settingsFeedback;
   bool _isSettingsError = false;
 
-  // Real-time Managed profiles streams
+  // Real-time Managed profiles stream (bounded by `managers array-contains targetUserId`)
   List<Map<String, dynamic>> _managedProfiles = [];
   FirebaseSubscription? _managedSub;
 
-  // Real-time User Accounts list
-  List<Map<String, dynamic>> _allSystemUsers = [];
-  Map<String, Map<String, dynamic>> _userRolesMap = {};
-  bool _loadingUsers = true;
-  FirebaseSubscription? _usersSub;
-  FirebaseSubscription? _rolesSub;
+  // Paginated Admin Permissions state (`limit(20)` + cursor stack + prefix filter)
+  List<Map<String, dynamic>> _pagedUsers = [];
+  final Map<String, Map<String, dynamic>> _userRolesMap = {};
+  bool _loadingUsers = false;
+  int _usersPageIndex = 0;
+  bool _hasNextUsersPage = false;
+  final List<String?> _usersPageCursors = [null]; // startAfter username cursor for each page
+  String _adminUserSearchQuery = '';
+  Timer? _adminSearchDebounce;
 
   // Notification feedbacks for operations
   String? _permissionFeedback;
@@ -99,7 +106,9 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
           _listenToManagedProfiles();
           if (_isViewerAdmin) {
             _loadGlobalSettings();
-            _listenToSystemUsers();
+            if (_activeSubTab == 2) {
+              _loadUsersPage(pageIndex: 0);
+            }
           }
         }
       });
@@ -156,6 +165,9 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   void _selectSubTab(int index) {
     if (!_isViewerAdmin && index != 1) return;
     setState(() => _activeSubTab = index);
+    if (index == 2 && _isViewerAdmin && _pagedUsers.isEmpty && !_loadingUsers) {
+      _loadUsersPage(pageIndex: 0);
+    }
     if (component.onSubTabChanged != null) {
       component.onSubTabChanged!(index);
     }
@@ -182,7 +194,9 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       }
       if (!wasAdmin && isAdminNow) {
         _loadGlobalSettings();
-        _listenToSystemUsers();
+        if (_activeSubTab == 2) {
+          _loadUsersPage(pageIndex: 0);
+        }
       }
     }
   }
@@ -190,8 +204,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   @override
   void dispose() {
     _managedSub?.callAsFunction();
-    _usersSub?.callAsFunction();
-    _rolesSub?.callAsFunction();
+    _adminSearchDebounce?.cancel();
     super.dispose();
   }
 
@@ -215,92 +228,162 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   void _listenToManagedProfiles() {
     _managedSub?.callAsFunction();
     _managedSub = null;
-    _managedSub = fsListenQuery('profiles', '', '', '', '', false, (String jsonStr) {
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        final Map<String, Map<String, dynamic>> uniqueProfiles = {};
-        for (var d in decoded) {
-          final data = d['data'] as Map<String, dynamic>? ?? {};
-          final String id = d['id'] as String? ?? '';
-          if (id.isEmpty) continue;
-          data['id'] = id;
-          final List managers = data['managers'] ?? [];
-          final String username = (data['username'] ?? '').toString().trim().toLowerCase();
-          if (managers.contains(component.targetUserId)) {
+    if (component.targetUserId.trim().isEmpty) {
+      setState(() => _managedProfiles = []);
+      return;
+    }
+
+    // Stream only profiles managed by `component.targetUserId`
+    _managedSub = fsListenQuery(
+      'profiles',
+      'managers',
+      'array-contains',
+      jsonEncode(component.targetUserId),
+      '',
+      false,
+          (String jsonStr) {
+        try {
+          final List decoded = jsonDecode(jsonStr);
+          final Map<String, Map<String, dynamic>> uniqueProfiles = {};
+          for (var d in decoded) {
+            final data = d['data'] as Map<String, dynamic>? ?? {};
+            final String id = d['id'] as String? ?? '';
+            if (id.isEmpty) continue;
+            data['id'] = id;
+            final String username =
+            (data['username'] ?? '').toString().trim().toLowerCase();
             final String key = username.isNotEmpty ? username : id;
             if (!uniqueProfiles.containsKey(key)) {
               uniqueProfiles[key] = data;
             }
           }
+          final profiles = uniqueProfiles.values.toList();
+          if (mounted) {
+            setState(() {
+              _managedProfiles = profiles;
+            });
+          }
+        } catch (e) {
+          print("Error parsing managed profiles: $e");
         }
-        final profiles = uniqueProfiles.values.toList();
-        if (mounted) {
-          setState(() {
-            _managedProfiles = profiles;
-          });
-        }
-      } catch (e) {
-        print("Error parsing managed profiles: $e");
-      }
-    });
+      },
+    );
   }
 
-  void _listenToSystemUsers() {
-    _usersSub?.callAsFunction();
-    _usersSub = null;
-    _rolesSub?.callAsFunction();
-    _rolesSub = null;
+  /// Fetches a single page (`_permissionsPageSize` = 20) of non-managed user profiles
+  /// using cursor pagination (`orderBy('username')` + `startAfter`), and hydrates
+  /// only those 20 users' `roles/{uid}` documents.
+  Future<void> _loadUsersPage({required int pageIndex}) async {
+    if (!kIsWeb || !_isViewerAdmin) return;
     setState(() => _loadingUsers = true);
 
-    _rolesSub = fsListenQuery('roles', '', '', '', '', false, (String jsonStr) {
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        final map = <String, Map<String, dynamic>>{};
-        for (var item in decoded) {
-          final id = item['id']?.toString() ?? '';
-          if (id.isNotEmpty) {
-            map[id] = item['data'] as Map<String, dynamic>? ?? {};
+    try {
+      final cleanQuery = _adminUserSearchQuery.trim().toLowerCase().replaceAll(RegExp(r'^@+'), '');
+      List<Map<String, dynamic>> rawUsers = [];
+      bool hasNext = false;
+
+      if (cleanQuery.isNotEmpty) {
+        final searchMatches = await ProfileSearchService.searchPrefix(
+          cleanQuery,
+          limit: _permissionsPageSize,
+        );
+        rawUsers = searchMatches
+            .where((u) => u['isManaged'] != true)
+            .toList();
+        hasNext = false;
+      } else {
+        final String? cursor = (pageIndex >= 0 && pageIndex < _usersPageCursors.length)
+            ? _usersPageCursors[pageIndex]
+            : null;
+
+        // Fetch one extra document (`limit + 1`) to know if a next page exists
+        final resStr = await fsQueryPaged(
+          'profiles',
+          field: 'isManaged',
+          op: '==',
+          valueJson: 'false',
+          orderBy: 'username',
+          desc: false,
+          startAfterJson: cursor != null ? jsonEncode(cursor) : null,
+          limit: _permissionsPageSize + 1,
+        );
+        final List decoded = jsonDecode(resStr) as List;
+        final mapped = decoded.map((d) {
+          final rawData = d['data'];
+          final Map<String, dynamic> data =
+          rawData is Map ? Map<String, dynamic>.from(rawData) : {};
+          final id = (d['id'] ?? data['uid'] ?? '').toString();
+          data['id'] = id;
+          data['uid'] = id;
+          return data;
+        }).toList();
+
+        if (mapped.length > _permissionsPageSize) {
+          hasNext = true;
+          rawUsers = mapped.sublist(0, _permissionsPageSize);
+        } else {
+          hasNext = false;
+          rawUsers = mapped;
+        }
+
+        if (rawUsers.isNotEmpty) {
+          final lastUsername = (rawUsers.last['username'] ?? '').toString();
+          if (lastUsername.isNotEmpty) {
+            if (_usersPageCursors.length <= pageIndex + 1) {
+              _usersPageCursors.add(lastUsername);
+            } else {
+              _usersPageCursors[pageIndex + 1] = lastUsername;
+            }
           }
         }
-        if (mounted) {
-          setState(() {
-            _userRolesMap = map;
-          });
-        }
-      } catch (e) {
-        print("Error loading roles mirror: $e");
       }
-    });
 
-    _usersSub = fsListenQuery('profiles', '', '', '', '', false, (String jsonStr) {
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        final users = decoded
-            .where((d) {
-          final data = d['data'] as Map<String, dynamic>? ?? {};
-          return data['isManaged'] != true;
-        })
-            .map((d) {
-          final data = d['data'] as Map<String, dynamic>;
-          data['id'] = d['id'];
-          data['uid'] = d['id'];
-          return data;
-        })
-            .toList();
-        users.sort((a, b) {
-          final uA = (a['username'] ?? a['displayName'] ?? '').toString().toLowerCase();
-          final uB = (b['username'] ?? b['displayName'] ?? '').toString().toLowerCase();
-          return uA.compareTo(uB);
+      // Fetch `roles/{uid}` only for the visible users on this page
+      await Future.wait(
+        rawUsers.map((u) async {
+          final uid = (u['uid'] ?? u['id'] ?? '').toString();
+          if (uid.isEmpty || _userRolesMap.containsKey(uid)) return;
+          try {
+            final roleRes = await fsGetDoc('roles/$uid');
+            final roleDoc = jsonDecode(roleRes) as Map<String, dynamic>;
+            if (roleDoc['exists'] == true && roleDoc['data'] is Map) {
+              _userRolesMap[uid] =
+              Map<String, dynamic>.from(roleDoc['data'] as Map);
+            } else {
+              _userRolesMap[uid] = <String, dynamic>{};
+            }
+          } catch (_) {
+            _userRolesMap[uid] = <String, dynamic>{};
+          }
+        }),
+      );
+
+      if (mounted) {
+        setState(() {
+          _pagedUsers = rawUsers;
+          _usersPageIndex = pageIndex;
+          _hasNextUsersPage = hasNext;
+          _loadingUsers = false;
         });
-        if (mounted) {
-          setState(() {
-            _allSystemUsers = users;
-            _loadingUsers = false;
-          });
-        }
-      } catch (e) {
-        print("Error loading users: $e");
-        if (mounted) setState(() => _loadingUsers = false);
+      }
+    } catch (e) {
+      print("Error loading paginated users: $e");
+      if (mounted) setState(() => _loadingUsers = false);
+    }
+  }
+
+  void _onAdminUserSearchChanged(String val) {
+    setState(() {
+      _adminUserSearchQuery = val;
+      _usersPageIndex = 0;
+      _usersPageCursors
+        ..clear()
+        ..add(null);
+    });
+    _adminSearchDebounce?.cancel();
+    _adminSearchDebounce = Timer(const Duration(milliseconds: 240), () {
+      if (mounted) {
+        _loadUsersPage(pageIndex: 0);
       }
     });
   }
@@ -362,6 +445,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         'uid': uniqueId,
         'username': baseHandle,
         'displayName': cleanDisplayName,
+        'displayNameLower': cleanDisplayName.toLowerCase(),
         'bio': '',
         'photoUrl': '',
         'isManaged': true,
@@ -743,27 +827,104 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   }
 
   Component _buildPermissionsSettingsView() {
-    if (_loadingUsers) {
-      return div(
-        [p([Component.text('Loading system accounts...')])],
-        classes: 'p-16 text-center text-gray italic text-sm',
-      );
-    }
-    if (_allSystemUsers.isEmpty) {
-      return div(
-        [p([Component.text('No registered Users loaded.')], classes: 'text-sm text-gray italic')],
-        classes: 'bg-white rounded-lg p-16 shadow-sm text-center',
-      );
-    }
+    final bool isSearching = _adminUserSearchQuery.trim().isNotEmpty;
+
     return div(
       [
-        h2([Component.text("SYSTEM LEVEL ROLES & ACCESS GRANTS")], classes: 'font-bold text-sm text-gray mb-4', attributes: const {'style': 'margin-top: 0;'}),
+        div(
+          attributes: const {
+            'style':
+            'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;'
+          },
+          [
+            h2(
+              [Component.text("SYSTEM LEVEL ROLES & ACCESS GRANTS")],
+              classes: 'font-bold text-sm text-gray mb-0',
+              attributes: const {'style': 'margin: 0;'},
+            ),
+            if (!isSearching)
+              span(
+                [Component.text('Page ${_usersPageIndex + 1} (${_pagedUsers.length} users)')],
+                attributes: const {'style': 'font-size: 11px; color: #888;'},
+              ),
+          ],
+        ),
+        input(
+          attributes: {
+            'type': 'text',
+            'placeholder': 'filter users by @handle or display name...',
+            'value': _adminUserSearchQuery,
+            'style':
+            'width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+          },
+          events: {
+            'input': (e) => _onAdminUserSearchChanged(getInputValue(e)),
+          },
+        ),
         if (_permissionFeedback != null)
           p([Component.text(_permissionFeedback!)], attributes: const {
-            'style': 'font-size: 12px; font-weight: bold; color: #6750A4; margin-bottom: 12px;'
+            'style': 'font-size: 12px; font-weight: bold; color: #6750A4; margin: 0;'
           }),
-        for (var u in _allSystemUsers)
-          _buildUserPermissionManagerRow(u)
+        if (_loadingUsers)
+          div(
+            [p([Component.text('Loading system accounts...')])],
+            classes: 'p-12 text-center text-gray italic text-sm',
+          )
+        else if (_pagedUsers.isEmpty)
+          div(
+            [p([Component.text('No matching users found.')], classes: 'text-sm text-gray italic')],
+            classes: 'p-12 text-center',
+          )
+        else ...[
+            for (var u in _pagedUsers) _buildUserPermissionManagerRow(u),
+            if (!isSearching)
+              div(
+                attributes: const {
+                  'style':
+                  'display: flex; justify-content: space-between; align-items: center; padding-top: 12px; border-top: 1px solid #f0f0f0;'
+                },
+                [
+                  button(
+                    [Component.text('← previous')],
+                    classes: 'profile-btn',
+                    attributes: {
+                      'type': 'button',
+                      'style':
+                      'padding: 6px 14px; font-size: 11px; font-weight: bold; border: 1px solid #ccc; background: white; cursor: ${_usersPageIndex > 0 ? "pointer" : "default"}; opacity: ${_usersPageIndex > 0 ? "1" : "0.4"};',
+                      if (_usersPageIndex == 0) 'disabled': 'true',
+                    },
+                    events: {
+                      'click': (e) {
+                        if (_usersPageIndex > 0) {
+                          _loadUsersPage(pageIndex: _usersPageIndex - 1);
+                        }
+                      }
+                    },
+                  ),
+                  span(
+                    [Component.text('page ${_usersPageIndex + 1}')],
+                    attributes: const {'style': 'font-size: 11px; color: #666; font-weight: bold;'},
+                  ),
+                  button(
+                    [Component.text('next →')],
+                    classes: 'profile-btn',
+                    attributes: {
+                      'type': 'button',
+                      'style':
+                      'padding: 6px 14px; font-size: 11px; font-weight: bold; border: 1px solid #ccc; background: white; cursor: ${_hasNextUsersPage ? "pointer" : "default"}; opacity: ${_hasNextUsersPage ? "1" : "0.4"};',
+                      if (!_hasNextUsersPage) 'disabled': 'true',
+                    },
+                    events: {
+                      'click': (e) {
+                        if (_hasNextUsersPage) {
+                          _loadUsersPage(pageIndex: _usersPageIndex + 1);
+                        }
+                      }
+                    },
+                  ),
+                ],
+              ),
+          ],
       ],
       classes: 'bg-white rounded-lg p-6 shadow-sm flex-col gap-4',
       attributes: const {'style': 'display: flex; flex-direction: column; gap: 16px; padding: 24px; background: white; box-sizing: border-box;'},

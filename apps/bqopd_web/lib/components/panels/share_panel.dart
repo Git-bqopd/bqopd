@@ -114,15 +114,14 @@ Future<List<ShareBusinessOption>> _loadBusinessProfiles() {
   final future = () async {
     final List<ShareBusinessOption> businesses = [];
     try {
-      final res = await fsQuery('profiles', '', '', '', '');
+      // Query only business profiles (`where('isBusiness', '==', true)`) instead
+      // of downloading the entire `profiles` collection.
+      final res = await fsQuery('profiles', 'isBusiness', '==', 'true', '');
       final List decoded = jsonDecode(res) as List;
       for (final entry in decoded) {
         final rawData = entry['data'];
         if (rawData is! Map) continue;
         final data = Map<String, dynamic>.from(rawData);
-        final bool isBiz = data['profileType']?.toString() == 'business' ||
-            data['isBusiness'] == true;
-        if (!isBiz) continue;
 
         final String uid = (entry['id'] ?? data['uid'] ?? '').toString();
         if (uid.isEmpty) continue;

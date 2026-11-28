@@ -437,14 +437,15 @@ class _OcrWorkspaceEntityRowState extends State<OcrWorkspaceEntityRow> {
   Future<void> _createProfile() async {
     setState(() => _loading = true);
     try {
-      final handle = normalizeHandle(component.name);
+      final cleanName = component.name.trim();
+      final handle = normalizeHandle(cleanName);
       final String profileId = 'profile_managed_${handle}_${DateTime.now().millisecondsSinceEpoch}';
       final uid = getCurrentUserId() ?? 'system';
 
-      String firstName = component.name;
+      String firstName = cleanName;
       String lastName = "";
-      if (component.name.contains(' ')) {
-        final parts = component.name.split(' ');
+      if (cleanName.contains(' ')) {
+        final parts = cleanName.split(' ');
         firstName = parts.first;
         lastName = parts.sublist(1).join(' ');
       }
@@ -452,11 +453,12 @@ class _OcrWorkspaceEntityRowState extends State<OcrWorkspaceEntityRow> {
       await fsSetDoc('profiles/$profileId', jsonEncode({
         'uid': profileId,
         'username': handle,
-        'displayName': component.name,
+        'displayName': cleanName,
+        'displayNameLower': cleanName.toLowerCase(),
         'firstName': firstName,
         'lastName': lastName,
         'photoUrl': '',
-        'bio': 'Managed curator profile page for canonical entity: ${component.name}.',
+        'bio': 'Managed curator profile page for canonical entity: $cleanName.',
         'isManaged': true,
         'isCurator': false,
         'isAdmin': false,

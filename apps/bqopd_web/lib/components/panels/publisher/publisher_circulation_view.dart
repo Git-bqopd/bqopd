@@ -40,7 +40,7 @@ class PublisherCirculationView extends StatelessComponent {
   final void Function(String query, bool openDropdown) onSearchQueryChanged;
   final void Function(bool open) onSearchDropdownVisibilityChanged;
   final void Function(Map<String, dynamic> profile)
-      onAddUserProfileToCirculation;
+  onAddUserProfileToCirculation;
   final void Function(String val) onManualDisplayNameChanged;
   final void Function(String val) onManualStreet1Changed;
   final void Function(String val) onManualStreet2Changed;
@@ -121,16 +121,16 @@ class PublisherCirculationView extends StatelessComponent {
       classes: 'flex-col gap-4 w-full',
       attributes: const {
         'style':
-            'display: flex; flex-direction: column; gap: 16px; width: 100%; box-sizing: border-box;',
+        'display: flex; flex-direction: column; gap: 16px; width: 100%; box-sizing: border-box;',
       },
       [
         // Top Navigation & Return Header
         div(
           classes:
-              'flex-row items-center justify-between pb-2 border-b border-gray-300',
+          'flex-row items-center justify-between pb-2 border-b border-gray-300',
           attributes: const {
             'style':
-                'display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px;',
+            'display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px;',
           },
           [
             button(
@@ -138,8 +138,8 @@ class PublisherCirculationView extends StatelessComponent {
               attributes: const {
                 'type': 'button',
                 'style':
-                    'display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 11px; '
-                        'font-weight: bold; border: 1px solid #cbd5e1; background: white; border-radius: 14px; cursor: pointer;',
+                'display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 11px; '
+                    'font-weight: bold; border: 1px solid #cbd5e1; background: white; border-radius: 14px; cursor: pointer;',
               },
               events: {
                 'click': (e) => onCloseCirculation(),
@@ -168,14 +168,14 @@ class PublisherCirculationView extends StatelessComponent {
                   ],
                   attributes: const {
                     'style':
-                        'font-size: 11px; font-weight: 900; letter-spacing: 0.5px; color: #6750A4;',
+                    'font-size: 11px; font-weight: 900; letter-spacing: 0.5px; color: #6750A4;',
                   },
                 ),
                 span(
                   [Component.text('· ${recipients.length} queued')],
                   attributes: const {
                     'style':
-                        'font-size: 10px; color: #64748b; font-weight: 500;',
+                    'font-size: 10px; color: #64748b; font-weight: 500;',
                   },
                 ),
               ],
@@ -187,13 +187,13 @@ class PublisherCirculationView extends StatelessComponent {
         div(
           attributes: const {
             'style':
-                'background: white; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 16px; box-sizing: border-box;',
+            'background: white; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 16px; box-sizing: border-box;',
           },
           [
             div(
               attributes: const {
                 'style':
-                    'display: flex; align-items: center; justify-content: space-between;',
+                'display: flex; align-items: center; justify-content: space-between;',
               },
               [
                 div(
@@ -212,7 +212,7 @@ class PublisherCirculationView extends StatelessComponent {
                       [Component.text('CIRCULATION DESK')],
                       attributes: const {
                         'style':
-                            'font-size: 12px; font-weight: 900; letter-spacing: 0.5px; color: #1e293b; text-transform: uppercase;',
+                        'font-size: 12px; font-weight: 900; letter-spacing: 0.5px; color: #1e293b; text-transform: uppercase;',
                       },
                     ),
                   ],
@@ -221,7 +221,7 @@ class PublisherCirculationView extends StatelessComponent {
                   [Component.text(week.startDateString)],
                   attributes: const {
                     'style':
-                        'font-size: 10px; font-weight: bold; color: #64748b;',
+                    'font-size: 10px; font-weight: bold; color: #64748b;',
                   },
                 ),
               ],
@@ -241,7 +241,7 @@ class PublisherCirculationView extends StatelessComponent {
               ],
               attributes: const {
                 'style':
-                    'font-size: 11px; color: #64748b; line-height: 1.4; margin: 4px 0 0 0;',
+                'font-size: 11px; color: #64748b; line-height: 1.4; margin: 4px 0 0 0;',
               },
             ),
           ],
@@ -259,37 +259,28 @@ class PublisherCirculationView extends StatelessComponent {
   }
 
   Component _buildSearchAndAddBar() {
-    final filtered = allProfiles.where((p) {
-      final q = userSearchQuery.trim().toLowerCase();
-      if (q.isEmpty) return false;
-      final name = (p['displayName'] ?? '').toString().toLowerCase();
-      final user = (p['username'] ?? '').toString().toLowerCase();
-      final first = (p['firstName'] ?? '').toString().toLowerCase();
-      final last = (p['lastName'] ?? '').toString().toLowerCase();
-      return name.contains(q) ||
-          user.contains(q) ||
-          first.contains(q) ||
-          last.contains(q);
-    }).toList();
+    // `allProfiles` is already bounded (limit 20) via ProfileSearchService prefix query
+    final List<Map<String, dynamic>> filtered =
+    userSearchQuery.trim().isEmpty ? const [] : allProfiles;
 
     return div(
       attributes: const {
         'style':
-            'background: white; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px; '
-                'display: flex; flex-direction: column; gap: 10px; width: 100%; box-sizing: border-box; position: relative;',
+        'background: white; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px; '
+            'display: flex; flex-direction: column; gap: 10px; width: 100%; box-sizing: border-box; position: relative;',
       },
       [
         div(
           attributes: const {
             'style':
-                'display: flex; justify-content: space-between; align-items: center;',
+            'display: flex; justify-content: space-between; align-items: center;',
           },
           [
             span(
               [Component.text('ADD RECIPIENT TO THIS ISSUE')],
               attributes: const {
                 'style':
-                    'font-size: 10px; font-weight: bold; color: #475569; letter-spacing: 0.5px; text-transform: uppercase;',
+                'font-size: 10px; font-weight: bold; color: #475569; letter-spacing: 0.5px; text-transform: uppercase;',
               },
             ),
             button(
@@ -297,11 +288,11 @@ class PublisherCirculationView extends StatelessComponent {
               attributes: {
                 'type': 'button',
                 'style':
-                    'border: 1px solid ${showAddManualForm ? "#6750A4" : "#cbd5e1"}; '
-                        'background: ${showAddManualForm ? "#f3f0fb" : "white"}; '
-                        'color: ${showAddManualForm ? "#6750A4" : "#475569"}; '
-                        'padding: 3px 10px; font-size: 10px; font-weight: bold; border-radius: 12px; cursor: pointer; '
-                        'display: inline-flex; align-items: center; gap: 4px;',
+                'border: 1px solid ${showAddManualForm ? "#6750A4" : "#cbd5e1"}; '
+                    'background: ${showAddManualForm ? "#f3f0fb" : "white"}; '
+                    'color: ${showAddManualForm ? "#6750A4" : "#475569"}; '
+                    'padding: 3px 10px; font-size: 10px; font-weight: bold; border-radius: 12px; cursor: pointer; '
+                    'display: inline-flex; align-items: center; gap: 4px;',
               },
               events: {
                 'click': (e) => onToggleManualForm(),
@@ -329,11 +320,11 @@ class PublisherCirculationView extends StatelessComponent {
             input(
               attributes: {
                 'type': 'text',
-                'placeholder': 'search user by username or real name...',
+                'placeholder': 'search user by username or display name...',
                 'value': userSearchQuery,
                 'style':
-                    'width: 100%; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; '
-                        'font-size: 12px; background: white; outline: none; box-sizing: border-box; margin: 0;',
+                'width: 100%; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; '
+                    'font-size: 12px; background: white; outline: none; box-sizing: border-box; margin: 0;',
               },
               events: {
                 'focus': (e) {
@@ -352,8 +343,8 @@ class PublisherCirculationView extends StatelessComponent {
                 attributes: const {
                   'type': 'button',
                   'style':
-                      'position: absolute; right: 8px; top: 50%; transform: translateY(-50%); '
-                          'border: none; background: transparent; cursor: pointer; color: #888; padding: 2px;',
+                  'position: absolute; right: 8px; top: 50%; transform: translateY(-50%); '
+                      'border: none; background: transparent; cursor: pointer; color: #888; padding: 2px;',
                 },
                 events: {
                   'click': (e) => onSearchQueryChanged('', false),
@@ -374,7 +365,7 @@ class PublisherCirculationView extends StatelessComponent {
           div(
             attributes: const {
               'style':
-                  'position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99;',
+              'position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99;',
             },
             events: {
               'click': (e) => onSearchDropdownVisibilityChanged(false),
@@ -385,9 +376,9 @@ class PublisherCirculationView extends StatelessComponent {
             classes: 'search-results-menu',
             attributes: const {
               'style':
-                  'position: absolute; top: 82px; left: 14px; right: 14px; max-height: 220px; '
-                      'overflow-y: auto; background: white; border: 1px solid #cbd5e1; border-radius: 6px; '
-                      'box-shadow: 0 4px 16px rgba(0,0,0,0.15); z-index: 100; box-sizing: border-box;',
+              'position: absolute; top: 82px; left: 14px; right: 14px; max-height: 220px; '
+                  'overflow-y: auto; background: white; border: 1px solid #cbd5e1; border-radius: 6px; '
+                  'box-shadow: 0 4px 16px rgba(0,0,0,0.15); z-index: 100; box-sizing: border-box;',
             },
             [
               if (filtered.isEmpty)
@@ -395,11 +386,11 @@ class PublisherCirculationView extends StatelessComponent {
                   [Component.text('no matching user profiles found.')],
                   attributes: const {
                     'style':
-                        'padding: 12px; font-size: 11px; color: #888; font-style: italic; text-align: center;',
+                    'padding: 12px; font-size: 11px; color: #888; font-style: italic; text-align: center;',
                   },
                 )
               else
-                for (final profile in filtered.take(12))
+                for (final profile in filtered.take(20))
                   _buildProfileSearchResultItem(profile),
             ],
           ),
@@ -413,7 +404,7 @@ class PublisherCirculationView extends StatelessComponent {
     final bool isAlreadyAdded = recipients.any((r) => r.id == uid);
 
     final String displayName =
-        (profile['displayName'] ?? profile['username'] ?? 'User').toString();
+    (profile['displayName'] ?? profile['username'] ?? 'User').toString();
     final String username = (profile['username'] ?? '').toString();
     final String? photoUrl = profile['photoUrl']?.toString();
     final String city = (profile['city'] ?? '').toString().trim();
@@ -426,9 +417,9 @@ class PublisherCirculationView extends StatelessComponent {
     return div(
       attributes: {
         'style':
-            'display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; '
-                'border-bottom: 1px solid #f1f5f9; cursor: ${isAlreadyAdded ? "default" : "pointer"}; '
-                'background: ${isAlreadyAdded ? "#f8fafc" : "white"}; transition: background 0.15s;',
+        'display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; '
+            'border-bottom: 1px solid #f1f5f9; cursor: ${isAlreadyAdded ? "default" : "pointer"}; '
+            'background: ${isAlreadyAdded ? "#f8fafc" : "white"}; transition: background 0.15s;',
       },
       events: {
         'click': (e) {
@@ -441,14 +432,14 @@ class PublisherCirculationView extends StatelessComponent {
         div(
           attributes: const {
             'style':
-                'display: flex; align-items: center; gap: 10px; overflow: hidden;',
+            'display: flex; align-items: center; gap: 10px; overflow: hidden;',
           },
           [
             div(
               attributes: const {
                 'style':
-                    'width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: #eee; '
-                        'display: flex; align-items: center; justify-content: center; flex-shrink: 0;',
+                'width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: #eee; '
+                    'display: flex; align-items: center; justify-content: center; flex-shrink: 0;',
               },
               [
                 if (photoUrl != null && photoUrl.isNotEmpty)
@@ -469,7 +460,7 @@ class PublisherCirculationView extends StatelessComponent {
                     ],
                     attributes: const {
                       'style':
-                          'font-size: 11px; font-weight: bold; color: #666;',
+                      'font-size: 11px; font-weight: bold; color: #666;',
                     },
                   ),
               ],
@@ -477,14 +468,14 @@ class PublisherCirculationView extends StatelessComponent {
             div(
               attributes: const {
                 'style':
-                    'display: flex; flex-direction: column; text-align: left; overflow: hidden;',
+                'display: flex; flex-direction: column; text-align: left; overflow: hidden;',
               },
               [
                 span(
                   [Component.text(displayName)],
                   attributes: const {
                     'style':
-                        'font-size: 12px; font-weight: bold; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+                    'font-size: 12px; font-weight: bold; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
                   },
                 ),
                 div(
@@ -497,7 +488,7 @@ class PublisherCirculationView extends StatelessComponent {
                         [Component.text('@$username')],
                         attributes: const {
                           'style':
-                              'font-size: 10px; color: #64748b; font-family: monospace;',
+                          'font-size: 10px; color: #64748b; font-family: monospace;',
                         },
                       ),
                     if (locSummary.isNotEmpty)
@@ -517,9 +508,9 @@ class PublisherCirculationView extends StatelessComponent {
           [Component.text(isAlreadyAdded ? 'added' : '+ add')],
           attributes: {
             'style':
-                'font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 10px; '
-                    'background: ${isAlreadyAdded ? "#e2e8f0" : "#E8DEF8"}; '
-                    'color: ${isAlreadyAdded ? "#64748b" : "#6750A4"};',
+            'font-size: 10px; font-weight: bold; padding: 2px 8px; border-radius: 10px; '
+                'background: ${isAlreadyAdded ? "#e2e8f0" : "#E8DEF8"}; '
+                'color: ${isAlreadyAdded ? "#64748b" : "#6750A4"};',
           },
         ),
       ],
@@ -530,21 +521,21 @@ class PublisherCirculationView extends StatelessComponent {
     return div(
       attributes: const {
         'style':
-            'background: white; border: 2px dashed #6750A4; border-radius: 8px; padding: 16px; '
-                'display: flex; flex-direction: column; gap: 10px; width: 100%; box-sizing: border-box;',
+        'background: white; border: 2px dashed #6750A4; border-radius: 8px; padding: 16px; '
+            'display: flex; flex-direction: column; gap: 10px; width: 100%; box-sizing: border-box;',
       },
       [
         div(
           attributes: const {
             'style':
-                'display: flex; justify-content: space-between; align-items: center;',
+            'display: flex; justify-content: space-between; align-items: center;',
           },
           [
             span(
               [Component.text('NEW RECIPIENT (NO APP PROFILE)')],
               attributes: const {
                 'style':
-                    'font-size: 11px; font-weight: 900; color: #6750A4; letter-spacing: 0.5px; text-transform: uppercase;',
+                'font-size: 11px; font-weight: 900; color: #6750A4; letter-spacing: 0.5px; text-transform: uppercase;',
               },
             ),
             span(
@@ -555,7 +546,7 @@ class PublisherCirculationView extends StatelessComponent {
               ],
               attributes: const {
                 'style':
-                    'font-size: 9px; color: #64748b; font-style: italic;',
+                'font-size: 9px; color: #64748b; font-style: italic;',
               },
             ),
           ],
@@ -567,7 +558,7 @@ class PublisherCirculationView extends StatelessComponent {
             [Component.text('Real Name / Full Name *')],
             attributes: const {
               'style':
-                  'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+              'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
             },
           ),
           input(
@@ -576,7 +567,7 @@ class PublisherCirculationView extends StatelessComponent {
               'placeholder': 'e.g. Robert A. Heinlein',
               'value': manualDisplayName,
               'style':
-                  'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+              'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
             },
             events: {
               'input': (e) => onManualDisplayNameChanged(getInputValue(e)),
@@ -590,7 +581,7 @@ class PublisherCirculationView extends StatelessComponent {
             [Component.text('Street Address Line 1')],
             attributes: const {
               'style':
-                  'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+              'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
             },
           ),
           input(
@@ -599,7 +590,7 @@ class PublisherCirculationView extends StatelessComponent {
               'placeholder': 'e.g. 123 Sci-Fi Way',
               'value': manualStreet1,
               'style':
-                  'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+              'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
             },
             events: {
               'input': (e) => onManualStreet1Changed(getInputValue(e)),
@@ -613,7 +604,7 @@ class PublisherCirculationView extends StatelessComponent {
             [Component.text('Address Line 2 (Apt / Suite / Unit)')],
             attributes: const {
               'style':
-                  'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+              'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
             },
           ),
           input(
@@ -622,7 +613,7 @@ class PublisherCirculationView extends StatelessComponent {
               'placeholder': 'Apt 4B',
               'value': manualStreet2,
               'style':
-                  'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+              'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
             },
             events: {
               'input': (e) => onManualStreet2Changed(getInputValue(e)),
@@ -641,7 +632,7 @@ class PublisherCirculationView extends StatelessComponent {
                   [Component.text('City')],
                   attributes: const {
                     'style':
-                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                    'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                   },
                 ),
                 input(
@@ -650,7 +641,7 @@ class PublisherCirculationView extends StatelessComponent {
                     'placeholder': 'City',
                     'value': manualCity,
                     'style':
-                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                    'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                   },
                   events: {
                     'input': (e) => onManualCityChanged(getInputValue(e)),
@@ -665,7 +656,7 @@ class PublisherCirculationView extends StatelessComponent {
                   [Component.text('State / Prov')],
                   attributes: const {
                     'style':
-                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                    'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                   },
                 ),
                 input(
@@ -674,7 +665,7 @@ class PublisherCirculationView extends StatelessComponent {
                     'placeholder': 'State',
                     'value': manualState,
                     'style':
-                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                    'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                   },
                   events: {
                     'input': (e) => onManualStateChanged(getInputValue(e)),
@@ -696,7 +687,7 @@ class PublisherCirculationView extends StatelessComponent {
                   [Component.text('ZIP / Postal Code')],
                   attributes: const {
                     'style':
-                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                    'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                   },
                 ),
                 input(
@@ -705,7 +696,7 @@ class PublisherCirculationView extends StatelessComponent {
                     'placeholder': 'ZIP Code',
                     'value': manualZip,
                     'style':
-                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                    'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                   },
                   events: {
                     'input': (e) => onManualZipChanged(getInputValue(e)),
@@ -720,7 +711,7 @@ class PublisherCirculationView extends StatelessComponent {
                   [Component.text('Country')],
                   attributes: const {
                     'style':
-                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                    'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                   },
                 ),
                 input(
@@ -729,7 +720,7 @@ class PublisherCirculationView extends StatelessComponent {
                     'placeholder': 'USA',
                     'value': manualCountry,
                     'style':
-                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                    'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                   },
                   events: {
                     'input': (e) => onManualCountryChanged(getInputValue(e)),
@@ -746,7 +737,7 @@ class PublisherCirculationView extends StatelessComponent {
             [Component.text('Circulation Notes (Optional)')],
             attributes: const {
               'style':
-                  'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+              'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
             },
           ),
           input(
@@ -755,7 +746,7 @@ class PublisherCirculationView extends StatelessComponent {
               'placeholder': 'e.g. Mail signed copy, Subscriber #402',
               'value': manualNotes,
               'style':
-                  'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+              'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
             },
             events: {
               'input': (e) => onManualNotesChanged(getInputValue(e)),
@@ -768,14 +759,14 @@ class PublisherCirculationView extends StatelessComponent {
             [Component.text(manualFormError!)],
             attributes: const {
               'style':
-                  'font-size: 11px; font-weight: bold; color: #ef4444;',
+              'font-size: 11px; font-weight: bold; color: #ef4444;',
             },
           ),
 
         div(
           attributes: const {
             'style':
-                'display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;',
+            'display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;',
           },
           [
             button(
@@ -783,7 +774,7 @@ class PublisherCirculationView extends StatelessComponent {
               attributes: const {
                 'type': 'button',
                 'style':
-                    'padding: 6px 14px; font-size: 11px; font-weight: bold; border: 1px solid #ccc; background: white; cursor: pointer; border-radius: 6px;',
+                'padding: 6px 14px; font-size: 11px; font-weight: bold; border: 1px solid #ccc; background: white; cursor: pointer; border-radius: 6px;',
               },
               events: {'click': (e) => onToggleManualForm()},
               [Component.text('cancel')],
@@ -793,7 +784,7 @@ class PublisherCirculationView extends StatelessComponent {
               attributes: const {
                 'type': 'button',
                 'style':
-                    'padding: 6px 16px; font-size: 11px; font-weight: bold; background-color: #6750A4; color: white; border: none; border-radius: 16px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
+                'padding: 6px 16px; font-size: 11px; font-weight: bold; background-color: #6750A4; color: white; border: none; border-radius: 16px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
               },
               events: {'click': (e) => onSubmitManualRecipient()},
               [
@@ -816,9 +807,9 @@ class PublisherCirculationView extends StatelessComponent {
       return div(
         attributes: const {
           'style':
-              'background: white; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 36px 16px; '
-                  'display: flex; flex-direction: column; align-items: center; justify-content: center; '
-                  'text-align: center; box-sizing: border-box;',
+          'background: white; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 36px 16px; '
+              'display: flex; flex-direction: column; align-items: center; justify-content: center; '
+              'text-align: center; box-sizing: border-box;',
         },
         [
           span(
@@ -832,7 +823,7 @@ class PublisherCirculationView extends StatelessComponent {
             [Component.text('No Recipients Queued Yet')],
             attributes: const {
               'style':
-                  'font-size: 13px; font-weight: bold; color: #1e293b; margin: 0 0 4px 0;',
+              'font-size: 13px; font-weight: bold; color: #1e293b; margin: 0 0 4px 0;',
             },
           ),
           p(
@@ -843,7 +834,7 @@ class PublisherCirculationView extends StatelessComponent {
             ],
             attributes: const {
               'style':
-                  'font-size: 11px; color: #94a3b8; margin: 0; max-width: 320px;',
+              'font-size: 11px; color: #94a3b8; margin: 0; max-width: 320px;',
             },
           ),
         ],
@@ -853,20 +844,20 @@ class PublisherCirculationView extends StatelessComponent {
     return div(
       attributes: const {
         'style':
-            'display: flex; flex-direction: column; gap: 8px; width: 100%; box-sizing: border-box;',
+        'display: flex; flex-direction: column; gap: 8px; width: 100%; box-sizing: border-box;',
       },
       [
         div(
           attributes: const {
             'style':
-                'display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;',
+            'display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;',
           },
           [
             span(
               [Component.text('ISSUE RECIPIENTS (${recipients.length})')],
               attributes: const {
                 'style':
-                    'font-size: 10px; font-weight: 900; color: #475569; letter-spacing: 0.5px; text-transform: uppercase;',
+                'font-size: 10px; font-weight: 900; color: #475569; letter-spacing: 0.5px; text-transform: uppercase;',
               },
             ),
             span(
@@ -887,29 +878,29 @@ class PublisherCirculationView extends StatelessComponent {
     return div(
       attributes: const {
         'style':
-            'background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; '
-                'display: flex; flex-direction: column; gap: 8px; width: 100%; box-sizing: border-box; box-shadow: 0 1px 3px rgba(0,0,0,0.03);',
+        'background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; '
+            'display: flex; flex-direction: column; gap: 8px; width: 100%; box-sizing: border-box; box-shadow: 0 1px 3px rgba(0,0,0,0.03);',
       },
       [
         // Top Header of Recipient Card
         div(
           attributes: const {
             'style':
-                'display: flex; align-items: flex-start; justify-content: space-between; width: 100%; gap: 8px;',
+            'display: flex; align-items: flex-start; justify-content: space-between; width: 100%; gap: 8px;',
           },
           [
             div(
               attributes: const {
                 'style':
-                    'display: flex; align-items: center; gap: 10px; overflow: hidden;',
+                'display: flex; align-items: center; gap: 10px; overflow: hidden;',
               },
               [
                 // Avatar / Badge
                 div(
                   attributes: const {
                     'style':
-                        'width: 32px; height: 32px; border-radius: 50%; overflow: hidden; background: #f1f5f9; '
-                            'border: 1px solid #cbd5e1; display: flex; align-items: center; justify-content: center; flex-shrink: 0;',
+                    'width: 32px; height: 32px; border-radius: 50%; overflow: hidden; background: #f1f5f9; '
+                        'border: 1px solid #cbd5e1; display: flex; align-items: center; justify-content: center; flex-shrink: 0;',
                   },
                   [
                     if (recipient.photoUrl != null &&
@@ -918,7 +909,7 @@ class PublisherCirculationView extends StatelessComponent {
                         src: recipient.photoUrl!,
                         attributes: const {
                           'style':
-                              'width: 100%; height: 100%; object-fit: cover;',
+                          'width: 100%; height: 100%; object-fit: cover;',
                         },
                       )
                     else if (recipient.hasProfile)
@@ -932,7 +923,7 @@ class PublisherCirculationView extends StatelessComponent {
                         ],
                         attributes: const {
                           'style':
-                              'font-size: 13px; font-weight: bold; color: #6750A4;',
+                          'font-size: 13px; font-weight: bold; color: #6750A4;',
                         },
                       )
                     else
@@ -950,21 +941,21 @@ class PublisherCirculationView extends StatelessComponent {
                 div(
                   attributes: const {
                     'style':
-                        'display: flex; flex-direction: column; text-align: left; overflow: hidden;',
+                    'display: flex; flex-direction: column; text-align: left; overflow: hidden;',
                   },
                   [
                     span(
                       [Component.text(recipient.displayName)],
                       attributes: const {
                         'style':
-                            'font-size: 13px; font-weight: bold; color: #1e293b; line-height: 1.2; '
-                                'white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+                        'font-size: 13px; font-weight: bold; color: #1e293b; line-height: 1.2; '
+                            'white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
                       },
                     ),
                     div(
                       attributes: const {
                         'style':
-                            'display: flex; align-items: center; gap: 6px; margin-top: 2px;',
+                        'display: flex; align-items: center; gap: 6px; margin-top: 2px;',
                       },
                       [
                         if (recipient.hasProfile && recipient.username != null)
@@ -974,7 +965,7 @@ class PublisherCirculationView extends StatelessComponent {
                             classes: 'hover:underline',
                             attributes: const {
                               'style':
-                                  'font-size: 10px; font-weight: bold; color: #6750A4; text-decoration: none; font-family: monospace;',
+                              'font-size: 10px; font-weight: bold; color: #6750A4; text-decoration: none; font-family: monospace;',
                             },
                           )
                         else
@@ -982,8 +973,8 @@ class PublisherCirculationView extends StatelessComponent {
                             [Component.text('EXTERNAL (NO PROFILE)')],
                             attributes: const {
                               'style':
-                                  'font-size: 8px; font-weight: bold; background: #f1f5f9; color: #475569; '
-                                      'padding: 1px 5px; border-radius: 4px; border: 1px solid #cbd5e1; letter-spacing: 0.3px;',
+                              'font-size: 8px; font-weight: bold; background: #f1f5f9; color: #475569; '
+                                  'padding: 1px 5px; border-radius: 4px; border: 1px solid #cbd5e1; letter-spacing: 0.3px;',
                             },
                           ),
                         if (recipient.notes != null)
@@ -991,7 +982,7 @@ class PublisherCirculationView extends StatelessComponent {
                             [Component.text('· ${recipient.notes}')],
                             attributes: const {
                               'style':
-                                  'font-size: 10px; color: #94a3b8; font-style: italic;',
+                              'font-size: 10px; color: #94a3b8; font-style: italic;',
                             },
                           ),
                       ],
@@ -1005,7 +996,7 @@ class PublisherCirculationView extends StatelessComponent {
             div(
               attributes: const {
                 'style':
-                    'display: flex; align-items: center; gap: 4px; flex-shrink: 0;',
+                'display: flex; align-items: center; gap: 4px; flex-shrink: 0;',
               },
               [
                 button(
@@ -1014,9 +1005,9 @@ class PublisherCirculationView extends StatelessComponent {
                     'type': 'button',
                     'title': 'Edit mailing address',
                     'style':
-                        'padding: 3px 8px; font-size: 10px; font-weight: bold; color: #475569; '
-                            'border: 1px solid #cbd5e1; background: white; border-radius: 4px; cursor: pointer; '
-                            'display: inline-flex; align-items: center; gap: 2px;',
+                    'padding: 3px 8px; font-size: 10px; font-weight: bold; color: #475569; '
+                        'border: 1px solid #cbd5e1; background: white; border-radius: 4px; cursor: pointer; '
+                        'display: inline-flex; align-items: center; gap: 2px;',
                   },
                   events: {'click': (e) => onOpenEditAddress(recipient)},
                   [
@@ -1033,8 +1024,8 @@ class PublisherCirculationView extends StatelessComponent {
                     'type': 'button',
                     'title': 'Remove recipient from this issue',
                     'style':
-                        'border: none; background: transparent; cursor: pointer; color: #94a3b8; padding: 2px 4px; '
-                            'display: inline-flex; align-items: center; transition: color 0.15s;',
+                    'border: none; background: transparent; cursor: pointer; color: #94a3b8; padding: 2px 4px; '
+                        'display: inline-flex; align-items: center; transition: color 0.15s;',
                   },
                   events: {'click': (e) => onRemoveRecipient(recipient.id)},
                   [
@@ -1056,16 +1047,16 @@ class PublisherCirculationView extends StatelessComponent {
         div(
           attributes: const {
             'style':
-                'background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; '
-                    'display: flex; align-items: flex-start; gap: 8px;',
+            'background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; '
+                'display: flex; align-items: flex-start; gap: 8px;',
           },
           [
             span(
               classes: 'material-symbols-outlined',
               attributes: {
                 'style':
-                    'font-size: 15px; line-height: 1.2; '
-                        'color: ${recipient.hasAddress ? "#16a34a" : "#ca8a04"};',
+                'font-size: 15px; line-height: 1.2; '
+                    'color: ${recipient.hasAddress ? "#16a34a" : "#ca8a04"};',
               },
               [
                 Component.text(
@@ -1076,7 +1067,7 @@ class PublisherCirculationView extends StatelessComponent {
             div(
               attributes: const {
                 'style':
-                    'display: flex; flex-direction: column; gap: 1px; flex: 1;',
+                'display: flex; flex-direction: column; gap: 1px; flex: 1;',
               },
               [
                 if (recipient.hasAddress)
@@ -1084,8 +1075,8 @@ class PublisherCirculationView extends StatelessComponent {
                     [Component.text(recipient.formattedAddress)],
                     attributes: const {
                       'style':
-                          'font-family: Georgia, serif; font-size: 11px; line-height: 1.35; '
-                              'color: #334155; margin: 0; white-space: pre-line;',
+                      'font-family: Georgia, serif; font-size: 11px; line-height: 1.35; '
+                          'color: #334155; margin: 0; white-space: pre-line;',
                     },
                   )
                 else
@@ -1097,7 +1088,7 @@ class PublisherCirculationView extends StatelessComponent {
                     ],
                     attributes: const {
                       'style':
-                          'font-size: 10px; color: #ca8a04; font-style: italic; font-weight: 500;',
+                      'font-size: 10px; color: #ca8a04; font-style: italic; font-weight: 500;',
                     },
                   ),
               ],
@@ -1116,22 +1107,22 @@ class PublisherCirculationView extends StatelessComponent {
       classes: 'global-modal-overlay',
       attributes: const {
         'style':
-            'position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.6); '
-                'z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);',
+        'position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.6); '
+            'z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);',
       },
       [
         div(
           classes: 'white-sticker',
           attributes: const {
             'style':
-                'width: 90%; max-width: 440px; background: white; border-radius: 10px; padding: 20px; '
-                    'box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; max-height: 90vh; overflow-y: auto;',
+            'width: 90%; max-width: 440px; background: white; border-radius: 10px; padding: 20px; '
+                'box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; max-height: 90vh; overflow-y: auto;',
           },
           [
             div(
               attributes: const {
                 'style':
-                    'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px;',
+                'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px;',
               },
               [
                 div([
@@ -1139,21 +1130,21 @@ class PublisherCirculationView extends StatelessComponent {
                     [Component.text('Edit Mailing Address')],
                     attributes: const {
                       'style':
-                          'margin: 0; font-size: 14px; font-weight: bold; color: #1e293b;',
+                      'margin: 0; font-size: 14px; font-weight: bold; color: #1e293b;',
                     },
                   ),
                   span(
                     [Component.text('Recipient: ${target.displayName}')],
                     attributes: const {
                       'style':
-                          'font-size: 11px; color: #64748b; font-weight: 500;',
+                      'font-size: 11px; color: #64748b; font-weight: 500;',
                     },
                   ),
                 ]),
                 button(
                   attributes: const {
                     'style':
-                        'border: none; background: transparent; cursor: pointer; color: #888; padding: 2px;',
+                    'border: none; background: transparent; cursor: pointer; color: #888; padding: 2px;',
                   },
                   events: {'click': (e) => onCloseEditAddress()},
                   [
@@ -1173,7 +1164,7 @@ class PublisherCirculationView extends StatelessComponent {
                 [Component.text('Street Address Line 1')],
                 attributes: const {
                   'style':
-                      'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                  'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                 },
               ),
               input(
@@ -1182,7 +1173,7 @@ class PublisherCirculationView extends StatelessComponent {
                   'placeholder': '123 Main St',
                   'value': editStreet1,
                   'style':
-                      'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                  'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                 },
                 events: {
                   'input': (e) => onEditStreet1Changed(getInputValue(e)),
@@ -1196,7 +1187,7 @@ class PublisherCirculationView extends StatelessComponent {
                 [Component.text('Address Line 2 (Apt / Suite / Unit)')],
                 attributes: const {
                   'style':
-                      'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                  'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                 },
               ),
               input(
@@ -1205,7 +1196,7 @@ class PublisherCirculationView extends StatelessComponent {
                   'placeholder': 'Apt 4B',
                   'value': editStreet2,
                   'style':
-                      'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                  'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                 },
                 events: {
                   'input': (e) => onEditStreet2Changed(getInputValue(e)),
@@ -1224,7 +1215,7 @@ class PublisherCirculationView extends StatelessComponent {
                       [Component.text('City')],
                       attributes: const {
                         'style':
-                            'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                       },
                     ),
                     input(
@@ -1233,7 +1224,7 @@ class PublisherCirculationView extends StatelessComponent {
                         'placeholder': 'City',
                         'value': editCity,
                         'style':
-                            'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                       },
                       events: {
                         'input': (e) => onEditCityChanged(getInputValue(e)),
@@ -1248,7 +1239,7 @@ class PublisherCirculationView extends StatelessComponent {
                       [Component.text('State')],
                       attributes: const {
                         'style':
-                            'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                       },
                     ),
                     input(
@@ -1257,7 +1248,7 @@ class PublisherCirculationView extends StatelessComponent {
                         'placeholder': 'State',
                         'value': editState,
                         'style':
-                            'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                       },
                       events: {
                         'input': (e) => onEditStateChanged(getInputValue(e)),
@@ -1279,7 +1270,7 @@ class PublisherCirculationView extends StatelessComponent {
                       [Component.text('ZIP / Postal Code')],
                       attributes: const {
                         'style':
-                            'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                       },
                     ),
                     input(
@@ -1288,7 +1279,7 @@ class PublisherCirculationView extends StatelessComponent {
                         'placeholder': 'ZIP Code',
                         'value': editZip,
                         'style':
-                            'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                       },
                       events: {
                         'input': (e) => onEditZipChanged(getInputValue(e)),
@@ -1303,7 +1294,7 @@ class PublisherCirculationView extends StatelessComponent {
                       [Component.text('Country')],
                       attributes: const {
                         'style':
-                            'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                        'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                       },
                     ),
                     input(
@@ -1312,7 +1303,7 @@ class PublisherCirculationView extends StatelessComponent {
                         'placeholder': 'Country',
                         'value': editCountry,
                         'style':
-                            'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                        'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                       },
                       events: {
                         'input': (e) => onEditCountryChanged(getInputValue(e)),
@@ -1329,7 +1320,7 @@ class PublisherCirculationView extends StatelessComponent {
                 [Component.text('Circulation Notes')],
                 attributes: const {
                   'style':
-                      'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
+                  'font-size: 10px; font-weight: bold; color: #475569; display: block; margin-bottom: 2px;',
                 },
               ),
               input(
@@ -1338,7 +1329,7 @@ class PublisherCirculationView extends StatelessComponent {
                   'placeholder': 'Special mailing instructions or notes...',
                   'value': editNotes,
                   'style':
-                      'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
+                  'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: white; box-sizing: border-box; margin: 0;',
                 },
                 events: {
                   'input': (e) => onEditNotesChanged(getInputValue(e)),
@@ -1349,7 +1340,7 @@ class PublisherCirculationView extends StatelessComponent {
             div(
               attributes: const {
                 'style':
-                    'display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; border-top: 1px solid #f1f5f9; padding-top: 10px;',
+                'display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; border-top: 1px solid #f1f5f9; padding-top: 10px;',
               },
               [
                 button(
@@ -1357,7 +1348,7 @@ class PublisherCirculationView extends StatelessComponent {
                   attributes: const {
                     'type': 'button',
                     'style':
-                        'padding: 6px 14px; font-size: 11px; font-weight: bold; border: 1px solid #ccc; background: white; cursor: pointer; border-radius: 6px;',
+                    'padding: 6px 14px; font-size: 11px; font-weight: bold; border: 1px solid #ccc; background: white; cursor: pointer; border-radius: 6px;',
                   },
                   events: {'click': (e) => onCloseEditAddress()},
                   [Component.text('cancel')],
@@ -1367,7 +1358,7 @@ class PublisherCirculationView extends StatelessComponent {
                   attributes: const {
                     'type': 'button',
                     'style':
-                        'padding: 6px 16px; font-size: 11px; font-weight: bold; background-color: #6750A4; color: white; border: none; border-radius: 16px; cursor: pointer;',
+                    'padding: 6px 16px; font-size: 11px; font-weight: bold; background-color: #6750A4; color: white; border: none; border-radius: 16px; cursor: pointer;',
                   },
                   events: {'click': (e) => onSaveEditedAddress()},
                   [Component.text('save address')],

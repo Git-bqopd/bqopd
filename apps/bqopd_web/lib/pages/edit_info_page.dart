@@ -6,6 +6,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/web_utils.dart';
+import '../services/profile_search_service.dart';
 import '../components/segmented_button.dart';
 
 const String _base32 = "0123456789bcdefghjkmnpqrstuvwxyz";
@@ -97,12 +98,13 @@ class _EditInfoPageState extends State<EditInfoPage> {
     for (final day in kBusinessDaysOfWeek) day: 0,
   };
 
-  // Managed Profile Managers State
+  // Managed Profile Managers State (bounded prefix search + hydrated chip map)
   List<String> _managers = [];
   bool _managerDropdownOpen = false;
   String _managerSearchQuery = '';
-  List<Map<String, dynamic>> _allProfiles = [];
-  FirebaseSubscription? _profilesUnsub;
+  List<Map<String, dynamic>> _managerSearchResults = [];
+  Timer? _managerSearchDebounce;
+  final Map<String, Map<String, dynamic>> _hydratedManagers = {};
 
   // User Contact & Address Fields
   String _firstName = '';
@@ -131,7 +133,6 @@ class _EditInfoPageState extends State<EditInfoPage> {
     super.initState();
     if (kIsWeb) {
       _loadData();
-      _listenToProfiles();
     }
   }
 
@@ -141,7 +142,6 @@ class _EditInfoPageState extends State<EditInfoPage> {
     if (oldComponent.targetUserId != component.targetUserId ||
         oldComponent.authState?.user?.uid != component.authState?.user?.uid) {
       _loadData();
-      if (kIsWeb) _listenToProfiles();
     }
   }
 
@@ -150,39 +150,54 @@ class _EditInfoPageState extends State<EditInfoPage> {
     _profileSub?.cancel();
     _accountSub?.cancel();
     _viewerAccountSub?.cancel();
-    _profilesUnsub?.callAsFunction();
+    _managerSearchDebounce?.cancel();
     super.dispose();
   }
 
-  void _listenToProfiles() {
-    _profilesUnsub?.callAsFunction();
-    _profilesUnsub = fsListenQuery('profiles', '', '', '', '', false, (String jsonStr) {
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        final List<Map<String, dynamic>> list = [];
-        for (var d in decoded) {
-          final rawData = d['data'];
-          final Map<String, dynamic> data =
-          rawData is Map ? Map<String, dynamic>.from(rawData) : {};
-          final String docId = d['id'] ?? data['uid'] ?? '';
-          data['id'] = docId;
-          data['uid'] = docId;
-          list.add(data);
-        }
-        list.sort((a, b) {
-          final String nameA =
-          (a['displayName'] ?? a['username'] ?? '').toString().toLowerCase();
-          final String nameB =
-          (b['displayName'] ?? b['username'] ?? '').toString().toLowerCase();
-          return nameA.compareTo(nameB);
-        });
-        if (mounted) {
+  Future<void> _hydrateManagerChips() async {
+    if (_managers.isEmpty) return;
+    final fetched = await ProfileSearchService.fetchProfilesByIds(_managers);
+    if (mounted && fetched.isNotEmpty) {
+      setState(() {
+        _hydratedManagers.addAll(fetched);
+      });
+    }
+  }
+
+  void _openManagerDropdown() {
+    setState(() => _managerDropdownOpen = true);
+    if (_managerSearchQuery.trim().isEmpty && _managerSearchResults.isEmpty) {
+      ProfileSearchService.fetchInitialSuggestions(limit: 20).then((list) {
+        if (mounted && _managerSearchQuery.trim().isEmpty) {
           setState(() {
-            _allProfiles = list;
+            _managerSearchResults = list;
+            for (final p in list) {
+              final uid = (p['uid'] ?? p['id'] ?? '').toString();
+              if (uid.isNotEmpty) _hydratedManagers[uid] = p;
+            }
           });
         }
-      } catch (e) {
-        print("Error streaming profiles in EditInfoPage: $e");
+      });
+    }
+  }
+
+  void _onManagerSearchInput(String query) {
+    setState(() {
+      _managerSearchQuery = query;
+      _managerDropdownOpen = true;
+    });
+    _managerSearchDebounce?.cancel();
+    _managerSearchDebounce = Timer(const Duration(milliseconds: 220), () async {
+      final results =
+      await ProfileSearchService.searchPrefix(query, limit: 20);
+      if (mounted && _managerSearchQuery == query) {
+        setState(() {
+          _managerSearchResults = results;
+          for (final p in results) {
+            final uid = (p['uid'] ?? p['id'] ?? '').toString();
+            if (uid.isNotEmpty) _hydratedManagers[uid] = p;
+          }
+        });
       }
     });
   }
@@ -230,7 +245,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
             if (data.containsKey('profileType') || data.containsKey('isBusiness')) {
               _profileType = (data['profileType']?.toString() == 'business' ||
-                      data['isBusiness'] == true)
+                  data['isBusiness'] == true)
                   ? 'business'
                   : 'person';
             }
@@ -309,6 +324,10 @@ class _EditInfoPageState extends State<EditInfoPage> {
           _loading = false;
         });
 
+        if (profile.isManaged && profile.managers.isNotEmpty) {
+          _hydrateManagerChips();
+        }
+
         // Upgrade legacy /edit-info paths to canonical vanity /@handle/edit-info
         if (hasPermission && kIsWeb && profile.username.isNotEmpty) {
           final currentPath = getCurrentPath();
@@ -358,6 +377,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
     try {
       final finalUsername = _cleanHandle(_username);
+      final trimmedDisplayName = _displayName.trim();
 
       // Build address query for server geocoding
       final geoQueryParts = [
@@ -402,7 +422,8 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
       // 1. Update public profile fields with selected geographic precision
       final publicData = <String, dynamic>{
-        'displayName': _displayName.trim(),
+        'displayName': trimmedDisplayName,
+        'displayNameLower': trimmedDisplayName.toLowerCase(),
         'bio': _bio.trim(),
         'photoUrl': _photoUrl.trim(),
         'profileType': _profileType,
@@ -941,13 +962,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
   }
 
   Component _buildManagersSection() {
-    final List<Map<String, dynamic>> filtered = _allProfiles.where((p) {
-      final q = _managerSearchQuery.trim().toLowerCase();
-      if (q.isEmpty) return true;
-      final name = (p['displayName'] ?? '').toString().toLowerCase();
-      final user = (p['username'] ?? '').toString().toLowerCase();
-      return name.contains(q) || user.contains(q);
-    }).toList();
+    final List<Map<String, dynamic>> filtered = _managerSearchResults;
 
     return div(
       classes: 'flex-col',
@@ -1000,13 +1015,8 @@ class _EditInfoPageState extends State<EditInfoPage> {
                 'style': 'width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; font-size: 12px; background: white; outline: none; margin-bottom: 0;',
               },
               events: {
-                'focus': (e) => setState(() => _managerDropdownOpen = true),
-                'input': (e) {
-                  setState(() {
-                    _managerSearchQuery = getInputValue(e);
-                    _managerDropdownOpen = true;
-                  });
-                },
+                'focus': (e) => _openManagerDropdown(),
+                'input': (e) => _onManagerSearchInput(getInputValue(e)),
               },
             ),
             if (_managerDropdownOpen)
@@ -1052,10 +1062,9 @@ class _EditInfoPageState extends State<EditInfoPage> {
   }
 
   Component _buildManagerChip(String uid) {
-    final profile = _allProfiles.firstWhere(
-          (p) => (p['uid'] == uid || p['id'] == uid),
-      orElse: () => {'displayName': uid, 'username': ''},
-    );
+    final profile = _hydratedManagers[uid] ??
+        ProfileSearchService.getCached(uid) ??
+        {'displayName': uid, 'username': ''};
     final String displayName = (profile['displayName'] ?? '').toString().isNotEmpty
         ? profile['displayName']
         : (profile['username'] ?? uid);
@@ -1116,6 +1125,9 @@ class _EditInfoPageState extends State<EditInfoPage> {
       events: {
         'click': (e) {
           setState(() {
+            if (uid.isNotEmpty) {
+              _hydratedManagers[uid] = profile;
+            }
             if (isSelected) {
               if (_managers.length > 1) {
                 _managers.remove(uid);
@@ -1177,7 +1189,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
         div(
           attributes: {
             'style':
-                'display: flex; align-items: center; gap: 8px; padding: 10px 12px; '
+            'display: flex; align-items: center; gap: 8px; padding: 10px 12px; '
                 'border: 1px solid ${_isOpenToPublic ? "#D0BCFF" : "#e5e7eb"}; '
                 'border-radius: 8px; '
                 'background-color: ${_isOpenToPublic ? "rgba(232, 222, 248, 0.25)" : "#fafafa"}; '
@@ -1192,7 +1204,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                 'id': 'edit-info-open-to-public-checkbox',
                 if (_isOpenToPublic) 'checked': 'true',
                 'style':
-                    'width: 16px; height: 16px; margin: 0; padding: 0; cursor: pointer; accent-color: #6750A4; flex-shrink: 0;',
+                'width: 16px; height: 16px; margin: 0; padding: 0; cursor: pointer; accent-color: #6750A4; flex-shrink: 0;',
               },
               events: {
                 'change': (e) {
@@ -1206,7 +1218,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
               attributes: const {
                 'for': 'edit-info-open-to-public-checkbox',
                 'style':
-                    'font-size: 13px; font-weight: 600; color: #1D192B; cursor: pointer; user-select: none;',
+                'font-size: 13px; font-weight: 600; color: #1D192B; cursor: pointer; user-select: none;',
               },
               [Component.text('Open to the public')],
             ),
@@ -1216,34 +1228,34 @@ class _EditInfoPageState extends State<EditInfoPage> {
           div(
             attributes: const {
               'style':
-                  'border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; background-color: #fafafa; box-sizing: border-box; width: 100%;',
+              'border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; background-color: #fafafa; box-sizing: border-box; width: 100%;',
             },
             [
               div(
                 attributes: const {
                   'style':
-                      'display: grid; grid-template-columns: minmax(115px, 1.2fr) 1fr 1fr; gap: 8px; align-items: center; margin-bottom: 8px; padding: 0 2px;',
+                  'display: grid; grid-template-columns: minmax(115px, 1.2fr) 1fr 1fr; gap: 8px; align-items: center; margin-bottom: 8px; padding: 0 2px;',
                 },
                 [
                   span(
                     [Component.text('DAY')],
                     attributes: const {
                       'style':
-                          'font-size: 10px; font-weight: bold; color: #666; letter-spacing: 0.5px;',
+                      'font-size: 10px; font-weight: bold; color: #666; letter-spacing: 0.5px;',
                     },
                   ),
                   span(
                     [Component.text('OPEN')],
                     attributes: const {
                       'style':
-                          'font-size: 10px; font-weight: bold; color: #666; letter-spacing: 0.5px;',
+                      'font-size: 10px; font-weight: bold; color: #666; letter-spacing: 0.5px;',
                     },
                   ),
                   span(
                     [Component.text('CLOSE')],
                     attributes: const {
                       'style':
-                          'font-size: 10px; font-weight: bold; color: #666; letter-spacing: 0.5px;',
+                      'font-size: 10px; font-weight: bold; color: #666; letter-spacing: 0.5px;',
                     },
                   ),
                 ],
@@ -1272,7 +1284,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
     return div(
       attributes: const {
         'style':
-            'display: grid; grid-template-columns: minmax(115px, 1.2fr) 1fr 1fr; gap: 8px; align-items: center;',
+        'display: grid; grid-template-columns: minmax(115px, 1.2fr) 1fr 1fr; gap: 8px; align-items: center;',
       },
       [
         div(
@@ -1287,7 +1299,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                 'id': checkboxId,
                 if (dayHours.isOpen) 'checked': 'true',
                 'style':
-                    'width: 15px; height: 15px; margin: 0; padding: 0; cursor: pointer; accent-color: #6750A4; flex-shrink: 0;',
+                'width: 15px; height: 15px; margin: 0; padding: 0; cursor: pointer; accent-color: #6750A4; flex-shrink: 0;',
               },
               events: {
                 'change': (e) {
@@ -1311,7 +1323,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
               attributes: {
                 'for': checkboxId,
                 'style':
-                    'font-size: 12px; font-weight: ${dayHours.isOpen ? "600" : "500"}; '
+                'font-size: 12px; font-weight: ${dayHours.isOpen ? "600" : "500"}; '
                     'color: ${dayHours.isOpen ? "#1D192B" : "#6b7280"}; cursor: pointer; user-select: none;',
               },
               [Component.text(dayLabel)],
@@ -1325,7 +1337,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
             'placeholder': dayHours.isOpen ? '9:00 AM' : 'Closed',
             'value': dayHours.open,
             'style':
-                'width: 100%; padding: 7px 10px; margin-bottom: 0; font-size: 12px; border-radius: 6px; '
+            'width: 100%; padding: 7px 10px; margin-bottom: 0; font-size: 12px; border-radius: 6px; '
                 'border: 1px solid ${dayHours.isOpen ? "#ccc" : "#e5e7eb"}; '
                 'background-color: ${dayHours.isOpen ? "white" : "#f3f4f6"}; '
                 'color: ${dayHours.isOpen ? "#111827" : "#6b7280"}; box-sizing: border-box;',
@@ -1350,7 +1362,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
             'placeholder': dayHours.isOpen ? '5:00 PM' : 'Closed',
             'value': dayHours.close,
             'style':
-                'width: 100%; padding: 7px 10px; margin-bottom: 0; font-size: 12px; border-radius: 6px; '
+            'width: 100%; padding: 7px 10px; margin-bottom: 0; font-size: 12px; border-radius: 6px; '
                 'border: 1px solid ${dayHours.isOpen ? "#ccc" : "#e5e7eb"}; '
                 'background-color: ${dayHours.isOpen ? "white" : "#f3f4f6"}; '
                 'color: ${dayHours.isOpen ? "#111827" : "#6b7280"}; box-sizing: border-box;',

@@ -1198,6 +1198,93 @@ Future<String> fsQuery(
   return (jsRes as JSString).toDart;
 }
 
+@JS('fsQueryLimit')
+external JSPromise _fsQueryLimit(
+    JSString path,
+    JSString? field,
+    JSString? op,
+    JSString? valueJson,
+    JSString? orderBy,
+    JSBoolean? desc,
+    JSNumber limitCount,
+    );
+Future<String> fsQueryLimit(
+    String path,
+    String? field,
+    String? op,
+    String? valueJson,
+    String? orderBy,
+    bool? desc,
+    int limitCount,
+    ) async {
+  final jsRes = await _fsQueryLimit(
+    path.toJS,
+    field?.toJS,
+    op?.toJS,
+    valueJson?.toJS,
+    orderBy?.toJS,
+    desc?.toJS,
+    limitCount.toJS,
+  ).toDart;
+  return (jsRes as JSString).toDart;
+}
+
+@JS('fsQueryPrefix')
+external JSPromise _fsQueryPrefix(
+    JSString path,
+    JSString field,
+    JSString prefix,
+    JSNumber limitCount,
+    );
+Future<String> fsQueryPrefix(
+    String path,
+    String field,
+    String prefix, {
+      int limit = 20,
+    }) async {
+  final jsRes = await _fsQueryPrefix(
+    path.toJS,
+    field.toJS,
+    prefix.toJS,
+    limit.toJS,
+  ).toDart;
+  return (jsRes as JSString).toDart;
+}
+
+@JS('fsQueryPaged')
+external JSPromise _fsQueryPaged(
+    JSString path,
+    JSString? field,
+    JSString? op,
+    JSString? valueJson,
+    JSString? orderBy,
+    JSBoolean? desc,
+    JSString? startAfterJson,
+    JSNumber limitCount,
+    );
+Future<String> fsQueryPaged(
+    String path, {
+      String? field,
+      String? op,
+      String? valueJson,
+      String? orderBy,
+      bool desc = false,
+      String? startAfterJson,
+      int limit = 20,
+    }) async {
+  final jsRes = await _fsQueryPaged(
+    path.toJS,
+    field?.toJS,
+    op?.toJS,
+    valueJson?.toJS,
+    orderBy?.toJS,
+    desc.toJS,
+    startAfterJson?.toJS,
+    limit.toJS,
+  ).toDart;
+  return (jsRes as JSString).toDart;
+}
+
 @JS('fsUpdateDoc')
 external JSPromise _fsUpdateDoc(JSString path, JSString dataStr);
 Future<void> fsUpdateDoc(String path, String dataStr) async {

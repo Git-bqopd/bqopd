@@ -206,6 +206,7 @@ window.registerWithFirebase = function(email, password, username) {
       uid: user.uid,
       username: cleanHandle,
       displayName: cleanHandle,
+      displayNameLower: cleanHandle,
       bio: '',
       photoUrl: '',
       profileType: 'person',
@@ -375,6 +376,84 @@ window.fsQuery = function(path, field, op, valueJson, orderBy) {
     })
     .catch(function(err) {
       console.error("fsQuery error:", err);
+      return JSON.stringify([]);
+    });
+};
+
+// Bounded query with optional limit (avoids full-collection downloads when only N docs are needed)
+window.fsQueryLimit = function(path, field, op, valueJson, orderBy, desc, limitCount) {
+  let q = db.collection(path);
+  if (field && op && valueJson) {
+    q = q.where(field, op, JSON.parse(valueJson));
+  }
+  if (orderBy) {
+    q = q.orderBy(orderBy, desc ? 'desc' : 'asc');
+  }
+  if (limitCount && limitCount > 0) {
+    q = q.limit(limitCount);
+  }
+  return q.get()
+    .then(function(s) {
+      return JSON.stringify(s.docs.map(function(d) {
+        return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+      }));
+    })
+    .catch(function(err) {
+      console.error("fsQueryLimit error on " + path + ":", err);
+      return JSON.stringify([]);
+    });
+};
+
+// Prefix range query (`field >= prefix` and `field <= prefix + '\uf8ff'`) with bounded limit
+window.fsQueryPrefix = function(path, field, prefix, limitCount) {
+  var cleanPrefix = (prefix || '').toString();
+  if (!cleanPrefix) {
+    return Promise.resolve(JSON.stringify([]));
+  }
+  var q = db.collection(path)
+    .where(field, '>=', cleanPrefix)
+    .where(field, '<=', cleanPrefix + '\uf8ff')
+    .orderBy(field, 'asc')
+    .limit(limitCount && limitCount > 0 ? limitCount : 20);
+
+  return q.get()
+    .then(function(s) {
+      return JSON.stringify(s.docs.map(function(d) {
+        return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+      }));
+    })
+    .catch(function(err) {
+      console.error("fsQueryPrefix error on " + path + "." + field + ":", err);
+      return JSON.stringify([]);
+    });
+};
+
+// Cursor-paginated query (`orderBy` + optional `startAfterValue` + `limit`) for admin tables
+window.fsQueryPaged = function(path, field, op, valueJson, orderBy, desc, startAfterJson, limitCount) {
+  var q = db.collection(path);
+  if (field && op && valueJson) {
+    q = q.where(field, op, JSON.parse(valueJson));
+  }
+  if (orderBy) {
+    q = q.orderBy(orderBy, desc ? 'desc' : 'asc');
+  }
+  if (startAfterJson) {
+    var cursorVal = JSON.parse(startAfterJson);
+    if (cursorVal !== null && cursorVal !== undefined && cursorVal !== '') {
+      q = q.startAfter(cursorVal);
+    }
+  }
+  var pageSize = (limitCount && limitCount > 0) ? limitCount : 20;
+  q = q.limit(pageSize);
+
+  return q.get()
+    .then(function(s) {
+      return JSON.stringify(s.docs.map(function(d) {
+        return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+      }));
+    })
+    .catch(function(err) {
+      console.error("fsQueryPaged error on " + path + ":", err);
       return JSON.stringify([]);
     });
 };

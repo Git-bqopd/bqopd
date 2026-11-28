@@ -6,6 +6,7 @@ import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
 import '../../utils/unsaved_fanzine_registry.dart';
+import '../../services/profile_search_service.dart';
 import 'publisher/publisher_schedule_view.dart';
 import 'publisher/publisher_week_dashboard.dart';
 import 'publisher/publisher_circulation_view.dart';
@@ -42,7 +43,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
   // Series selection map (loaded dynamically from database, falls back to default choices)
   Map<String, String> _seriesOptionsMap =
-      Map.from(defaultPublisherSeriesOptions);
+  Map.from(defaultPublisherSeriesOptions);
   FirebaseSubscription? _seriesSub;
 
   // Create Fanzine Modal form state
@@ -59,9 +60,10 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   final Map<String, List<CirculationRecipient>> _circulationCache = {};
   FirebaseSubscription? _circulationSub;
 
-  // User search & profiles state
-  List<Map<String, dynamic>> _allProfiles = [];
-  FirebaseSubscription? _profilesSub;
+  // Bounded profile search & blueprint simulator suggestions state
+  List<Map<String, dynamic>> _searchResults = [];
+  List<Map<String, dynamic>> _simulatorSampleProfiles = [];
+  Timer? _searchDebounce;
   String _userSearchQuery = '';
   bool _searchDropdownOpen = false;
 
@@ -94,15 +96,14 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     if (kIsWeb) {
       _listenToPublishedIssues();
-      _listenToProfiles();
       _listenToSeries();
     }
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _fanzinesSub?.callAsFunction();
-    _profilesSub?.callAsFunction();
     _seriesSub?.callAsFunction();
     _circulationSub?.callAsFunction();
     _scheduledFanzinesSub?.callAsFunction();
@@ -118,7 +119,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
       '',
       '',
       false,
-      (String jsonStr) {
+          (String jsonStr) {
         try {
           final List decoded = jsonDecode(jsonStr);
           final Map<String, String> loaded = {
@@ -148,45 +149,39 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
     );
   }
 
-  void _listenToProfiles() {
-    _profilesSub?.callAsFunction();
-    _profilesSub = fsListenQuery(
-      'profiles',
-      '',
-      '',
-      '',
-      '',
-      false,
-      (String jsonStr) {
-        try {
-          final List decoded = jsonDecode(jsonStr);
-          final List<Map<String, dynamic>> list = [];
-          for (var d in decoded) {
-            final rawData = d['data'];
-            final Map<String, dynamic> data =
-                rawData is Map ? Map<String, dynamic>.from(rawData) : {};
-            final String docId = d['id'] ?? data['uid'] ?? '';
-            data['id'] = docId;
-            data['uid'] = docId;
-            list.add(data);
-          }
-          list.sort((a, b) {
-            final String nameA =
-                (a['displayName'] ?? a['username'] ?? '').toString().toLowerCase();
-            final String nameB =
-                (b['displayName'] ?? b['username'] ?? '').toString().toLowerCase();
-            return nameA.compareTo(nameB);
-          });
-          if (mounted) {
-            setState(() {
-              _allProfiles = list;
-            });
-          }
-        } catch (e) {
-          print('[PublisherColumnPanel] Error streaming profiles: $e');
-        }
-      },
-    );
+  Future<void> _ensureSimulatorSampleProfiles() async {
+    if (_simulatorSampleProfiles.isNotEmpty || !kIsWeb) return;
+    final sample = await ProfileSearchService.fetchInitialSuggestions(limit: 15);
+    if (mounted && sample.isNotEmpty) {
+      setState(() {
+        _simulatorSampleProfiles = sample;
+      });
+    }
+  }
+
+  void _onCirculationSearchChanged(String val, bool openDropdown) {
+    setState(() {
+      _userSearchQuery = val;
+      _searchDropdownOpen = openDropdown;
+    });
+
+    _searchDebounce?.cancel();
+    final trimmed = val.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _searchResults = [];
+      });
+      return;
+    }
+
+    _searchDebounce = Timer(const Duration(milliseconds: 220), () async {
+      final results = await ProfileSearchService.searchPrefix(trimmed, limit: 20);
+      if (mounted && _userSearchQuery.trim() == trimmed) {
+        setState(() {
+          _searchResults = results;
+        });
+      }
+    });
   }
 
   void _listenToPublishedIssues() {
@@ -198,7 +193,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
       'true',
       '',
       false,
-      (String jsonStr) {
+          (String jsonStr) {
         try {
           final List decoded = jsonDecode(jsonStr);
           final Map<int, int> counts = {};
@@ -224,7 +219,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
             if (pubDate != null && pubDate.year == _selectedYear) {
               final jan1 = DateTime(_selectedYear, 1, 1);
               final firstMonday =
-                  jan1.subtract(Duration(days: jan1.weekday - DateTime.monday));
+              jan1.subtract(Duration(days: jan1.weekday - DateTime.monday));
               final diffDays = pubDate.difference(firstMonday).inDays;
               if (diffDays >= 0) {
                 final weekNum = (diffDays ~/ 7) + 1;
@@ -256,10 +251,10 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     if (_weeks.isNotEmpty) {
       final hasCurrentSelection =
-          _weeks.any((w) => w.weekNumber == _selectedWeekNumber);
+      _weeks.any((w) => w.weekNumber == _selectedWeekNumber);
       if (!hasCurrentSelection) {
         final currentWeek = _weeks.firstWhere(
-          (w) => w.isCurrent,
+              (w) => w.isCurrent,
           orElse: () => _weeks.first,
         );
         _selectedWeekNumber = currentWeek.weekNumber;
@@ -276,6 +271,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
     });
     _loadCirculationForWeek(week);
     _loadFanzinesForWeek(week);
+    _ensureSimulatorSampleProfiles();
   }
 
   void _closeWeekDashboard() {
@@ -306,8 +302,9 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
     if (_selectedPreviewUserKey.startsWith('recipient:')) {
       final recId = _selectedPreviewUserKey.substring('recipient:'.length);
       final week = _activeWeekDashboard;
-      final list =
-          week != null ? (_circulationCache[week.weekId] ?? []) : <CirculationRecipient>[];
+      final list = week != null
+          ? (_circulationCache[week.weekId] ?? [])
+          : <CirculationRecipient>[];
       for (final r in list) {
         if (r.id == recId) {
           return RecipientFeedContext(
@@ -325,22 +322,24 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     if (_selectedPreviewUserKey.startsWith('profile:')) {
       final uid = _selectedPreviewUserKey.substring('profile:'.length);
-      for (final p in _allProfiles) {
-        final pId = (p['uid'] ?? p['id'] ?? '').toString();
-        if (pId == uid) {
-          final city = (p['city'] ?? '').toString().trim();
-          final state = (p['state'] ?? '').toString().trim();
-          return RecipientFeedContext(
-            userId: pId,
-            displayName:
-                (p['displayName'] ?? p['username'] ?? 'User').toString(),
-            city: city.isNotEmpty ? city : 'Austin',
-            state: state.isNotEmpty ? state : 'TX',
-            playsTerminalGame: true,
-            followedCreatorIds: {'u_1', 'u_3', 'u_4'},
-            likedHashtags: {'scifi', 'zine', 'art'},
+      final p = ProfileSearchService.getCached(uid) ??
+          _simulatorSampleProfiles.firstWhere(
+                (item) => (item['uid'] ?? item['id'] ?? '').toString() == uid,
+            orElse: () => const <String, dynamic>{},
           );
-        }
+      if (p.isNotEmpty) {
+        final city = (p['city'] ?? '').toString().trim();
+        final state = (p['state'] ?? '').toString().trim();
+        return RecipientFeedContext(
+          userId: uid,
+          displayName:
+          (p['displayName'] ?? p['username'] ?? 'User').toString(),
+          city: city.isNotEmpty ? city : 'Austin',
+          state: state.isNotEmpty ? state : 'TX',
+          playsTerminalGame: true,
+          followedCreatorIds: {'u_1', 'u_3', 'u_4'},
+          likedHashtags: {'scifi', 'zine', 'art'},
+        );
       }
     }
 
@@ -359,10 +358,10 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   /// Runs [FanzineBlueprintEngine] for [blueprint] and loads the resulting
   /// 24 hypothetical [FanzinePage] items directly into Columns 1 & 2 of `/publisher`.
   void _syncBlueprintPreviewToWorkspace(
-    ScheduledFanzine blueprint, {
-    int slotIndex = 1,
-    PublishingWeek? weekOverride,
-  }) {
+      ScheduledFanzine blueprint, {
+        int slotIndex = 1,
+        PublishingWeek? weekOverride,
+      }) {
     final week = weekOverride ?? _activeWeekDashboard;
     final currentUid = getCurrentUserId() ?? 'system';
     final recipient = _resolveActiveRecipientContext();
@@ -370,8 +369,8 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
     final ensuredBlueprint = blueprint.slotRules.isNotEmpty
         ? blueprint
         : blueprint.copyWith(
-            slotRules: defaultBlueprintRulesForSlot(slotIndex),
-          );
+      slotRules: defaultBlueprintRulesForSlot(slotIndex),
+    );
 
     final pages = FanzineBlueprintEngine.assembleHypotheticalPages(
       blueprint: ensuredBlueprint,
@@ -431,15 +430,15 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   }
 
   Future<void> _updateBlueprintRule(
-    ScheduledFanzine fanzine,
-    int ruleIndex,
-    BlueprintSlotRule updatedRule,
-  ) async {
+      ScheduledFanzine fanzine,
+      int ruleIndex,
+      BlueprintSlotRule updatedRule,
+      ) async {
     final week = _activeWeekDashboard;
     if (week == null) return;
     final weekId = week.weekId;
     final currentList =
-        List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
+    List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
     final idx = currentList.indexWhere((f) => f.id == fanzine.id);
     if (idx == -1) return;
 
@@ -462,14 +461,14 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   }
 
   Future<void> _resetBlueprintRules(
-    ScheduledFanzine fanzine,
-    int slotIndex,
-  ) async {
+      ScheduledFanzine fanzine,
+      int slotIndex,
+      ) async {
     final week = _activeWeekDashboard;
     if (week == null) return;
     final weekId = week.weekId;
     final currentList =
-        List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
+    List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
     final idx = currentList.indexWhere((f) => f.id == fanzine.id);
     if (idx == -1) return;
 
@@ -541,12 +540,12 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   }
 
   void _autoPreviewFirstActiveBlueprint(
-    List<ScheduledFanzine> list,
-    PublishingWeek week,
-  ) {
+      List<ScheduledFanzine> list,
+      PublishingWeek week,
+      ) {
     if (list.isEmpty) return;
     final existingIdx = list.indexWhere(
-      (f) => f.id == _activeBlueprintId && !f.isCanceled,
+          (f) => f.id == _activeBlueprintId && !f.isCanceled,
     );
     if (existingIdx != -1) {
       _syncBlueprintPreviewToWorkspace(
@@ -571,7 +570,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   Future<void> _executeAutomaticCarryover(PublishingWeek week) async {
     final currentUid = getCurrentUserId() ?? 'system';
     final currentWeekIndex =
-        _weeks.indexWhere((w) => w.weekNumber == week.weekNumber);
+    _weeks.indexWhere((w) => w.weekNumber == week.weekNumber);
     if (currentWeekIndex <= 0) return;
 
     // Search backward for the most recent week with active fanzines
@@ -654,9 +653,9 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   }
 
   Future<void> _persistWeeklyFanzines(
-    String weekId,
-    List<ScheduledFanzine> list,
-  ) async {
+      String weekId,
+      List<ScheduledFanzine> list,
+      ) async {
     setState(() {
       _weeklyFanzinesCache[weekId] = list;
     });
@@ -800,7 +799,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
     final currentUid = getCurrentUserId() ?? 'system';
     final weekId = week.weekId;
     final currentList =
-        List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
+    List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
     final int slotIndex = currentList.length + 1;
 
     final String fanzineId = 'folio_${DateTime.now().millisecondsSinceEpoch}';
@@ -852,7 +851,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     final weekId = week.weekId;
     final currentList =
-        List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
+    List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? []);
     final idx = currentList.indexWhere((f) => f.id == fanzine.id);
 
     if (idx != -1) {
@@ -867,8 +866,8 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     final weekId = week.weekId;
     final currentList =
-        List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? [])
-          ..removeWhere((f) => f.id == fanzineId);
+    List<ScheduledFanzine>.from(_weeklyFanzinesCache[weekId] ?? [])
+      ..removeWhere((f) => f.id == fanzineId);
 
     await _persistWeeklyFanzines(weekId, currentList);
   }
@@ -878,6 +877,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
       _selectedWeekNumber = week.weekNumber;
       _activeCirculationWeek = week;
       _userSearchQuery = '';
+      _searchResults = [];
       _searchDropdownOpen = false;
       _showAddManualForm = false;
       _editingRecipient = null;
@@ -924,9 +924,9 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
               .whereType<Map>()
               .map(
                 (m) => CirculationRecipient.fromMap(
-                  Map<String, dynamic>.from(m),
-                ),
-              )
+              Map<String, dynamic>.from(m),
+            ),
+          )
               .toList();
           if (mounted) {
             setState(() {
@@ -945,9 +945,9 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   }
 
   Future<void> _persistCirculation(
-    String weekId,
-    List<CirculationRecipient> list,
-  ) async {
+      String weekId,
+      List<CirculationRecipient> list,
+      ) async {
     setState(() {
       _circulationCache[weekId] = list;
     });
@@ -975,26 +975,27 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
   }
 
   Future<void> _addUserProfileToCirculation(
-    Map<String, dynamic> profile,
-  ) async {
+      Map<String, dynamic> profile,
+      ) async {
     final week = _activeCirculationWeek ?? _activeWeekDashboard;
     if (week == null) return;
 
     final weekId = week.weekId;
     final currentList =
-        List<CirculationRecipient>.from(_circulationCache[weekId] ?? []);
+    List<CirculationRecipient>.from(_circulationCache[weekId] ?? []);
     final String uid = profile['uid'] ?? profile['id'] ?? '';
 
     if (currentList.any((r) => r.id == uid)) {
       setState(() {
         _searchDropdownOpen = false;
         _userSearchQuery = '';
+        _searchResults = [];
       });
       return;
     }
 
     final String displayName =
-        (profile['displayName'] ?? profile['username'] ?? 'User').toString();
+    (profile['displayName'] ?? profile['username'] ?? 'User').toString();
     final String? username = profile['username']?.toString();
     final String? photoUrl = profile['photoUrl']?.toString();
 
@@ -1052,6 +1053,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
     setState(() {
       _searchDropdownOpen = false;
       _userSearchQuery = '';
+      _searchResults = [];
     });
     await _persistCirculation(weekId, currentList);
   }
@@ -1070,7 +1072,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     final weekId = week.weekId;
     final currentList =
-        List<CirculationRecipient>.from(_circulationCache[weekId] ?? []);
+    List<CirculationRecipient>.from(_circulationCache[weekId] ?? []);
     final manualId = 'manual_${DateTime.now().millisecondsSinceEpoch}';
 
     final recipient = CirculationRecipient(
@@ -1111,8 +1113,8 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     final weekId = week.weekId;
     final currentList =
-        List<CirculationRecipient>.from(_circulationCache[weekId] ?? [])
-          ..removeWhere((r) => r.id == recipientId);
+    List<CirculationRecipient>.from(_circulationCache[weekId] ?? [])
+      ..removeWhere((r) => r.id == recipientId);
     await _persistCirculation(weekId, currentList);
   }
 
@@ -1136,7 +1138,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
 
     final weekId = week.weekId;
     final currentList =
-        List<CirculationRecipient>.from(_circulationCache[weekId] ?? []);
+    List<CirculationRecipient>.from(_circulationCache[weekId] ?? []);
     final idx = currentList.indexWhere((r) => r.id == target.id);
     if (idx != -1) {
       currentList[idx] = CirculationRecipient(
@@ -1179,7 +1181,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
         week: week,
         hasActiveWeekDashboard: _activeWeekDashboard != null,
         recipients: _circulationCache[week.weekId] ?? [],
-        allProfiles: _allProfiles,
+        allProfiles: _searchResults,
         userSearchQuery: _userSearchQuery,
         searchDropdownOpen: _searchDropdownOpen,
         showAddManualForm: _showAddManualForm,
@@ -1208,12 +1210,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
             _manualFormError = null;
           });
         },
-        onSearchQueryChanged: (val, open) {
-          setState(() {
-            _userSearchQuery = val;
-            _searchDropdownOpen = open;
-          });
-        },
+        onSearchQueryChanged: _onCirculationSearchChanged,
         onSearchDropdownVisibilityChanged: (open) {
           setState(() => _searchDropdownOpen = open);
         },
@@ -1249,7 +1246,7 @@ class _PublisherColumnPanelState extends State<PublisherColumnPanel> {
         week: week,
         scheduledFanzines: scheduledFanzines,
         recipients: _circulationCache[week.weekId] ?? [],
-        allProfiles: _allProfiles,
+        allProfiles: _simulatorSampleProfiles,
         seriesOptionsMap: _seriesOptionsMap,
         activeBlueprintId: _activeBlueprintId,
         selectedPreviewUserKey: _selectedPreviewUserKey,

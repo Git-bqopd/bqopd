@@ -86,6 +86,37 @@ Future<String> fsQuery(
     ) async =>
     '[]';
 
+Future<String> fsQueryLimit(
+    String path,
+    String? field,
+    String? op,
+    String? valueJson,
+    String? orderBy,
+    bool? desc,
+    int limitCount,
+    ) async =>
+    '[]';
+
+Future<String> fsQueryPrefix(
+    String path,
+    String field,
+    String prefix, {
+      int limit = 20,
+    }) async =>
+    '[]';
+
+Future<String> fsQueryPaged(
+    String path, {
+      String? field,
+      String? op,
+      String? valueJson,
+      String? orderBy,
+      bool desc = false,
+      String? startAfterJson,
+      int limit = 20,
+    }) async =>
+    '[]';
+
 Future<void> fsUpdateDoc(String path, String dataStr) async {}
 
 Future<void> fsSetDoc(String path, String dataStr, bool merge) async {}

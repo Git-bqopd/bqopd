@@ -6,6 +6,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
+import '../../services/profile_search_service.dart';
 import '../segmented_button.dart';
 
 /// Decoupled default fanzine series metadata choices.
@@ -57,13 +58,16 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
   // Dropdown & Search Filter States
   bool _curatorDropdownOpen = false;
   String _curatorSearchQuery = '';
+  List<Map<String, dynamic>> _curatorSearchResults = [];
+  Timer? _curatorSearchDebounce;
 
   bool _collectionDropdownOpen = false;
   String _collectionSearchQuery = '';
+  List<Map<String, dynamic>> _collectionSearchResults = [];
+  Timer? _collectionSearchDebounce;
 
-  // Real-time Profiles Stream State
-  List<Map<String, dynamic>> _allProfiles = [];
-  FirebaseSubscription? _profilesUnsub;
+  // Hydrated profile cache by UID for selected chips
+  final Map<String, Map<String, dynamic>> _hydratedProfiles = {};
 
   // Series List Manager State
   bool _showSeriesManager = false;
@@ -82,7 +86,7 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
     _syncLocalFields();
     if (kIsWeb) {
       _listenToSeries();
-      _listenToProfiles();
+      _hydrateAssignedChips();
     } else {
       _seriesOptionsMap = Map.from(_defaultSeriesOptions);
     }
@@ -93,13 +97,17 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
     super.didUpdateComponent(oldComponent);
     if (oldComponent.fanzine != component.fanzine) {
       _syncLocalFields();
+      if (kIsWeb) {
+        _hydrateAssignedChips();
+      }
     }
   }
 
   @override
   void dispose() {
     _seriesUnsub?.callAsFunction();
-    _profilesUnsub?.callAsFunction();
+    _curatorSearchDebounce?.cancel();
+    _collectionSearchDebounce?.cancel();
     super.dispose();
   }
 
@@ -116,37 +124,98 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
     _collections = List<String>.from(component.fanzine.collections);
   }
 
-  void _listenToProfiles() {
-    _profilesUnsub?.callAsFunction();
-    _profilesUnsub = fsListenQuery('profiles', '', '', '', '', false, (String jsonStr) {
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        final List<Map<String, dynamic>> list = [];
-        for (var d in decoded) {
-          final rawData = d['data'];
-          final Map<String, dynamic> data =
-          rawData is Map ? Map<String, dynamic>.from(rawData) : {};
-          final String docId = d['id'] ?? data['uid'] ?? '';
-          data['id'] = docId;
-          data['uid'] = docId;
-          list.add(data);
-        }
-        list.sort((a, b) {
-          final String nameA =
-          (a['displayName'] ?? a['username'] ?? '').toString().toLowerCase();
-          final String nameB =
-          (b['displayName'] ?? b['username'] ?? '').toString().toLowerCase();
-          return nameA.compareTo(nameB);
-        });
-        if (mounted) {
+  Future<void> _hydrateAssignedChips() async {
+    final ids = <String>{
+      ..._curators,
+      ..._collections,
+      if (getCurrentUserId() != null) getCurrentUserId()!,
+    };
+    if (ids.isEmpty) return;
+
+    final fetched = await ProfileSearchService.fetchProfilesByIds(ids);
+    if (mounted && fetched.isNotEmpty) {
+      setState(() {
+        _hydratedProfiles.addAll(fetched);
+      });
+    }
+  }
+
+  void _openCuratorDropdown() {
+    setState(() => _curatorDropdownOpen = true);
+    if (_curatorSearchQuery.trim().isEmpty && _curatorSearchResults.isEmpty) {
+      ProfileSearchService.fetchInitialSuggestions(limit: 20).then((list) {
+        if (mounted && _curatorSearchQuery.trim().isEmpty) {
           setState(() {
-            _allProfiles = list;
+            _curatorSearchResults = list;
+            for (final p in list) {
+              final uid = (p['uid'] ?? p['id'] ?? '').toString();
+              if (uid.isNotEmpty) _hydratedProfiles[uid] = p;
+            }
           });
         }
-      } catch (e) {
-        print("Error streaming profiles in CuratorSettingsTab: $e");
+      });
+    }
+  }
+
+  void _onCuratorSearchInput(String query) {
+    setState(() {
+      _curatorSearchQuery = query;
+      _curatorDropdownOpen = true;
+    });
+    _curatorSearchDebounce?.cancel();
+    _curatorSearchDebounce = Timer(const Duration(milliseconds: 220), () async {
+      final results =
+      await ProfileSearchService.searchPrefix(query, limit: 20);
+      if (mounted && _curatorSearchQuery == query) {
+        setState(() {
+          _curatorSearchResults = results;
+          for (final p in results) {
+            final uid = (p['uid'] ?? p['id'] ?? '').toString();
+            if (uid.isNotEmpty) _hydratedProfiles[uid] = p;
+          }
+        });
       }
     });
+  }
+
+  void _openCollectionDropdown() {
+    setState(() => _collectionDropdownOpen = true);
+    if (_collectionSearchQuery.trim().isEmpty &&
+        _collectionSearchResults.isEmpty) {
+      ProfileSearchService.fetchInitialSuggestions(limit: 20).then((list) {
+        if (mounted && _collectionSearchQuery.trim().isEmpty) {
+          setState(() {
+            _collectionSearchResults = list;
+            for (final p in list) {
+              final uid = (p['uid'] ?? p['id'] ?? '').toString();
+              if (uid.isNotEmpty) _hydratedProfiles[uid] = p;
+            }
+          });
+        }
+      });
+    }
+  }
+
+  void _onCollectionSearchInput(String query) {
+    setState(() {
+      _collectionSearchQuery = query;
+      _collectionDropdownOpen = true;
+    });
+    _collectionSearchDebounce?.cancel();
+    _collectionSearchDebounce =
+        Timer(const Duration(milliseconds: 220), () async {
+          final results =
+          await ProfileSearchService.searchPrefix(query, limit: 20);
+          if (mounted && _collectionSearchQuery == query) {
+            setState(() {
+              _collectionSearchResults = results;
+              for (final p in results) {
+                final uid = (p['uid'] ?? p['id'] ?? '').toString();
+                if (uid.isNotEmpty) _hydratedProfiles[uid] = p;
+              }
+            });
+          }
+        });
   }
 
   void _listenToSeries() {
@@ -332,11 +401,11 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
     final uid = getCurrentUserId();
     String? username;
     if (uid != null) {
-      final myProfile = _allProfiles.firstWhere(
-            (p) => p['uid'] == uid || p['id'] == uid,
-        orElse: () => {},
-      );
-      if (myProfile['username'] != null && myProfile['username'].toString().isNotEmpty) {
+      final myProfile =
+          _hydratedProfiles[uid] ?? ProfileSearchService.getCached(uid);
+      if (myProfile != null &&
+          myProfile['username'] != null &&
+          myProfile['username'].toString().isNotEmpty) {
         username = myProfile['username'].toString();
       }
       if (username == null) {
@@ -370,13 +439,7 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
   }
 
   Component _buildCuratorsSection() {
-    final List<Map<String, dynamic>> filtered = _allProfiles.where((p) {
-      final q = _curatorSearchQuery.trim().toLowerCase();
-      if (q.isEmpty) return true;
-      final name = (p['displayName'] ?? '').toString().toLowerCase();
-      final user = (p['username'] ?? '').toString().toLowerCase();
-      return name.contains(q) || user.contains(q);
-    }).toList();
+    final List<Map<String, dynamic>> filtered = _curatorSearchResults;
 
     return div(
       classes: 'flex-col',
@@ -429,13 +492,8 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
                 'width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; font-size: 12px; background: white; outline: none;',
               },
               events: {
-                'focus': (e) => setState(() => _curatorDropdownOpen = true),
-                'input': (e) {
-                  setState(() {
-                    _curatorSearchQuery = getInputValue(e);
-                    _curatorDropdownOpen = true;
-                  });
-                },
+                'focus': (e) => _openCuratorDropdown(),
+                'input': (e) => _onCuratorSearchInput(getInputValue(e)),
               },
             ),
             if (_curatorDropdownOpen)
@@ -484,13 +542,7 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
   }
 
   Component _buildCollectionSection() {
-    final List<Map<String, dynamic>> filtered = _allProfiles.where((p) {
-      final q = _collectionSearchQuery.trim().toLowerCase();
-      if (q.isEmpty) return true;
-      final name = (p['displayName'] ?? '').toString().toLowerCase();
-      final user = (p['username'] ?? '').toString().toLowerCase();
-      return name.contains(q) || user.contains(q);
-    }).toList();
+    final List<Map<String, dynamic>> filtered = _collectionSearchResults;
 
     return div(
       classes: 'flex-col',
@@ -543,13 +595,8 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
                 'width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; font-size: 12px; background: white; outline: none;',
               },
               events: {
-                'focus': (e) => setState(() => _collectionDropdownOpen = true),
-                'input': (e) {
-                  setState(() {
-                    _collectionSearchQuery = getInputValue(e);
-                    _collectionDropdownOpen = true;
-                  });
-                },
+                'focus': (e) => _openCollectionDropdown(),
+                'input': (e) => _onCollectionSearchInput(getInputValue(e)),
               },
             ),
             if (_collectionDropdownOpen)
@@ -598,10 +645,9 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
   }
 
   Component _buildCuratorChip(String uid) {
-    final profile = _allProfiles.firstWhere(
-          (p) => (p['uid'] == uid || p['id'] == uid),
-      orElse: () => {'displayName': uid, 'username': ''},
-    );
+    final profile = _hydratedProfiles[uid] ??
+        ProfileSearchService.getCached(uid) ??
+        {'displayName': uid, 'username': ''};
     final String displayName = (profile['displayName'] ?? '').toString().isNotEmpty
         ? profile['displayName']
         : (profile['username'] ?? uid);
@@ -646,10 +692,9 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
   }
 
   Component _buildCollectionChip(String uid) {
-    final profile = _allProfiles.firstWhere(
-          (p) => (p['uid'] == uid || p['id'] == uid),
-      orElse: () => {'displayName': uid, 'username': ''},
-    );
+    final profile = _hydratedProfiles[uid] ??
+        ProfileSearchService.getCached(uid) ??
+        {'displayName': uid, 'username': ''};
     final String displayName = (profile['displayName'] ?? '').toString().isNotEmpty
         ? profile['displayName']
         : (profile['username'] ?? uid);
@@ -719,6 +764,9 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
       events: {
         'click': (e) {
           setState(() {
+            if (uid.isNotEmpty) {
+              _hydratedProfiles[uid] = profile;
+            }
             if (isCurator) {
               if (isSelected) {
                 _curators.remove(uid);

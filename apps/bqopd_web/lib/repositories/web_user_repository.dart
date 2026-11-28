@@ -42,6 +42,7 @@ class WebUserRepository implements IUserRepository {
     final publicFields = [
       'username',
       'displayName',
+      'displayNameLower',
       'bio',
       'photoUrl',
       'profileType',
@@ -56,9 +57,15 @@ class WebUserRepository implements IUserRepository {
     final Map<String, dynamic> publicData = {};
     final Map<String, dynamic> privateData = {};
     data.forEach((key, value) {
-      if (publicFields.contains(key)) publicData[key] = value;
-      else privateData[key] = value;
+      if (publicFields.contains(key)) {
+        publicData[key] = value;
+      } else {
+        privateData[key] = value;
+      }
     });
+    if (publicData.containsKey('displayName') && publicData['displayName'] != null) {
+      publicData['displayNameLower'] = publicData['displayName'].toString().trim().toLowerCase();
+    }
     if (publicData.isNotEmpty) await fsSetDoc('profiles/$uid', jsonEncode(publicData), true);
     if (privateData.isNotEmpty) await fsSetDoc('Users/$uid', jsonEncode(privateData), true);
   }
@@ -82,58 +89,35 @@ class WebUserRepository implements IUserRepository {
   Stream<List<Map<String, dynamic>>> watchUserMentions(String uid) {
     final controller = StreamController<List<Map<String, dynamic>>>();
 
-    // 1. Fetch the target profile's display and username properties for flexible lookup
-    fsGetDoc('profiles/$uid').then((profileJson) {
-      String displayName = '';
-      String username = '';
-      try {
-        final decoded = jsonDecode(profileJson);
-        if (decoded['exists'] == true) {
-          final pData = decoded['data'] as Map<String, dynamic>? ?? {};
-          displayName = (pData['displayName'] ?? '').toString().trim();
-          username = (pData['username'] ?? '').toString().trim();
-        }
-      } catch (e) {
-        print('[watchUserMentions Error fetching profile] $e');
-      }
+    if (uid.trim().isEmpty) {
+      scheduleMicrotask(() {
+        if (!controller.isClosed) controller.add(const []);
+      });
+      return controller.stream;
+    }
 
-      // 2. Perform a clean, unindexed query to retrieve all fanzines and resolve mentions in-memory
-      final unsub = fsListenQuery('fanzines', '', '', '', '', false, (String jsonStr) {
+    // Stream only fanzines whose `mentionedUsers` array contains `user:$uid`
+    final unsub = fsListenQuery(
+      'fanzines',
+      'mentionedUsers',
+      'array-contains',
+      jsonEncode('user:$uid'),
+      '',
+      false,
+          (String jsonStr) {
         try {
           final List decoded = jsonDecode(jsonStr);
           final List<Map<String, dynamic>> filtered = [];
 
           for (var item in decoded) {
-            final Map<String, dynamic> data = restoreTimestamps(item['data'] as Map<String, dynamic>?);
+            final Map<String, dynamic> data =
+            restoreTimestamps(item['data'] as Map<String, dynamic>?);
             data['id'] = item['id'];
 
             // GUARD: Only public/live fanzines are allowed to show up on the public profile page
             if (data['isLive'] != true) continue;
 
-            bool isMentioned = false;
-
-            // Step A: Check explicit mentionedUsers registry array (e.g. "user:UID")
-            final List mentionedUsers = data['mentionedUsers'] ?? [];
-            if (mentionedUsers.contains('user:$uid')) {
-              isMentioned = true;
-            }
-
-            // Step B: Check raw draftEntities list for name/username/alias matching (case-insensitive)
-            if (!isMentioned) {
-              final List draftEntities = data['draftEntities'] ?? [];
-              final lowerEntities = draftEntities.map((e) => e.toString().toLowerCase().trim()).toList();
-
-              if (displayName.isNotEmpty && lowerEntities.contains(displayName.toLowerCase())) {
-                isMentioned = true;
-              }
-              if (!isMentioned && username.isNotEmpty && lowerEntities.contains(username.toLowerCase())) {
-                isMentioned = true;
-              }
-            }
-
-            if (isMentioned) {
-              filtered.add(data);
-            }
+            filtered.add(data);
           }
 
           // Sort in descending order of publishing or creation timestamps
@@ -149,17 +133,12 @@ class WebUserRepository implements IUserRepository {
         } catch (e) {
           print('[watchUserMentions parse error] $e');
         }
-      });
+      },
+    );
 
-      controller.onCancel = () {
-        unsub.callAsFunction();
-      };
-    }).catchError((err) {
-      print('[watchUserMentions global error] $err');
-      if (!controller.isClosed) {
-        controller.add([]);
-      }
-    });
+    controller.onCancel = () {
+      unsub.callAsFunction();
+    };
 
     return controller.stream;
   }
