@@ -12,7 +12,8 @@ import 'edit_info_page.dart';
 
 /// Resolved and pre-rendered matching view utilizing server pre-fetched payloads.
 /// Supports clean vanity routing, explicit workspace suffixes (/reader, /curator, /maker),
-/// deep-link page anchors, and vanity profile editing (/@handle/edit-info).
+/// deep-link page anchors, vanity profile editing (/@handle/edit-info), and dynamic SSR
+/// OpenGraph / Twitter Card `<head>` metadata.
 class ShortLinkPage extends StatefulComponent {
   final String code;
   final String? param1; // Fanzine pageNumber, workspace mode, OR Profile mainTab / 'edit-info'
@@ -55,6 +56,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   String? _targetFanzineId;
   String? _targetUserId;
   Map<String, dynamic>? _fanzineData;
+  Map<String, dynamic>? _profileData;
   List<Map<String, dynamic>> _pagesData = [];
   Map<String, Map<String, dynamic>> _creatorProfiles = {};
   Map<String, Map<String, dynamic>> _imageStats = {};
@@ -142,6 +144,9 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     _targetFanzineId = data['targetFanzineId'];
     _targetUserId = data['targetUserId'];
     _fanzineData = data['fanzineData'];
+    _profileData = data['profileData'] is Map
+        ? Map<String, dynamic>.from(data['profileData'] as Map)
+        : null;
     if (data['pages'] != null) {
       _pagesData = List<Map<String, dynamic>>.from(data['pages']);
     }
@@ -193,14 +198,162 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     return s == 'reader' || s == 'curator' || s == 'maker' || s == 'editor';
   }
 
+  /// Resolves the requested 1-indexed page number from route params, if any.
+  int? _resolveRequestedPageNumber() {
+    final int? param1AsNumber = int.tryParse(component.param1?.trim() ?? '');
+    if (param1AsNumber != null) {
+      return param1AsNumber;
+    }
+    if (_isWorkspaceSlug(component.param1)) {
+      return int.tryParse(component.param2?.trim() ?? '');
+    }
+    return null;
+  }
+
+  /// Builds dynamic `<head>` / OpenGraph / Twitter Card tags for SSR link previews.
+  /// Private/draft fanzines fall back to generic `bqopd` metadata so draft titles
+  /// and cover art never leak in unfurled links.
+  Component _buildDocumentHead() {
+    const String defaultTitle = 'bqopd';
+    const String defaultDescription =
+        'The Fanzine Platform — Upload, Curate, and Share archival works.';
+    const String defaultImage = 'https://bqopd.com/assets/logo200.gif';
+
+    String title = defaultTitle;
+    String description = defaultDescription;
+    String imageUrl = defaultImage;
+    String canonicalUrl = 'https://bqopd.com/${Uri.encodeComponent(component.code)}';
+    String ogType = 'website';
+
+    if (_targetFanzineId != null && _fanzineData != null) {
+      final bool isPublicFanzine = _fanzineData!['isLive'] == true ||
+          _fanzineData!['status'] == 'live';
+
+      if (isPublicFanzine) {
+        final String rawTitle =
+        (_fanzineData!['title'] ?? 'Untitled Fanzine').toString().trim();
+        final String sc = (_fanzineData!['shortCode'] ?? component.code)
+            .toString()
+            .trim();
+        final int? reqPage = _resolveRequestedPageNumber();
+        final int activePageNum = (reqPage != null && reqPage > 0) ? reqPage : 1;
+
+        title = activePageNum > 1
+            ? '$rawTitle — Page $activePageNum | bqopd'
+            : '$rawTitle | bqopd';
+        ogType = 'article';
+        canonicalUrl = activePageNum > 1
+            ? 'https://bqopd.com/$sc/$activePageNum'
+            : 'https://bqopd.com/$sc';
+
+        // Build concise description from volume/issue & indicia
+        final List<String> metaParts = [];
+        final String vol = (_fanzineData!['volume'] ?? '').toString().trim();
+        final String issue = (_fanzineData!['issue'] ?? '').toString().trim();
+        final String whole =
+        (_fanzineData!['wholeNumber'] ?? '').toString().trim();
+        if (vol.isNotEmpty) metaParts.add('Vol. $vol');
+        if (issue.isNotEmpty) metaParts.add('No. $issue');
+        if (whole.isNotEmpty) metaParts.add('(#$whole)');
+
+        final String indicia = (_fanzineData!['masterIndicia'] ?? '')
+            .toString()
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (indicia.isNotEmpty) {
+          final String clipped =
+          indicia.length > 160 ? '${indicia.substring(0, 157)}...' : indicia;
+          metaParts.add(clipped);
+        }
+        if (metaParts.isNotEmpty) {
+          description = metaParts.join(' · ');
+        }
+
+        // Resolve page-specific image (or cover fallback)
+        Map<String, dynamic>? targetPage;
+        if (_pagesData.isNotEmpty) {
+          for (final p in _pagesData) {
+            if ((p['pageNumber'] as num?)?.toInt() == activePageNum) {
+              targetPage = p;
+              break;
+            }
+          }
+          targetPage ??= _pagesData.first;
+        }
+
+        final String? pageImg = (targetPage?['listUrl'] ??
+            targetPage?['imageUrl'] ??
+            targetPage?['gridUrl'] ??
+            _fanzineData!['gridCoverImage'] ??
+            _fanzineData!['coverImage'])
+            ?.toString()
+            .trim();
+
+        if (pageImg != null &&
+            pageImg.isNotEmpty &&
+            pageImg.startsWith('http')) {
+          imageUrl = pageImg;
+        }
+      }
+    } else if (_targetUserId != null && _profileData != null) {
+      final String username =
+      (_profileData!['username'] ?? component.code.replaceFirst('@', ''))
+          .toString()
+          .trim();
+      final String displayName =
+      (_profileData!['displayName'] ?? username).toString().trim();
+      final String bio = (_profileData!['bio'] ?? '')
+          .toString()
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final String photoUrl =
+      (_profileData!['photoUrl'] ?? '').toString().trim();
+
+      title = displayName.isNotEmpty && displayName != username
+          ? '$displayName (@$username) | bqopd'
+          : '@$username | bqopd';
+      description = bio.isNotEmpty ? bio : '@$username on bqopd';
+      ogType = 'profile';
+      canonicalUrl = 'https://bqopd.com/@$username';
+      if (photoUrl.isNotEmpty && photoUrl.startsWith('http')) {
+        imageUrl = photoUrl;
+      }
+    }
+
+    return Document.head(
+      title: title,
+      meta: {
+        'description': description,
+        'og:site_name': 'bqopd',
+        'og:type': ogType,
+        'og:title': title,
+        'og:description': description,
+        'og:image': imageUrl,
+        'og:url': canonicalUrl,
+        'twitter:card': imageUrl == defaultImage ? 'summary' : 'summary_large_image',
+        'twitter:title': title,
+        'twitter:description': description,
+        'twitter:image': imageUrl,
+      },
+      children: [
+        link(rel: 'canonical', href: canonicalUrl),
+      ],
+    );
+  }
+
   @override
   Component build(BuildContext context) {
     print('[SHORTLINK RENDER] Render loop called. Mapped Fanzine: "$_targetFanzineId" | User: "$_targetUserId" | Status: "$_status"');
+    final headComponent = _buildDocumentHead();
+
     if (!_isResolved) {
       return div(
           classes: 'flex-col items-center justify-center w-full',
           attributes: const {'style': 'min-height: 100vh;'},
-          [div(classes: 'text-lg font-bold', [Component.text(_status)])]);
+          [
+            headComponent,
+            div(classes: 'text-lg font-bold', [Component.text(_status)]),
+          ]);
     }
 
     if (_targetFanzineId != null) {
@@ -239,6 +392,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
             classes: 'flex flex-col items-center justify-center w-full px-4 text-center bg-gray-50',
             attributes: const {'style': 'min-height: 100vh;'},
             [
+              headComponent,
               div(
                   classes: 'max-w-md w-full bg-white border border-gray-200 rounded-xl p-8 shadow-sm flex flex-col items-center',
                   [
@@ -279,17 +433,23 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       final ToolScope effectiveScope = ToolScopeRouting.fromRouteSlug(effectiveMode);
       final bool shouldEdit = effectiveScope != ToolScope.reader;
 
-      return FanzineReaderPage(
-        fanzineId: _targetFanzineId!,
-        initialPageNumber: initialPage,
-        preloadedFanzine: _fanzineData,
-        preloadedPages: _pagesData,
-        preloadedCreatorProfiles: _creatorProfiles,
-        preloadedImageStats: _imageStats,
-        authState: component.authState,
-        authBloc: component.authBloc,
-        isEditingMode: shouldEdit,
-        activeScope: effectiveScope,
+      return div(
+        classes: 'w-full h-full',
+        [
+          headComponent,
+          FanzineReaderPage(
+            fanzineId: _targetFanzineId!,
+            initialPageNumber: initialPage,
+            preloadedFanzine: _fanzineData,
+            preloadedPages: _pagesData,
+            preloadedCreatorProfiles: _creatorProfiles,
+            preloadedImageStats: _imageStats,
+            authState: component.authState,
+            authBloc: component.authBloc,
+            isEditingMode: shouldEdit,
+            activeScope: effectiveScope,
+          ),
+        ],
       );
     }
 
@@ -297,22 +457,34 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       // CANONICAL VANITY ROUTE: /@handle/edit-info
       final sub = component.param1?.trim().toLowerCase();
       if (sub == 'edit-info' || sub == 'edit') {
-        return EditInfoPage(
-          authState: component.authState,
-          authBloc: component.authBloc!,
-          userRepository: component.userRepository,
-          targetUserId: _targetUserId,
+        return div(
+          classes: 'w-full h-full',
+          [
+            headComponent,
+            EditInfoPage(
+              authState: component.authState,
+              authBloc: component.authBloc!,
+              userRepository: component.userRepository,
+              targetUserId: _targetUserId,
+            ),
+          ],
         );
       }
 
-      return ProfilePage(
-        authState: component.authState,
-        authBloc: component.authBloc!,
-        userRepository: component.userRepository,
-        engagementRepository: component.engagementRepository,
-        userId: _targetUserId,
-        initialTab: component.param1,
-        initialSubTab: component.param2,
+      return div(
+        classes: 'w-full h-full',
+        [
+          headComponent,
+          ProfilePage(
+            authState: component.authState,
+            authBloc: component.authBloc!,
+            userRepository: component.userRepository,
+            engagementRepository: component.engagementRepository,
+            userId: _targetUserId,
+            initialTab: component.param1,
+            initialSubTab: component.param2,
+          ),
+        ],
       );
     }
 
@@ -320,6 +492,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh;'},
         [
+          headComponent,
           p(classes: 'text-lg font-bold', [Component.text(_status)]),
           a(href: '/', [Component.text('Go Home')])
         ]);

@@ -14,8 +14,9 @@ import '../utils/firebase_mocks.dart';
 import '../utils/web_utils.dart';
 
 /// Top-level coordinator page for public readers, editors, and curators.
-/// Manages real-time data streaming, likes pipeline, and responsive layout delegation.
-/// Preserves pre-baked static HTML across page structures for instant zero-latency reading.
+/// Manages real-time data streaming, likes pipeline, dynamic `<head>` metadata,
+/// and responsive layout delegation. Preserves pre-baked static HTML across
+/// page structures for instant zero-latency reading.
 class FanzineReaderPage extends StatefulComponent {
   final String fanzineId;
   final int? initialPageNumber;
@@ -474,11 +475,125 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
     }
   }
 
+  /// Builds dynamic `<head>` / OpenGraph metadata when `FanzineReaderPage` is mounted
+  /// directly (e.g., `/reader/:fanzineId`), respecting the `isLive` privacy guard.
+  Component _buildDocumentHead() {
+    const String defaultTitle = 'bqopd';
+    const String defaultDescription =
+        'The Fanzine Platform — Upload, Curate, and Share archival works.';
+    const String defaultImage = 'https://bqopd.com/assets/logo200.gif';
+
+    String title = defaultTitle;
+    String description = defaultDescription;
+    String imageUrl = defaultImage;
+    String canonicalUrl = 'https://bqopd.com/reader/${component.fanzineId}';
+    String ogType = 'website';
+
+    if (_fanzine != null) {
+      final bool isPublicFanzine =
+          _fanzine!['isLive'] == true || _fanzine!['status'] == 'live';
+
+      if (isPublicFanzine) {
+        final String rawTitle =
+        (_fanzine!['title'] ?? 'Untitled Fanzine').toString().trim();
+        final String sc = (_fanzine!['shortCode'] ?? '').toString().trim();
+        final int activePageNum =
+        (component.initialPageNumber != null &&
+            component.initialPageNumber! > 0)
+            ? component.initialPageNumber!
+            : 1;
+
+        title = activePageNum > 1
+            ? '$rawTitle — Page $activePageNum | bqopd'
+            : '$rawTitle | bqopd';
+        ogType = 'article';
+        if (sc.isNotEmpty) {
+          canonicalUrl = activePageNum > 1
+              ? 'https://bqopd.com/$sc/$activePageNum'
+              : 'https://bqopd.com/$sc';
+        }
+
+        final List<String> metaParts = [];
+        final String vol = (_fanzine!['volume'] ?? '').toString().trim();
+        final String issue = (_fanzine!['issue'] ?? '').toString().trim();
+        final String whole =
+        (_fanzine!['wholeNumber'] ?? '').toString().trim();
+        if (vol.isNotEmpty) metaParts.add('Vol. $vol');
+        if (issue.isNotEmpty) metaParts.add('No. $issue');
+        if (whole.isNotEmpty) metaParts.add('(#$whole)');
+
+        final String indicia = (_fanzine!['masterIndicia'] ?? '')
+            .toString()
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (indicia.isNotEmpty) {
+          final String clipped =
+          indicia.length > 160 ? '${indicia.substring(0, 157)}...' : indicia;
+          metaParts.add(clipped);
+        }
+        if (metaParts.isNotEmpty) {
+          description = metaParts.join(' · ');
+        }
+
+        Map<String, dynamic>? targetPage;
+        if (_pages.isNotEmpty) {
+          for (final p in _pages) {
+            if ((p['pageNumber'] as num?)?.toInt() == activePageNum) {
+              targetPage = p;
+              break;
+            }
+          }
+          targetPage ??= _pages.first;
+        }
+
+        final String? pageImg = (targetPage?['listUrl'] ??
+            targetPage?['imageUrl'] ??
+            targetPage?['gridUrl'] ??
+            _fanzine!['gridCoverImage'] ??
+            _fanzine!['coverImage'])
+            ?.toString()
+            .trim();
+
+        if (pageImg != null &&
+            pageImg.isNotEmpty &&
+            pageImg.startsWith('http')) {
+          imageUrl = pageImg;
+        }
+      }
+    }
+
+    return Document.head(
+      title: title,
+      meta: {
+        'description': description,
+        'og:site_name': 'bqopd',
+        'og:type': ogType,
+        'og:title': title,
+        'og:description': description,
+        'og:image': imageUrl,
+        'og:url': canonicalUrl,
+        'twitter:card':
+        imageUrl == defaultImage ? 'summary' : 'summary_large_image',
+        'twitter:title': title,
+        'twitter:description': description,
+        'twitter:image': imageUrl,
+      },
+      children: [
+        link(rel: 'canonical', href: canonicalUrl),
+      ],
+    );
+  }
+
   @override
   Component build(BuildContext context) {
+    final headComponent = _buildDocumentHead();
+
     if (_loading) {
       return div(
-        [p([Component.text('Loading fanzine...')])],
+        [
+          headComponent,
+          p([Component.text('Loading fanzine...')]),
+        ],
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh;'},
       );
@@ -486,6 +601,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
     if (_fanzine == null) {
       return div(
         [
+          headComponent,
           p([Component.text('Fanzine not found.')]),
           a(href: '/', [Component.text('Go Home')])
         ],
@@ -562,6 +678,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
 
     return div(
       [
+        headComponent,
         FanzineLayout(
           fanzineId: component.fanzineId,
           shortCode: shortCode,

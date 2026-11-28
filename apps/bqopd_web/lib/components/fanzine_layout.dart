@@ -9,6 +9,7 @@ import 'fanzine_curator.dart';
 import 'readers/fanzine_grid_renderer.dart';
 import 'readers/fanzine_list_renderer.dart';
 import 'readers/panel_column_renderer.dart';
+import '../repositories/repositories.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/web_utils.dart';
 import '../utils/unsaved_fanzine_registry.dart';
@@ -23,9 +24,8 @@ enum FanzineViewMode { grid, single }
 /// 2. Scrolling in Column 2 keeps Column 1 centered vertically, without hijacking Column 3.
 /// 3. Scrolling in Column 3 is a native independent feed; clicking a page card (or page image) syncs Columns 1, 2, and 3.
 ///
-/// Also hoists a single `Users/$uid` listener for toolbar button visibility preferences
-/// and a batched live `images` query so individual `SocialToolbar` and `ReaderPageItem`
-/// instances never open duplicate per-page Firestore listeners.
+/// Also hoists a single `Users/$uid` listener for toolbar button visibility preferences,
+/// a batched live `images` query, and session-deduplicated view analytics via [IViewService].
 class FanzineLayout extends StatefulComponent {
   final String frefFanzineId;
   final String? shortCode;
@@ -86,6 +86,9 @@ class _FanzineLayoutState extends State<FanzineLayout> {
   Timer? _programmaticScrollTimer;
   int _activeScrollSource = 0; // 1: Col 1, 2: Col 2, 3: Col 3
 
+  // View analytics service (debounced + session-deduplicated)
+  late final IViewService _viewService;
+
   // Hoisted user social-button visibility preferences (single Users/$uid listener)
   Map<String, bool> _socialButtonVisibility = {};
   FirebaseSubscription? _userPrefsSub;
@@ -102,6 +105,8 @@ class _FanzineLayoutState extends State<FanzineLayout> {
   @override
   void initState() {
     super.initState();
+    _viewService = createViewService();
+
     if (component.isEditingMode) {
       _viewMode = FanzineViewMode.single;
     }
@@ -119,6 +124,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     if (kIsWeb) {
       _startUserPrefsListener();
       _startLiveImageStatsListener();
+      _recordInitialViewState();
     }
   }
 
@@ -153,6 +159,9 @@ class _FanzineLayoutState extends State<FanzineLayout> {
       if (oldComponent.frefFanzineId != component.frefFanzineId ||
           oldComponent.pages.length != component.pages.length) {
         _startLiveImageStatsListener();
+        if (oldComponent.frefFanzineId != component.frefFanzineId) {
+          _recordInitialViewState();
+        }
       }
     }
   }
@@ -163,6 +172,73 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     _stopUserPrefsListener();
     _stopLiveImageStatsListeners();
     super.dispose();
+  }
+
+  String _resolveFanzineTitle() {
+    if (component.fanzineTitle != null &&
+        component.fanzineTitle!.trim().isNotEmpty) {
+      return component.fanzineTitle!.trim();
+    }
+    Map<String, dynamic>? headerFanzineData;
+    if (component.listHeader is FanzineReader) {
+      headerFanzineData = (component.listHeader as FanzineReader).fanzineData;
+    } else if (component.listHeader is FanzineEditor) {
+      headerFanzineData = (component.listHeader as FanzineEditor).fanzineData;
+    } else if (component.listHeader is FanzineCurator) {
+      headerFanzineData = (component.listHeader as FanzineCurator).fanzineData;
+    }
+    final rawTitle = headerFanzineData?['title'];
+    if (rawTitle is String && rawTitle.trim().isNotEmpty) {
+      return rawTitle.trim();
+    }
+    return '';
+  }
+
+  /// Records a view event for a single page map (`pageIndex` is 0-based into `component.pages`).
+  void _recordPageView(int pageIndex, ViewType type) {
+    if (!kIsWeb || _isUnsavedDraft || component.isEditingMode) return;
+    if (pageIndex < 0 || pageIndex >= component.pages.length) return;
+
+    final page = component.pages[pageIndex];
+    final String imageId = (page['imageId'] ?? '').toString().trim();
+    if (imageId.isEmpty) return;
+
+    final String? pageId = (page['__id'] ?? page['id'])?.toString();
+    _viewService.recordView(
+      imageId: imageId,
+      pageId: pageId,
+      fanzineId: component.frefFanzineId,
+      fanzineTitle: _resolveFanzineTitle(),
+      type: type,
+    );
+  }
+
+  /// Records initial grid or single-page views upon initial render.
+  void _recordInitialViewState() {
+    if (!kIsWeb || _isUnsavedDraft || component.isEditingMode) return;
+    if (component.pages.isEmpty) return;
+
+    final bool enableTwoPage = component.twoPage;
+    final bool isGrid =
+    enableTwoPage ? (_viewMode == FanzineViewMode.grid) : false;
+
+    if (isGrid) {
+      _recordGridBatchViews();
+    } else {
+      final int targetPageIdx =
+      (_listTargetIndex > 0 && _listTargetIndex <= component.pages.length)
+          ? _listTargetIndex - 1
+          : 0;
+      _recordPageView(targetPageIdx, ViewType.list);
+    }
+  }
+
+  /// Records `ViewType.grid` for pages visible in the grid spreads.
+  void _recordGridBatchViews() {
+    if (!kIsWeb || _isUnsavedDraft || component.isEditingMode) return;
+    for (int i = 0; i < component.pages.length; i++) {
+      _recordPageView(i, ViewType.grid);
+    }
   }
 
   void _seedInitialImageStats() {
@@ -332,6 +408,10 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     _lastFullyInFrameIndex = index;
     final totalItems = component.pages.length + 1;
 
+    if (index > 0) {
+      _recordPageView(index - 1, ViewType.list);
+    }
+
     _isProgrammaticScrolling = true;
     _activeScrollSource = 1;
     _programmaticScrollTimer?.cancel();
@@ -368,6 +448,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
   }
 
   void _switchToGrid() {
+    _recordGridBatchViews();
     setState(() {
       _viewMode = FanzineViewMode.grid;
     });
@@ -377,6 +458,8 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     final int listIndex = pageIndex + 1;
     final bool isSamePanelAndTarget =
     (_activeGlobalPanel == type && _panelTargetIndex == listIndex);
+
+    _recordPageView(pageIndex, ViewType.list);
 
     if (isSamePanelAndTarget) {
       setState(() {
@@ -449,6 +532,9 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     if (activeIndex != null && activeIndex != _lastFullyInFrameIndex) {
       _lastFullyInFrameIndex = activeIndex;
       _listTargetIndex = activeIndex;
+      if (activeIndex > 0) {
+        _recordPageView(activeIndex - 1, ViewType.list);
+      }
       _syncColumn1(activeIndex, totalItems);
     }
   }
@@ -456,6 +542,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
   void _focusPageAcrossColumns(int pageIndex) {
     final listIndex = pageIndex + 1;
     _lastFullyInFrameIndex = listIndex;
+    _recordPageView(pageIndex, ViewType.list);
 
     _isProgrammaticScrolling = true;
     _activeScrollSource = 3;

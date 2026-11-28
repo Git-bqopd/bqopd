@@ -47,6 +47,7 @@ class ReaderPageItem extends StatelessComponent {
   final BonusRowType? activeGlobalPanel;
   final void Function(BonusRowType type, int pageIndex)? onTogglePanel;
   final void Function(int pageIndex)? onPageImageTap;
+  final void Function(int pageIndex)? onPageViewed;
 
   const ReaderPageItem({
     required this.fanzineId,
@@ -74,10 +75,12 @@ class ReaderPageItem extends StatelessComponent {
     this.activeGlobalPanel,
     this.onTogglePanel,
     this.onPageImageTap,
+    this.onPageViewed,
     super.key,
   });
 
   void _handleTogglePanel(BonusRowType type) {
+    onPageViewed?.call(pageIndex);
     if (onTogglePanel != null) {
       onTogglePanel!(type, pageIndex);
     }
@@ -125,6 +128,7 @@ class ReaderPageItem extends StatelessComponent {
           },
           events: {
             'click': (e) {
+              onPageViewed?.call(pageIndex);
               if (onPageImageTap != null) {
                 onPageImageTap!(pageIndex);
               }

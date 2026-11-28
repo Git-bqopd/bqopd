@@ -182,6 +182,21 @@ class StubGameService implements IGameService {
       TerminalWorldEngine.seedSector7G();
 }
 
+class StubViewService implements IViewService {
+  @override
+  Future<void> recordView({
+    required String imageId,
+    required String? pageId,
+    required String fanzineId,
+    required String fanzineTitle,
+    required ViewType type,
+  }) async {}
+
+  @override
+  Stream<dynamic> getFanzinePagesStream(String fanzineId) =>
+      Stream.value(const []);
+}
+
 IAuthRepository createAuthRepository() => StubAuthRepository();
 IFanzineRepository createFanzineRepository() => StubFanzineRepository();
 IEngagementRepository createEngagementRepository() => StubEngagementRepository();
@@ -189,3 +204,4 @@ IPipelineRepository createPipelineRepository() => StubPipelineRepository();
 IUploadRepository createUploadRepository() => StubUploadRepository();
 IUserRepository createUserRepository() => StubUserRepository();
 IGameService createGameService() => StubGameService();
+IViewService createViewService() => StubViewService();

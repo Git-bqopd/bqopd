@@ -337,8 +337,19 @@ class ServerFirestoreClient {
         final unRes = await fsGetDoc('usernames/$codeLower');
         final Map<String, dynamic> unDoc = jsonDecode(unRes);
         if (unDoc['exists'] == true) {
-          final data = unDoc['data'] as Map<String, dynamic>? ?? {};
-          payload['targetUserId'] = data['uid'];
+          Map<String, dynamic> uData =
+          Map<String, dynamic>.from(unDoc['data'] as Map? ?? {});
+          if (uData['isAlias'] == true && uData['redirect'] != null) {
+            final redir = uData['redirect'].toString().trim().toLowerCase();
+            if (redir.isNotEmpty) {
+              final rRes = await fsGetDoc('usernames/$redir');
+              final Map<String, dynamic> rDoc = jsonDecode(rRes);
+              if (rDoc['exists'] == true && rDoc['data'] is Map) {
+                uData = Map<String, dynamic>.from(rDoc['data'] as Map);
+              }
+            }
+          }
+          payload['targetUserId'] = uData['uid'];
           payload['status'] = 'user';
         } else {
           final prRes = await fsQuery(
@@ -348,6 +359,11 @@ class ServerFirestoreClient {
             final firstDoc = prDocs.first;
             payload['targetUserId'] = firstDoc['id'];
             payload['status'] = 'user';
+            if (firstDoc['data'] is Map) {
+              payload['profileData'] = restoreTimestamps(
+                Map<String, dynamic>.from(firstDoc['data'] as Map),
+              );
+            }
           } else {
             final scRes = await fsGetDoc('shortcodes/$codeUpper');
             final Map<String, dynamic> scDoc = jsonDecode(scRes);
@@ -386,6 +402,19 @@ class ServerFirestoreClient {
             final firstDoc = fzDocs.first;
             payload['targetFanzineId'] = firstDoc['id'];
             payload['status'] = 'fanzine';
+          }
+        }
+      }
+
+      if (payload['targetUserId'] != null && payload['profileData'] == null) {
+        final String userId = payload['targetUserId'].toString();
+        if (userId.isNotEmpty) {
+          final pRes = await fsGetDoc('profiles/$userId');
+          final Map<String, dynamic> pDoc = jsonDecode(pRes);
+          if (pDoc['exists'] == true && pDoc['data'] is Map) {
+            payload['profileData'] = restoreTimestamps(
+              Map<String, dynamic>.from(pDoc['data'] as Map),
+            );
           }
         }
       }
@@ -480,7 +509,15 @@ class ServerFirestoreClient {
       final String codeLower = handle.toLowerCase();
 
       if (isUserRoute) {
-        final usernameDoc = await getDocument('usernames/$codeLower');
+        var usernameDoc = await getDocument('usernames/$codeLower');
+        if (usernameDoc != null &&
+            usernameDoc['isAlias'] == true &&
+            usernameDoc['redirect'] != null) {
+          final redir = usernameDoc['redirect'].toString().trim().toLowerCase();
+          if (redir.isNotEmpty) {
+            usernameDoc = await getDocument('usernames/$redir') ?? usernameDoc;
+          }
+        }
         if (usernameDoc != null) {
           payload['targetUserId'] = usernameDoc['uid'];
           payload['status'] = 'user';
@@ -494,6 +531,7 @@ class ServerFirestoreClient {
           if (profileDocs.isNotEmpty) {
             payload['targetUserId'] = profileDocs.first['id'];
             payload['status'] = 'user';
+            payload['profileData'] = profileDocs.first;
             print(
                 '[RESOLVE REST] Query matched "@$handle". Target ID: "${profileDocs.first['id']}"');
           } else {
@@ -531,6 +569,18 @@ class ServerFirestoreClient {
             payload['status'] = 'fanzine';
             print(
                 '[RESOLVE REST] Query matched fanzine shortcode. Target ID: "${fzDocs.first['id']}"');
+          }
+        }
+      }
+
+      if (payload['targetUserId'] != null && payload['profileData'] == null) {
+        final String userId = payload['targetUserId'].toString();
+        if (userId.isNotEmpty) {
+          final profileDoc = await getDocument('profiles/$userId');
+          if (profileDoc != null) {
+            payload['profileData'] = profileDoc;
+            print(
+                '[RESOLVE REST] Preloaded public profile metadata for User ID: "$userId"');
           }
         }
       }

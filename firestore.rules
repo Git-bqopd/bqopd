@@ -104,14 +104,21 @@ match /images/{id} {
   allow create: if isSignedIn() &&
                    request.resource.data.get('uploaderId', request.resource.data.get('uid', '')) == request.auth.uid;
 
-  // Update: Uploader, Moderator, Curator (curated items), or Admin
-  allow update: if isSignedIn() && (
+  // Update: Uploader, Moderator, Curator (curated items), Admin, authenticated engagement counters,
+  // or unauthenticated anonymous view counter increments on published images
+  allow update: if (isSignedIn() && (
     isImageUploader() ||
     isStaff() ||
     // Allow bounded engagement counter updates from any authenticated user
     request.resource.data.diff(resource.data).affectedKeys().hasOnly([
       'usedInFanzines', 'likeCount', 'commentCount',
       'regListCount', 'anonListCount', 'regGridCount', 'anonGridCount'
+    ])
+  )) || (
+    // Allow unauthenticated guests to increment anonymous view counters on published images
+    resource.data.get('status', 'draft') == 'published' &&
+    request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+      'anonListCount', 'anonGridCount'
     ])
   );
 
