@@ -216,7 +216,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   Component _buildDocumentHead() {
     const String defaultTitle = 'bqopd';
     const String defaultDescription =
-        'The Fanzine Platform — Upload, Curate, and Share archival works.';
+        'Those who cannot remember the past are condemned to repeat it: bqopd.';
     const String defaultImage = 'https://bqopd.com/assets/logo200.gif';
 
     String title = defaultTitle;
