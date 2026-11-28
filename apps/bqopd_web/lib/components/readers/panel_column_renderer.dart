@@ -196,7 +196,12 @@ class PanelColumnRenderer extends StatelessComponent {
           preloadedText: preloadedText,
         );
       case BonusRowType.comments:
-        return CommentsColumnPanel(imageId: imageId, fanzineId: fanzineId);
+        return CommentsColumnPanel(
+          imageId: imageId,
+          fanzineId: fanzineId,
+          shortCode: shortCode,
+          fanzineTitle: fanzineTitle,
+        );
       case BonusRowType.editText:
       case BonusRowType.linkedText:
         return EditTextColumnPanel(imageId: imageId, fanzineId: fanzineId);

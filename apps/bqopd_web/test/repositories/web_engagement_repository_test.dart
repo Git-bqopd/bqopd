@@ -16,6 +16,7 @@ String buildExpectedImageLikeUpdatePayload({required bool isCurrentlyLiked}) {
 /// routing from [InteractionBloc] (`ToggleImageLikeRequested`) down to the repository.
 class _RecordingEngagementRepository implements IEngagementRepository {
   final List<({String path, String payload})> recordedUpdates = [];
+  final List<Map<String, dynamic>> recordedComments = [];
   String? currentUserId = 'test_user_123';
 
   @override
@@ -45,9 +46,22 @@ class _RecordingEngagementRepository implements IEngagementRepository {
     required String text,
     String? fanzineId,
     String? fanzineTitle,
+    String? fanzineShortCode,
     String? displayName,
     String? username,
-  }) async {}
+  }) async {
+    recordedComments.add({
+      'imageId': imageId,
+      'text': text,
+      'context': {
+        'fanzineId': fanzineId,
+        'fanzineTitle': fanzineTitle,
+        'fanzineShortCode': fanzineShortCode,
+      },
+      'displayName': displayName,
+      'username': username,
+    });
+  }
 
   @override
   Future<void> deleteComment(String commentId, String imageId) async {}
@@ -168,6 +182,32 @@ void main() {
         jsonDecode(recordingRepo.recordedUpdates.last.payload),
         equals({
           'likeCount': {'__op': 'increment', 'value': -1},
+        }),
+      );
+      expect(bloc.state.errorMessage, isNull);
+    });
+
+    test('forwards fanzineShortCode through AddCommentRequested to repository context', () async {
+      bloc.add(
+        AddCommentRequested(
+          imageId: 'img_ugc_42',
+          text: 'Great illustration!',
+          fanzineId: 'fz_origin_1',
+          fanzineTitle: 'Origin Fanzine',
+          fanzineShortCode: 'ORIG1',
+          displayName: 'Alice',
+          username: 'alice',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(recordingRepo.recordedComments, hasLength(1));
+      expect(
+        recordingRepo.recordedComments.first['context'],
+        equals({
+          'fanzineId': 'fz_origin_1',
+          'fanzineTitle': 'Origin Fanzine',
+          'fanzineShortCode': 'ORIG1',
         }),
       );
       expect(bloc.state.errorMessage, isNull);

@@ -3,7 +3,7 @@ abstract class IEngagementRepository {
   Stream<bool> isImageLiked(String imageId);
 
   Stream<List<Map<String, dynamic>>> watchImageComments(String imageId);
-  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? displayName, String? username});
+  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? fanzineShortCode, String? displayName, String? username});
   Future<void> deleteComment(String commentId, String imageId);
 
   Future<void> toggleCommentLike(String commentId, bool isCurrentlyLiked);

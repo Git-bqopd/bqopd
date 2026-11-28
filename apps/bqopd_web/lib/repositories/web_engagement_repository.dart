@@ -48,7 +48,7 @@ class WebEngagementRepository implements IEngagementRepository {
   }
 
   @override
-  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? displayName, String? username}) async {
+  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? fanzineShortCode, String? displayName, String? username}) async {
     final uid = getCurrentUserId();
     if (uid == null || text.trim().isEmpty) return;
 
@@ -61,7 +61,11 @@ class WebEngagementRepository implements IEngagementRepository {
       'displayName': displayName,
       'username': username,
       'likeCount': 0,
-      'context': {'fanzineId': fanzineId, 'fanzineTitle': fanzineTitle}
+      'context': {
+        'fanzineId': fanzineId,
+        'fanzineTitle': fanzineTitle,
+        'fanzineShortCode': fanzineShortCode,
+      }
     }));
 
     if (imageId.isNotEmpty) {

@@ -311,12 +311,14 @@ Future<String> lookupLocationForAuthor({String? uid, String? username}) async {
 class CommentsRowPanel extends StatefulComponent {
   final String imageId;
   final String? fanzineId;
+  final String? shortCode;
   final String? fanzineTitle;
   final String? fanzinePublishedDate;
 
   const CommentsRowPanel({
     required this.imageId,
     this.fanzineId,
+    this.shortCode,
     this.fanzineTitle,
     this.fanzinePublishedDate,
     super.key,
@@ -336,6 +338,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
 
   // Fanzine metadata cache
   String _fanzineTitle = '';
+  String _fanzineShortCode = '';
   String _fanzinePublishedDate = '';
 
   // Standard reader comment input
@@ -361,6 +364,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
   void initState() {
     super.initState();
     _fanzineTitle = component.fanzineTitle ?? '';
+    _fanzineShortCode = component.shortCode ?? '';
     _fanzinePublishedDate = component.fanzinePublishedDate ?? '';
     if (_letterDate.isEmpty && _fanzinePublishedDate.isNotEmpty) {
       _letterDate = _fanzinePublishedDate;
@@ -382,6 +386,23 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
   @override
   void didUpdateComponent(CommentsRowPanel oldComponent) {
     super.didUpdateComponent(oldComponent);
+    if (oldComponent.shortCode != component.shortCode &&
+        component.shortCode != null &&
+        component.shortCode!.isNotEmpty) {
+      _fanzineShortCode = component.shortCode!;
+    }
+    if (oldComponent.fanzineTitle != component.fanzineTitle &&
+        component.fanzineTitle != null &&
+        component.fanzineTitle!.isNotEmpty) {
+      _fanzineTitle = component.fanzineTitle!;
+    }
+    if (oldComponent.fanzineId != component.fanzineId) {
+      _fanzineTitle = component.fanzineTitle ?? '';
+      _fanzineShortCode = component.shortCode ?? '';
+      if (kIsWeb) {
+        _fetchFanzineDataAndPermissions();
+      }
+    }
     if (oldComponent.imageId != component.imageId) {
       _bloc.add(LoadCommentsRequested(component.imageId));
       if (kIsWeb) {
@@ -413,6 +434,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
     String? pubMode;
     bool pubGuess = false;
     String? fzTitle;
+    String? fzShortCode;
 
     if (fzId != null && fzId.isNotEmpty) {
       if (UnsavedFanzineRegistry.fanzines.containsKey(fzId)) {
@@ -421,6 +443,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         pubMode = fz.publishedDateMode;
         pubGuess = fz.publishedDateGuess;
         fzTitle = fz.title;
+        fzShortCode = fz.shortCode;
         if (uid != null && (fz.curators.contains(uid) || fz.ownerId == uid || fz.editors.contains(uid))) {
           hasAccess = true;
         }
@@ -437,6 +460,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
             pubMode = data['publishedDateMode']?.toString();
             pubGuess = data['publishedDateGuess'] == true;
             fzTitle = data['title']?.toString();
+            fzShortCode = data['shortCode']?.toString();
             if (uid != null && (curators.contains(uid) || ownerId == uid || editors.contains(uid))) {
               hasAccess = true;
             }
@@ -476,8 +500,31 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         if (fzTitle != null && fzTitle.isNotEmpty && _fanzineTitle.isEmpty) {
           _fanzineTitle = fzTitle;
         }
+        if (fzShortCode != null && fzShortCode.isNotEmpty && _fanzineShortCode.isEmpty) {
+          _fanzineShortCode = fzShortCode;
+        }
       });
     }
+  }
+
+  String? get _resolvedShortCode {
+    if (component.shortCode != null && component.shortCode!.trim().isNotEmpty) {
+      return component.shortCode!.trim();
+    }
+    if (_fanzineShortCode.trim().isNotEmpty) {
+      return _fanzineShortCode.trim();
+    }
+    return null;
+  }
+
+  String? get _resolvedFanzineTitle {
+    if (_fanzineTitle.trim().isNotEmpty) {
+      return _fanzineTitle.trim();
+    }
+    if (component.fanzineTitle != null && component.fanzineTitle!.trim().isNotEmpty) {
+      return component.fanzineTitle!.trim();
+    }
+    return null;
   }
 
   void _onAuthorNameChanged(String val) {
@@ -727,7 +774,8 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         'likeCount': 0,
         'context': {
           'fanzineId': component.fanzineId,
-          'fanzineTitle': _fanzineTitle.isNotEmpty ? _fanzineTitle : component.fanzineTitle,
+          'fanzineTitle': _resolvedFanzineTitle,
+          'fanzineShortCode': _resolvedShortCode,
         }
       };
 
@@ -781,7 +829,8 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         imageId: component.imageId,
         text: textVal,
         fanzineId: component.fanzineId,
-        fanzineTitle: _fanzineTitle.isNotEmpty ? _fanzineTitle : component.fanzineTitle,
+        fanzineTitle: _resolvedFanzineTitle,
+        fanzineShortCode: _resolvedShortCode,
         displayName: profile?.displayName,
         username: profile?.username,
       ));
@@ -1089,6 +1138,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
               data: comment,
               isCuratorMode: true,
               fanzinePublishedDate: _fanzinePublishedDate,
+              currentFanzineId: component.fanzineId,
               key: ValueKey('curator_letter_${comment['_id']}'),
             ),
         ] else
@@ -1121,7 +1171,11 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
           )
         else
           for (var comment in comments)
-            CommentItem(data: comment, key: ValueKey(comment['_id'] ?? '')),
+            CommentItem(
+              data: comment,
+              currentFanzineId: component.fanzineId,
+              key: ValueKey(comment['_id'] ?? ''),
+            ),
         div(
           [
             div(
@@ -1188,12 +1242,14 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
 class CommentsColumnPanel extends StatefulComponent {
   final String imageId;
   final String? fanzineId;
+  final String? shortCode;
   final String? fanzineTitle;
   final String? fanzinePublishedDate;
 
   const CommentsColumnPanel({
     required this.imageId,
     this.fanzineId,
+    this.shortCode,
     this.fanzineTitle,
     this.fanzinePublishedDate,
     super.key,
@@ -1212,6 +1268,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   bool _isCurator = false;
 
   String _fanzineTitle = '';
+  String _fanzineShortCode = '';
   String _fanzinePublishedDate = '';
 
   String _newCommentText = "";
@@ -1235,6 +1292,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   void initState() {
     super.initState();
     _fanzineTitle = component.fanzineTitle ?? '';
+    _fanzineShortCode = component.shortCode ?? '';
     _fanzinePublishedDate = component.fanzinePublishedDate ?? '';
     if (_letterDate.isEmpty && _fanzinePublishedDate.isNotEmpty) {
       _letterDate = _fanzinePublishedDate;
@@ -1256,6 +1314,23 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   @override
   void didUpdateComponent(CommentsColumnPanel oldComponent) {
     super.didUpdateComponent(oldComponent);
+    if (oldComponent.shortCode != component.shortCode &&
+        component.shortCode != null &&
+        component.shortCode!.isNotEmpty) {
+      _fanzineShortCode = component.shortCode!;
+    }
+    if (oldComponent.fanzineTitle != component.fanzineTitle &&
+        component.fanzineTitle != null &&
+        component.fanzineTitle!.isNotEmpty) {
+      _fanzineTitle = component.fanzineTitle!;
+    }
+    if (oldComponent.fanzineId != component.fanzineId) {
+      _fanzineTitle = component.fanzineTitle ?? '';
+      _fanzineShortCode = component.shortCode ?? '';
+      if (kIsWeb) {
+        _fetchFanzineDataAndPermissions();
+      }
+    }
     if (oldComponent.imageId != component.imageId) {
       _bloc.add(LoadCommentsRequested(component.imageId));
       if (kIsWeb) {
@@ -1287,6 +1362,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
     String? pubMode;
     bool pubGuess = false;
     String? fzTitle;
+    String? fzShortCode;
 
     if (fzId != null && fzId.isNotEmpty) {
       if (UnsavedFanzineRegistry.fanzines.containsKey(fzId)) {
@@ -1295,6 +1371,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         pubMode = fz.publishedDateMode;
         pubGuess = fz.publishedDateGuess;
         fzTitle = fz.title;
+        fzShortCode = fz.shortCode;
         if (uid != null && (fz.curators.contains(uid) || fz.ownerId == uid || fz.editors.contains(uid))) {
           hasAccess = true;
         }
@@ -1311,6 +1388,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
             pubMode = data['publishedDateMode']?.toString();
             pubGuess = data['publishedDateGuess'] == true;
             fzTitle = data['title']?.toString();
+            fzShortCode = data['shortCode']?.toString();
             if (uid != null && (curators.contains(uid) || ownerId == uid || editors.contains(uid))) {
               hasAccess = true;
             }
@@ -1350,8 +1428,31 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         if (fzTitle != null && fzTitle.isNotEmpty && _fanzineTitle.isEmpty) {
           _fanzineTitle = fzTitle;
         }
+        if (fzShortCode != null && fzShortCode.isNotEmpty && _fanzineShortCode.isEmpty) {
+          _fanzineShortCode = fzShortCode;
+        }
       });
     }
+  }
+
+  String? get _resolvedShortCode {
+    if (component.shortCode != null && component.shortCode!.trim().isNotEmpty) {
+      return component.shortCode!.trim();
+    }
+    if (_fanzineShortCode.trim().isNotEmpty) {
+      return _fanzineShortCode.trim();
+    }
+    return null;
+  }
+
+  String? get _resolvedFanzineTitle {
+    if (_fanzineTitle.trim().isNotEmpty) {
+      return _fanzineTitle.trim();
+    }
+    if (component.fanzineTitle != null && component.fanzineTitle!.trim().isNotEmpty) {
+      return component.fanzineTitle!.trim();
+    }
+    return null;
   }
 
   void _onAuthorNameChanged(String val) {
@@ -1601,7 +1702,8 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         'likeCount': 0,
         'context': {
           'fanzineId': component.fanzineId,
-          'fanzineTitle': _fanzineTitle.isNotEmpty ? _fanzineTitle : component.fanzineTitle,
+          'fanzineTitle': _resolvedFanzineTitle,
+          'fanzineShortCode': _resolvedShortCode,
         }
       };
 
@@ -1655,7 +1757,8 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         imageId: component.imageId,
         text: textVal,
         fanzineId: component.fanzineId,
-        fanzineTitle: _fanzineTitle.isNotEmpty ? _fanzineTitle : component.fanzineTitle,
+        fanzineTitle: _resolvedFanzineTitle,
+        fanzineShortCode: _resolvedShortCode,
         displayName: profile?.displayName,
         username: profile?.username,
       ));
@@ -1963,6 +2066,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
               data: comment,
               isCuratorMode: true,
               fanzinePublishedDate: _fanzinePublishedDate,
+              currentFanzineId: component.fanzineId,
               key: ValueKey('curator_col_letter_${comment['_id']}'),
             ),
         ] else
@@ -1995,7 +2099,11 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
           )
         else
           for (var comment in comments)
-            CommentItem(data: comment, key: ValueKey(comment['_id'] ?? '')),
+            CommentItem(
+              data: comment,
+              currentFanzineId: component.fanzineId,
+              key: ValueKey(comment['_id'] ?? ''),
+            ),
         div(
           [
             div(
@@ -2063,12 +2171,14 @@ class CommentItem extends StatefulComponent {
   final Map<String, dynamic> data;
   final bool isCuratorMode;
   final String? fanzinePublishedDate;
+  final String? currentFanzineId;
   final VoidCallback? onCommentUpdated;
 
   const CommentItem({
     required this.data,
     this.isCuratorMode = false,
     this.fanzinePublishedDate,
+    this.currentFanzineId,
     this.onCommentUpdated,
     super.key,
   });
@@ -2543,6 +2653,28 @@ class _CommentItemState extends State<CommentItem> {
       dateStr = '${createdAt.month.toString().padLeft(2, '0')}.${createdAt.day.toString().padLeft(2, '0')}.${createdAt.year.toString().substring(2)}';
     }
     final targetProfileHref = '/@$username';
+    final dynamic rawContext = component.data['context'];
+    final Map<String, dynamic>? commentContext =
+        rawContext is Map ? Map<String, dynamic>.from(rawContext) : null;
+    final String contextFanzineId =
+        commentContext?['fanzineId']?.toString().trim() ?? '';
+    final String contextFanzineTitle =
+        commentContext?['fanzineTitle']?.toString().trim() ?? '';
+    final String contextShortCode =
+        (commentContext?['fanzineShortCode'] ?? commentContext?['shortCode'])
+            ?.toString()
+            .trim() ??
+        '';
+    final String activeFanzineId = component.currentFanzineId?.trim() ?? '';
+    final bool showProvenanceBadge =
+        contextFanzineId.isNotEmpty && contextFanzineId != activeFanzineId;
+    final String provenanceTitle = contextFanzineTitle.isNotEmpty
+        ? contextFanzineTitle
+        : (contextShortCode.isNotEmpty ? contextShortCode : 'another fanzine');
+    final String provenanceHref = contextShortCode.isNotEmpty
+        ? '/$contextShortCode'
+        : '/reader/$contextFanzineId';
+
     return div(
       [
         // Left Column: Avatar
@@ -2601,6 +2733,17 @@ class _CommentItemState extends State<CommentItem> {
                             attributes: const {
                               'style':
                               'font-size: 8px; font-weight: bold; background: #e0e7ff; color: #3730a3; padding: 1px 4px; border-radius: 4px; text-transform: uppercase;'
+                            },
+                          ),
+                        if (showProvenanceBadge)
+                          a(
+                            [Component.text('via $provenanceTitle')],
+                            href: provenanceHref,
+                            classes: 'hover:underline',
+                            attributes: {
+                              'title': 'Originally posted in $provenanceTitle',
+                              'style':
+                              'font-size: 10px; font-weight: 500; color: #64748b; background-color: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 9999px; padding: 1px 7px; text-decoration: none; display: inline-flex; align-items: center;'
                             },
                           ),
                       ],

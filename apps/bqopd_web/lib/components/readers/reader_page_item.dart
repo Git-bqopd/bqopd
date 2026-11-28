@@ -251,6 +251,8 @@ class ReaderPageItem extends StatelessComponent {
         inner = CommentsRowPanel(
           imageId: imageId,
           fanzineId: fanzineId,
+          shortCode: shortCode,
+          fanzineTitle: fanzineTitle,
         );
         break;
       case BonusRowType.tags:

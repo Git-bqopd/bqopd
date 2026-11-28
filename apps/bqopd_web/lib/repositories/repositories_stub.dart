@@ -50,7 +50,7 @@ class StubEngagementRepository implements IEngagementRepository {
   @override
   Stream<List<Map<String, dynamic>>> watchImageComments(String imageId) => Stream.value([]);
   @override
-  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? displayName, String? username}) async {}
+  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? fanzineShortCode, String? displayName, String? username}) async {}
   @override
   Future<void> deleteComment(String commentId, String imageId) async {}
   @override

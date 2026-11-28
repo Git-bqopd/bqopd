@@ -31,9 +31,10 @@ class AddCommentRequested extends InteractionEvent {
   final String text;
   final String? fanzineId;
   final String? fanzineTitle;
+  final String? fanzineShortCode;
   final String? displayName;
   final String? username;
-  AddCommentRequested({required this.imageId, required this.text, this.fanzineId, this.fanzineTitle, this.displayName, this.username});
+  AddCommentRequested({required this.imageId, required this.text, this.fanzineId, this.fanzineTitle, this.fanzineShortCode, this.displayName, this.username});
 }
 
 class DeleteCommentRequested extends InteractionEvent {
@@ -121,6 +122,7 @@ class InteractionBloc extends Bloc<InteractionEvent, InteractionState> {
         text: event.text,
         fanzineId: event.fanzineId,
         fanzineTitle: event.fanzineTitle,
+        fanzineShortCode: event.fanzineShortCode,
         displayName: event.displayName,
         username: event.username,
       );
