@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../utils/web_firebase_interop.dart';
+import '../utils/web_shortcode_service.dart';
 
 class WebUploadRepository implements IUploadRepository {
   @override
@@ -11,9 +12,22 @@ class WebUploadRepository implements IUploadRepository {
 
   @override
   Future<void> saveImageMetadata(Map<String, dynamic> data) async {
+    final imageId = 'img_${DateTime.now().millisecondsSinceEpoch}';
+    final String? email = getCurrentUserEmail();
+    final bool useVanity =
+        email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
+    final String shortCode = await WebShortcodeService.assignShortcode(
+          contentType: 'image',
+          contentId: imageId,
+          isVanity: useVanity,
+        ) ??
+        imageId.substring(imageId.length - 7).toUpperCase();
+
     final dataToSave = Map<String, dynamic>.from(data);
+    dataToSave['shortCode'] = shortCode;
+    dataToSave['originShortCode'] = shortCode;
     dataToSave['timestamp'] = WebFieldValue.serverTimestamp();
-    await fsAddDoc('images', jsonEncode(dataToSave));
+    await fsSetDoc('images/$imageId', jsonEncode(dataToSave), true);
   }
 
   @override

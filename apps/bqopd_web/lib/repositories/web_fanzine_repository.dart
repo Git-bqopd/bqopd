@@ -130,6 +130,89 @@ class WebFanzineRepository implements IFanzineRepository {
     );
   }
 
+  /// Stamps permanent origin identity (`originFolioId`, `originShortCode`,
+  /// `originFolioTitle`) onto `images/{imageId}` documents belonging to [fanzineId].
+  Future<void> _stampOriginMetadata({
+    required String fanzineId,
+    required String? shortCode,
+    required String title,
+    List<FanzinePage>? knownPages,
+    List<String>? imageIds,
+  }) async {
+    final Set<String> targetImageIds = {};
+
+    if (imageIds != null) {
+      for (final id in imageIds) {
+        if (id.isNotEmpty) {
+          targetImageIds.add(id);
+        }
+      }
+    } else {
+      if (knownPages != null) {
+        for (final p in knownPages) {
+          if (p.imageId != null && p.imageId!.isNotEmpty) {
+            targetImageIds.add(p.imageId!);
+          }
+        }
+      } else {
+        try {
+          final pagesRes = await fsQuery(
+            'fanzines/$fanzineId/pages',
+            '',
+            '',
+            '',
+            '',
+          );
+          final List decodedPages = jsonDecode(pagesRes) as List;
+          for (final item in decodedPages) {
+            final pData = item['data'] as Map<String, dynamic>? ?? {};
+            final imgId = pData['imageId']?.toString() ?? '';
+            if (imgId.isNotEmpty) {
+              targetImageIds.add(imgId);
+            }
+          }
+        } catch (e) {
+          print('[WebFanzineRepository] Error querying pages for origin stamp: $e');
+        }
+      }
+
+      // Also include inline assets whose folioContext matches this fanzine
+      try {
+        final contextRes = await fsQuery(
+          'images',
+          'folioContext',
+          '==',
+          jsonEncode(fanzineId),
+          '',
+        );
+        final List decodedImgs = jsonDecode(contextRes) as List;
+        for (final item in decodedImgs) {
+          final id = item['id']?.toString() ?? '';
+          if (id.isNotEmpty) {
+            targetImageIds.add(id);
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (targetImageIds.isEmpty) return;
+
+    final Map<String, dynamic> originPayload = {
+      'originFolioId': fanzineId,
+      'originFolioTitle': title,
+    };
+    if (shortCode != null && shortCode.isNotEmpty) {
+      originPayload['originShortCode'] = shortCode;
+    }
+
+    final payloadStr = jsonEncode(originPayload);
+    await Future.wait(
+      targetImageIds.map(
+            (id) => fsUpdateDoc('images/$id', payloadStr).catchError((_) {}),
+      ),
+    );
+  }
+
   @override
   Future<void> updateFanzine(String fanzineId, Map<String, dynamic> data) async {
     if (UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
@@ -248,6 +331,13 @@ class WebFanzineRepository implements IFanzineRepository {
           knownPages: pages,
         );
 
+        await _stampOriginMetadata(
+          fanzineId: fanzineId,
+          shortCode: updatedFz.shortCode,
+          title: updatedFz.title,
+          knownPages: pages,
+        );
+
         UnsavedFanzineRegistry.remove(fanzineId);
         UnsavedFanzineRegistry.getOrCreateFanzineController(fanzineId).add(updatedFz);
         UnsavedFanzineRegistry.getOrCreatePagesController(fanzineId).add(pages);
@@ -262,6 +352,29 @@ class WebFanzineRepository implements IFanzineRepository {
         fanzineId: fanzineId,
         isLive: data['isLive'] == true,
       );
+    }
+
+    if (data.containsKey('title') ||
+        data.containsKey('shortCode') ||
+        data.containsKey('isLive')) {
+      try {
+        final fzRes = await fsGetDoc('fanzines/$fanzineId');
+        final fzDoc = jsonDecode(fzRes);
+        if (fzDoc['exists'] == true && fzDoc['data'] is Map) {
+          final fzData = fzDoc['data'] as Map<String, dynamic>;
+          final String? fzShortCode =
+              (data['shortCode'] ?? fzData['shortCode'])?.toString();
+          final String fzTitle =
+              (data['title'] ?? fzData['title'] ?? '').toString();
+          await _stampOriginMetadata(
+            fanzineId: fanzineId,
+            shortCode: fzShortCode,
+            title: fzTitle,
+          );
+        }
+      } catch (e) {
+        print('[WebFanzineRepository] Error stamping origin metadata: $e');
+      }
     }
   }
 
@@ -532,16 +645,24 @@ class WebFanzineRepository implements IFanzineRepository {
       print('[insertPublisherPage WebP Compile Error] $e');
     }
 
-    // Determine initial status based on whether parent fanzine is already live
+    // Determine initial status and parent folio identity
     bool isParentLive = false;
+    String? parentShortCode;
+    String parentTitle = '';
     if (UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
-      isParentLive = UnsavedFanzineRegistry.fanzines[fanzineId]!.isLive;
+      final parentFz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
+      isParentLive = parentFz.isLive;
+      parentShortCode = parentFz.shortCode;
+      parentTitle = parentFz.title;
     } else {
       try {
         final fzRes = await fsGetDoc('fanzines/$fanzineId');
         final fzDoc = jsonDecode(fzRes);
         if (fzDoc['exists'] == true && fzDoc['data'] is Map) {
-          isParentLive = (fzDoc['data'] as Map)['isLive'] == true;
+          final fzData = fzDoc['data'] as Map<String, dynamic>;
+          isParentLive = fzData['isLive'] == true;
+          parentShortCode = fzData['shortCode']?.toString();
+          parentTitle = (fzData['title'] ?? '').toString();
         }
       } catch (_) {}
     }
@@ -609,10 +730,22 @@ class WebFanzineRepository implements IFanzineRepository {
       final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
       UnsavedFanzineRegistry.add(fz, currentPages);
       await fsSetDoc('images/$imageId', jsonEncode(imageMetadata), true);
+      await _stampOriginMetadata(
+        fanzineId: fanzineId,
+        shortCode: parentShortCode,
+        title: parentTitle,
+        imageIds: [imageId],
+      );
       return imageId;
     }
 
     await fsSetDoc('images/$imageId', jsonEncode(imageMetadata), true);
+    await _stampOriginMetadata(
+      fanzineId: fanzineId,
+      shortCode: parentShortCode,
+      title: parentTitle,
+      imageIds: [imageId],
+    );
     final List<Future<void>> updates = [];
     for (final p in allPages) {
       if (p.pageNumber > afterPageNumber) {
