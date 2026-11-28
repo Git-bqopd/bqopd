@@ -1,8 +1,6 @@
-import 'dart:convert';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
-import '../../utils/web_firebase_interop.dart';
 import '../social_toolbar.dart';
 import '../panels/panel_container.dart';
 import '../panels/text_reader_panel.dart';
@@ -23,7 +21,7 @@ import '../panels/share_panel.dart';
 /// hosting the high-resolution image, social toolbar, and expandable detail panels.
 /// Directly maps bonusRow accordion drawers to specialized RowPanel implementations
 /// and forwards pre-baked static HTML directly to the text reader panel for instant display.
-class ReaderPageItem extends StatefulComponent {
+class ReaderPageItem extends StatelessComponent {
   final String fanzineId;
   final String? shortCode;
   final String? fanzineType;
@@ -40,6 +38,8 @@ class ReaderPageItem extends StatefulComponent {
   final VoidCallback? onOpenGrid;
   final Map<String, dynamic>? initialImageStats;
   final Set<String> likedImageIds;
+  final Map<String, bool>? socialButtonVisibility;
+  final void Function(String toolId)? onToggleSocialButtonVisibility;
   final AuthState? authState;
   final AuthBloc? authBloc;
   final bool isEditingMode;
@@ -65,6 +65,8 @@ class ReaderPageItem extends StatefulComponent {
     this.onOpenGrid,
     this.initialImageStats,
     required this.likedImageIds,
+    this.socialButtonVisibility,
+    this.onToggleSocialButtonVisibility,
     this.authState,
     this.authBloc,
     this.isEditingMode = false,
@@ -75,78 +77,36 @@ class ReaderPageItem extends StatefulComponent {
     super.key,
   });
 
-  @override
-  State<ReaderPageItem> createState() => _ReaderPageItemState();
-}
-
-class _ReaderPageItemState extends State<ReaderPageItem> {
-  dynamic _imgDataUnsub;
-  String? _liveImageUrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _listenToTemplateImageContents();
-  }
-
-  @override
-  void didUpdateComponent(ReaderPageItem oldComponent) {
-    super.didUpdateComponent(oldComponent);
-    if (oldComponent.pageData['imageId'] != component.pageData['imageId']) {
-      _liveImageUrl = null;
-      _listenToTemplateImageContents();
-    }
-  }
-
-  @override
-  void dispose() {
-    _imgDataUnsub?.cancel();
-    super.dispose();
-  }
-
-  void _listenToTemplateImageContents() {
-    _imgDataUnsub?.cancel();
-    _imgDataUnsub = null;
-    final imageId = component.pageData['imageId'] as String?;
-    final templateId = component.pageData['templateId'] as String?;
-
-    // Verify template definition against the unified PageTemplateRegistry
-    final templateDef = PageTemplateRegistry.getTemplate(templateId);
-    if (imageId == null || imageId.isEmpty || templateDef == null) return;
-
-    _imgDataUnsub = fsListenDoc('images/$imageId', (String jsonStr) {
-      try {
-        final doc = jsonDecode(jsonStr);
-        if (doc['exists'] == true && mounted) {
-          final data = doc['data'] as Map<String, dynamic>?;
-          setState(() {
-            _liveImageUrl = data?['listUrl'] ?? data?['fileUrl'];
-          });
-        }
-      } catch (_) {}
-    });
-  }
-
   void _handleTogglePanel(BonusRowType type) {
-    if (component.onTogglePanel != null) {
-      component.onTogglePanel!(type, component.pageIndex);
+    if (onTogglePanel != null) {
+      onTogglePanel!(type, pageIndex);
     }
   }
 
   @override
   Component build(BuildContext context) {
-    final String imageId = component.pageData['imageId'] ?? '';
-    final String? url = _liveImageUrl ??
-        component.pageData['listUrl'] ??
-        component.pageData['imageUrl'];
+    final String imageId = pageData['imageId'] ?? '';
+    final String? templateId = pageData['templateId'] as String?;
+    final bool isTemplatePage =
+        PageTemplateRegistry.getTemplate(templateId) != null;
+
+    // For compiled template pages, prefer live-updated URLs from `initialImageStats`
+    // so recompilations reflect immediately without opening a per-page Firestore listener.
+    final String? liveTemplateUrl = isTemplatePage
+        ? (initialImageStats?['listUrl'] ?? initialImageStats?['fileUrl'])
+        ?.toString()
+        : null;
+    final String? url = (liveTemplateUrl != null && liveTemplateUrl.isNotEmpty)
+        ? liveTemplateUrl
+        : (pageData['listUrl'] ?? pageData['imageUrl'])?.toString();
+
     final int resolvedPageNumber =
-        component.pageData['pageNumber'] ?? (component.pageIndex + 1);
+        pageData['pageNumber'] ?? (pageIndex + 1);
     final String? youtubeId =
-    (component.pageData['youtubeId'] ?? component.initialImageStats?['youtubeId'])
-        ?.toString();
-    final bool isIndiciaPage = (component.pageData['isIndiciaPage'] == true) ||
-        (component.initialImageStats?['isIndiciaPage'] == true) ||
-        (component.pageData['templateId']?.toString() == 'indicia');
+    (pageData['youtubeId'] ?? initialImageStats?['youtubeId'])?.toString();
+    final bool isIndiciaPage = (pageData['isIndiciaPage'] == true) ||
+        (initialImageStats?['isIndiciaPage'] == true) ||
+        (pageData['templateId']?.toString() == 'indicia');
 
     return div(
       classes:
@@ -165,8 +125,8 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
           },
           events: {
             'click': (e) {
-              if (component.onPageImageTap != null) {
-                component.onPageImageTap!(component.pageIndex);
+              if (onPageImageTap != null) {
+                onPageImageTap!(pageIndex);
               }
             }
           },
@@ -187,26 +147,34 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
                 classes:
                 'flex-col gap-2 py-4 w-full h-full justify-center items-center p-8',
                 [
-                  div([],
-                      classes: 'skeleton-line shimmer-bg',
-                      attributes: const {
-                        'style': 'width: 80%; height: 16px; margin-bottom: 12px;'
-                      }),
-                  div([],
-                      classes: 'skeleton-line medium shimmer-bg',
-                      attributes: const {
-                        'style': 'width: 90%; height: 16px; margin-bottom: 12px;'
-                      }),
-                  div([],
-                      classes: 'skeleton-line shimmer-bg',
-                      attributes: const {
-                        'style': 'width: 70%; height: 16px; margin-bottom: 12px;'
-                      }),
-                  div([],
-                      classes: 'skeleton-line short shimmer-bg',
-                      attributes: const {
-                        'style': 'width: 50%; height: 16px; margin-bottom: 12px;'
-                      }),
+                  div(
+                    [],
+                    classes: 'skeleton-line shimmer-bg',
+                    attributes: const {
+                      'style': 'width: 80%; height: 16px; margin-bottom: 12px;'
+                    },
+                  ),
+                  div(
+                    [],
+                    classes: 'skeleton-line medium shimmer-bg',
+                    attributes: const {
+                      'style': 'width: 90%; height: 16px; margin-bottom: 12px;'
+                    },
+                  ),
+                  div(
+                    [],
+                    classes: 'skeleton-line shimmer-bg',
+                    attributes: const {
+                      'style': 'width: 70%; height: 16px; margin-bottom: 12px;'
+                    },
+                  ),
+                  div(
+                    [],
+                    classes: 'skeleton-line short shimmer-bg',
+                    attributes: const {
+                      'style': 'width: 50%; height: 16px; margin-bottom: 12px;'
+                    },
+                  ),
                 ],
               )
           ],
@@ -220,34 +188,36 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
           [
             SocialToolbar(
               imageId: imageId,
-              fanzineId: component.fanzineId,
-              shortCode: component.shortCode,
-              fanzineType: component.fanzineType,
+              fanzineId: fanzineId,
+              shortCode: shortCode,
+              fanzineType: fanzineType,
               pageNumber: resolvedPageNumber,
-              activeScope: component.activeScope,
-              onOpenGrid: component.onOpenGrid,
-              activeBonusRow: component.activeGlobalPanel,
+              activeScope: activeScope,
+              onOpenGrid: onOpenGrid,
+              activeBonusRow: activeGlobalPanel,
               onToggleBonusRow: _handleTogglePanel,
-              likedImageIds: component.likedImageIds,
-              initialImageStats: component.initialImageStats,
+              likedImageIds: likedImageIds,
+              initialImageStats: initialImageStats,
+              socialButtonVisibility: socialButtonVisibility,
+              onToggleButtonVisibility: onToggleSocialButtonVisibility,
               youtubeId: youtubeId,
               isIndiciaPage: isIndiciaPage,
-              isGame: (component.pageData['isGame'] == true) ||
-                  (component.initialImageStats?['isGame'] == true) ||
-                  (component.pageData['templateId']
+              isGame: (pageData['isGame'] == true) ||
+                  (initialImageStats?['isGame'] == true) ||
+                  (pageData['templateId']
                       ?.toString()
                       .startsWith('terminal_') ??
                       false),
-              authState: component.authState,
-              authBloc: component.authBloc,
-              isEditingMode: component.isEditingMode,
+              authState: authState,
+              authBloc: authBloc,
+              isEditingMode: isEditingMode,
             ),
-            if (component.activeGlobalPanel != null &&
-                component.activeGlobalPanel != BonusRowType.settings)
+            if (activeGlobalPanel != null &&
+                activeGlobalPanel != BonusRowType.settings)
               div(
                 classes: 'hidden-on-desktop w-full',
                 [
-                  _buildPanelContent(imageId, component.activeGlobalPanel!),
+                  _buildPanelContent(imageId, activeGlobalPanel!),
                 ],
               ),
           ],
@@ -261,12 +231,13 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
     String title = "";
     switch (activePanel) {
       case BonusRowType.textReader:
-        final preloadedHtml = (component.pageData['textHtml'] ?? component.pageData['text_html'])?.toString();
-        final preloadedText = component.pageData['text']?.toString();
+        final preloadedHtml =
+        (pageData['textHtml'] ?? pageData['text_html'])?.toString();
+        final preloadedText = pageData['text']?.toString();
         title = "";
         inner = TextReaderRowPanel(
           imageId: imageId,
-          fanzineId: component.fanzineId,
+          fanzineId: fanzineId,
           preloadedHtml: preloadedHtml,
           preloadedText: preloadedText,
         );
@@ -275,7 +246,7 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
         title = "Comments";
         inner = CommentsRowPanel(
           imageId: imageId,
-          fanzineId: component.fanzineId,
+          fanzineId: fanzineId,
         );
         break;
       case BonusRowType.tags:
@@ -291,21 +262,21 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
         title = "";
         inner = EditTextRowPanel(
           imageId: imageId,
-          fanzineId: component.fanzineId,
+          fanzineId: fanzineId,
         );
         break;
       case BonusRowType.entities:
         title = "";
         inner = EntitiesRowPanel(
           imageId: imageId,
-          fanzineId: component.fanzineId,
-          isEditingMode: component.isEditingMode,
-          activeScope: component.activeScope,
+          fanzineId: fanzineId,
+          isEditingMode: isEditingMode,
+          activeScope: activeScope,
         );
         break;
       case BonusRowType.indicia:
         title = "Issue Indicia";
-        inner = IndiciaRowPanel(fanzineId: component.fanzineId);
+        inner = IndiciaRowPanel(fanzineId: fanzineId);
         break;
       case BonusRowType.credits:
         title = "Creators";
@@ -323,7 +294,7 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
         title = "New Page Text Editor";
         inner = PublisherTextRowPanel(
           imageId: imageId,
-          fanzineId: component.fanzineId,
+          fanzineId: fanzineId,
         );
         break;
       case BonusRowType.terminal:
@@ -333,20 +304,18 @@ class _ReaderPageItemState extends State<ReaderPageItem> {
       case BonusRowType.shareOptions:
         title = "Share & Print Spread";
         inner = ShareRowPanel(
-          fanzineId: component.fanzineId,
-          shortCode: component.shortCode,
-          fanzineTitle: component.fanzineTitle,
-          masterIndicia: component.masterIndicia,
-          startMonth: component.startMonth,
-          startYear: component.startYear,
-          hasCover: component.hasCover,
-          pages: component.allPages.isNotEmpty
-              ? component.allPages
-              : [component.pageData],
-          pageData: component.pageData,
-          pageIndex: component.pageIndex,
-          preloadedImageStats: component.preloadedImageStats,
-          isTarget: component.isPanelTarget,
+          fanzineId: fanzineId,
+          shortCode: shortCode,
+          fanzineTitle: fanzineTitle,
+          masterIndicia: masterIndicia,
+          startMonth: startMonth,
+          startYear: startYear,
+          hasCover: hasCover,
+          pages: allPages.isNotEmpty ? allPages : [pageData],
+          pageData: pageData,
+          pageIndex: pageIndex,
+          preloadedImageStats: preloadedImageStats,
+          isTarget: isPanelTarget,
         );
         break;
       default:

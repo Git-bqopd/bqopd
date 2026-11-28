@@ -40,6 +40,8 @@ class PanelColumnRenderer extends StatelessComponent {
   final VoidCallback onClose;
   final int targetIndex;
   final void Function(int pageIndex)? onPageCardTap;
+  final Map<String, bool>? socialButtonVisibility;
+  final void Function(String toolId)? onToggleSocialButtonVisibility;
 
   const PanelColumnRenderer({
     required this.fanzineId,
@@ -58,6 +60,8 @@ class PanelColumnRenderer extends StatelessComponent {
     required this.onClose,
     this.targetIndex = 0,
     this.onPageCardTap,
+    this.socialButtonVisibility,
+    this.onToggleSocialButtonVisibility,
     super.key,
   });
 
@@ -135,6 +139,7 @@ class PanelColumnRenderer extends StatelessComponent {
           fanzineId: fanzineId,
           imageId: imageId,
           pages: pages,
+          preloadedStats: preloadedImageStats,
         );
       case BonusRowType.terminal:
         return TerminalColumnPanel(imageId: imageId);
@@ -144,6 +149,8 @@ class PanelColumnRenderer extends StatelessComponent {
         return SettingsColumnPanel(
           activeScope: _effectiveScope,
           fanzineType: fanzineType,
+          socialButtonVisibility: socialButtonVisibility,
+          onToggleButtonVisibility: onToggleSocialButtonVisibility,
         );
       case BonusRowType.publisher:
         return const PublisherColumnPanel();

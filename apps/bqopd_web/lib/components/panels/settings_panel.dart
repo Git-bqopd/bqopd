@@ -28,13 +28,20 @@ String? _disclaimerForTool(ReaderTool tool, {required bool isLocked}) {
 }
 
 /// Dedicated inline drawer (bonusRow) view for toolbar button customization.
+///
+/// Consumes hoisted [socialButtonVisibility] and [onToggleButtonVisibility] when provided
+/// by parent layout components so opening the drawer triggers zero additional Firestore reads.
 class SettingsRowPanel extends StatefulComponent {
   final ToolScope activeScope;
   final String? fanzineType;
+  final Map<String, bool>? socialButtonVisibility;
+  final void Function(String toolId)? onToggleButtonVisibility;
 
   const SettingsRowPanel({
     this.activeScope = ToolScope.reader,
     this.fanzineType,
+    this.socialButtonVisibility,
+    this.onToggleButtonVisibility,
     super.key,
   });
 
@@ -43,14 +50,33 @@ class SettingsRowPanel extends StatefulComponent {
 }
 
 class _SettingsRowPanelState extends State<SettingsRowPanel> {
-  Map<String, bool> _visibility = {};
+  Map<String, bool> _localVisibility = {};
   bool _loading = true;
   String? _uid;
+
+  bool get _usesHoistedVisibility => component.socialButtonVisibility != null;
+
+  Map<String, bool> get _effectiveVisibility =>
+      component.socialButtonVisibility ?? _localVisibility;
 
   @override
   void initState() {
     super.initState();
-    if (kIsWeb) {
+    if (_usesHoistedVisibility) {
+      _uid = kIsWeb ? getCurrentUserId() : null;
+      _loading = false;
+    } else if (kIsWeb) {
+      _loadPreferences();
+    }
+  }
+
+  @override
+  void didUpdateComponent(SettingsRowPanel oldComponent) {
+    super.didUpdateComponent(oldComponent);
+    if (_usesHoistedVisibility) {
+      _uid = kIsWeb ? getCurrentUserId() : null;
+      _loading = false;
+    } else if (oldComponent.socialButtonVisibility != null && kIsWeb) {
       _loadPreferences();
     }
   }
@@ -70,7 +96,7 @@ class _SettingsRowPanelState extends State<SettingsRowPanel> {
         final buttons = prefs['socialButtons'] as Map<String, dynamic>? ?? {};
         setState(() {
           _uid = uid;
-          _visibility = Map<String, bool>.from(buttons);
+          _localVisibility = Map<String, bool>.from(buttons);
           _loading = false;
         });
       }
@@ -81,46 +107,70 @@ class _SettingsRowPanelState extends State<SettingsRowPanel> {
   }
 
   Future<void> _toggle(String toolId) async {
-    if (_uid == null || toolId == 'Grid' || toolId == 'Like') return;
-    final current = _visibility[toolId] ?? true;
+    if (toolId == 'Grid' || toolId == 'Like') return;
+
+    if (component.onToggleButtonVisibility != null) {
+      component.onToggleButtonVisibility!(toolId);
+      return;
+    }
+
+    final uid = _uid ?? getCurrentUserId();
+    if (uid == null) return;
+    final current = _localVisibility[toolId] ?? true;
     final next = !current;
     setState(() {
-      _visibility[toolId] = next;
+      _localVisibility[toolId] = next;
     });
-    await fsUpdateDoc('Users/$_uid', jsonEncode({
-      'preferences.socialButtons.$toolId': next
-    }));
+    await fsUpdateDoc(
+      'Users/$uid',
+      jsonEncode({'preferences.socialButtons.$toolId': next}),
+    );
   }
 
   @override
   Component build(BuildContext context) {
-    if (_loading) return div(classes: 'p-4 text-center', [Component.text('Loading preferences...')]);
-    if (_uid == null) {
-      return div(classes: 'p-6 text-center flex flex-col justify-center items-center gap-2', [
-        p(classes: 'text-gray text-sm', [Component.text('Please sign in to customize your toolbar.')]),
-        button(
+    final String? effectiveUid =
+    _usesHoistedVisibility ? (kIsWeb ? getCurrentUserId() : null) : _uid;
+
+    if (!_usesHoistedVisibility && _loading) {
+      return div(
+        classes: 'p-4 text-center',
+        [Component.text('Loading preferences...')],
+      );
+    }
+    if (effectiveUid == null) {
+      return div(
+        classes: 'p-6 text-center flex flex-col justify-center items-center gap-2',
+        [
+          p(
+            classes: 'text-gray text-sm',
+            [Component.text('Please sign in to customize your toolbar.')],
+          ),
+          button(
             classes: 'btn-primary mt-2',
             events: {'click': (e) => GlobalModalBus.show()},
-            [Component.text('Sign In')]
-        )
-      ]);
+            [Component.text('Sign In')],
+          ),
+        ],
+      );
     }
 
     final scopeTools = _toolsForScope(component.activeScope, component.fanzineType);
 
     return div(classes: 'flex-col gap-2 py-4', [
-      for (var tool in scopeTools)
-        _buildToggleRow(tool)
+      for (var tool in scopeTools) _buildToggleRow(tool),
     ]);
   }
 
   Component _buildToggleRow(ReaderTool tool) {
     final bool isLocked = tool.id == 'Grid' || tool.id == 'Like';
-    final bool isVisible = isLocked ? true : (_visibility[tool.id] ?? true);
+    final bool isVisible =
+    isLocked ? true : (_effectiveVisibility[tool.id] ?? true);
     final String? disclaimer = _disclaimerForTool(tool, isLocked: isLocked);
 
     return div(
-      classes: 'flex-row items-center justify-between p-3 border-b border-gray-50 ${isLocked ? "" : "hover:bg-gray-50 cursor-pointer"} transition-colors',
+      classes:
+      'flex-row items-center justify-between p-3 border-b border-gray-50 ${isLocked ? "" : "hover:bg-gray-50 cursor-pointer"} transition-colors',
       attributes: {
         if (isLocked) 'style': 'cursor: not-allowed;',
       },
@@ -129,24 +179,38 @@ class _SettingsRowPanelState extends State<SettingsRowPanel> {
       },
       [
         div(
-          attributes: const {'style': 'display: flex; flex-direction: column; gap: 2px; padding-right: 12px;'},
+          attributes: const {
+            'style':
+            'display: flex; flex-direction: column; gap: 2px; padding-right: 12px;'
+          },
           [
             div(
-              attributes: const {'style': 'display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;'},
+              attributes: const {
+                'style':
+                'display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;'
+              },
               [
                 span(
-                  attributes: const {'style': 'font-size: 13px; font-weight: bold; color: #1e293b;'},
+                  attributes: const {
+                    'style':
+                    'font-size: 13px; font-weight: bold; color: #1e293b;'
+                  },
                   [Component.text(tool.label)],
                 ),
                 if (disclaimer != null)
                   span(
-                    attributes: const {'style': 'font-size: 11px; color: #94a3b8; font-weight: normal;'},
+                    attributes: const {
+                      'style':
+                      'font-size: 11px; color: #94a3b8; font-weight: normal;'
+                    },
                     [Component.text(disclaimer)],
                   ),
               ],
             ),
             span(
-              attributes: const {'style': 'font-size: 11px; color: #64748b; line-height: 1.3;'},
+              attributes: const {
+                'style': 'font-size: 11px; color: #64748b; line-height: 1.3;'
+              },
               [Component.text(tool.description)],
             ),
           ],
@@ -201,13 +265,21 @@ Component _buildSvgSwitch({
 }
 
 /// Dedicated desktop 3rd column (bonusColumn) single-window view for toolbar configuration.
+///
+/// Consumes hoisted [socialButtonVisibility] and [onToggleButtonVisibility] when provided
+/// by parent layout components so opening the panel renders instantaneously without
+/// extra Firestore reads.
 class SettingsColumnPanel extends StatefulComponent {
   final ToolScope activeScope;
   final String? fanzineType;
+  final Map<String, bool>? socialButtonVisibility;
+  final void Function(String toolId)? onToggleButtonVisibility;
 
   const SettingsColumnPanel({
     this.activeScope = ToolScope.reader,
     this.fanzineType,
+    this.socialButtonVisibility,
+    this.onToggleButtonVisibility,
     super.key,
   });
 
@@ -216,14 +288,33 @@ class SettingsColumnPanel extends StatefulComponent {
 }
 
 class _SettingsColumnPanelState extends State<SettingsColumnPanel> {
-  Map<String, bool> _visibility = {};
+  Map<String, bool> _localVisibility = {};
   bool _loading = true;
   String? _uid;
+
+  bool get _usesHoistedVisibility => component.socialButtonVisibility != null;
+
+  Map<String, bool> get _effectiveVisibility =>
+      component.socialButtonVisibility ?? _localVisibility;
 
   @override
   void initState() {
     super.initState();
-    if (kIsWeb) {
+    if (_usesHoistedVisibility) {
+      _uid = kIsWeb ? getCurrentUserId() : null;
+      _loading = false;
+    } else if (kIsWeb) {
+      _loadPreferences();
+    }
+  }
+
+  @override
+  void didUpdateComponent(SettingsColumnPanel oldComponent) {
+    super.didUpdateComponent(oldComponent);
+    if (_usesHoistedVisibility) {
+      _uid = kIsWeb ? getCurrentUserId() : null;
+      _loading = false;
+    } else if (oldComponent.socialButtonVisibility != null && kIsWeb) {
       _loadPreferences();
     }
   }
@@ -243,7 +334,7 @@ class _SettingsColumnPanelState extends State<SettingsColumnPanel> {
         final buttons = prefs['socialButtons'] as Map<String, dynamic>? ?? {};
         setState(() {
           _uid = uid;
-          _visibility = Map<String, bool>.from(buttons);
+          _localVisibility = Map<String, bool>.from(buttons);
           _loading = false;
         });
       }
@@ -254,39 +345,63 @@ class _SettingsColumnPanelState extends State<SettingsColumnPanel> {
   }
 
   Future<void> _toggle(String toolId) async {
-    if (_uid == null || toolId == 'Grid' || toolId == 'Like') return;
-    final current = _visibility[toolId] ?? true;
+    if (toolId == 'Grid' || toolId == 'Like') return;
+
+    if (component.onToggleButtonVisibility != null) {
+      component.onToggleButtonVisibility!(toolId);
+      return;
+    }
+
+    final uid = _uid ?? getCurrentUserId();
+    if (uid == null) return;
+    final current = _localVisibility[toolId] ?? true;
     final next = !current;
     setState(() {
-      _visibility[toolId] = next;
+      _localVisibility[toolId] = next;
     });
-    await fsUpdateDoc('Users/$_uid', jsonEncode({
-      'preferences.socialButtons.$toolId': next
-    }));
+    await fsUpdateDoc(
+      'Users/$uid',
+      jsonEncode({'preferences.socialButtons.$toolId': next}),
+    );
   }
 
   @override
   Component build(BuildContext context) {
-    if (_loading) {
-      return div(classes: 'p-6 text-center text-gray italic text-xs', [Component.text('Loading preferences...')]);
+    final String? effectiveUid =
+    _usesHoistedVisibility ? (kIsWeb ? getCurrentUserId() : null) : _uid;
+
+    if (!_usesHoistedVisibility && _loading) {
+      return div(
+        classes: 'p-6 text-center text-gray italic text-xs',
+        [Component.text('Loading preferences...')],
+      );
     }
-    if (_uid == null) {
+    if (effectiveUid == null) {
       return div(
         classes: 'p-8 text-center flex-col items-center justify-center gap-3',
         attributes: const {
-          'style': 'display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px; background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);'
+          'style':
+          'display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px; background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);'
         },
         [
-          span([Component.text('tune')], classes: 'material-symbols-outlined text-gray-400', attributes: const {'style': 'font-size: 40px;'}),
-          p([Component.text('Sign in to customize your toolbar buttons.')], classes: 'text-sm text-gray font-medium'),
+          span(
+            [Component.text('tune')],
+            classes: 'material-symbols-outlined text-gray-400',
+            attributes: const {'style': 'font-size: 40px;'},
+          ),
+          p(
+            [Component.text('Sign in to customize your toolbar buttons.')],
+            classes: 'text-sm text-gray font-medium',
+          ),
           button(
-              classes: 'btn-primary nav-pill mt-2',
-              attributes: const {
-                'style': 'padding: 8px 20px; font-size: 12px; background-color: #6750A4; color: white; border: none; border-radius: 50px; cursor: pointer;'
-              },
-              events: {'click': (e) => GlobalModalBus.show()},
-              [Component.text('Sign In')]
-          )
+            classes: 'btn-primary nav-pill mt-2',
+            attributes: const {
+              'style':
+              'padding: 8px 20px; font-size: 12px; background-color: #6750A4; color: white; border: none; border-radius: 50px; cursor: pointer;'
+            },
+            events: {'click': (e) => GlobalModalBus.show()},
+            [Component.text('Sign In')],
+          ),
         ],
       );
     }
@@ -296,37 +411,49 @@ class _SettingsColumnPanelState extends State<SettingsColumnPanel> {
     return div(
       [
         div(
-            [
-              div([
-                span([Component.text('CUSTOMIZE TOOLBAR BUTTONS')], attributes: const {
-                  'style': 'font-size: 11px; font-weight: bold; color: #475569; letter-spacing: 0.5px; text-transform: uppercase;'
-                }),
-                span([Component.text('Toggle buttons shown in your reading toolbar.')], attributes: const {
-                  'style': 'font-size: 10px; color: #94a3b8; display: block; margin-top: 2px;'
-                }),
-              ]),
-            ],
-            attributes: const {'style': 'margin-bottom: 16px; width: 100%;'}
+          [
+            div([
+              span(
+                [Component.text('CUSTOMIZE TOOLBAR BUTTONS')],
+                attributes: const {
+                  'style':
+                  'font-size: 11px; font-weight: bold; color: #475569; letter-spacing: 0.5px; text-transform: uppercase;'
+                },
+              ),
+              span(
+                [Component.text('Toggle buttons shown in your reading toolbar.')],
+                attributes: const {
+                  'style':
+                  'font-size: 10px; color: #94a3b8; display: block; margin-top: 2px;'
+                },
+              ),
+            ]),
+          ],
+          attributes: const {'style': 'margin-bottom: 16px; width: 100%;'},
         ),
         div(
-            [
-              for (var tool in scopeTools)
-                _buildColumnToggleItem(tool),
-            ],
-            classes: 'flex-col gap-2',
-            attributes: const {'style': 'display: flex; flex-direction: column; gap: 8px; width: 100%;'}
-        )
+          [
+            for (var tool in scopeTools) _buildColumnToggleItem(tool),
+          ],
+          classes: 'flex-col gap-2',
+          attributes: const {
+            'style':
+            'display: flex; flex-direction: column; gap: 8px; width: 100%;'
+          },
+        ),
       ],
       classes: 'bg-white rounded-lg border border-gray-300 shadow-md p-5',
       attributes: const {
-        'style': 'background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 20px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); width: 100%; box-sizing: border-box;'
+        'style':
+        'background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 20px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); width: 100%; box-sizing: border-box;'
       },
     );
   }
 
   Component _buildColumnToggleItem(ReaderTool tool) {
     final bool isLocked = tool.id == 'Grid' || tool.id == 'Like';
-    final bool isVisible = isLocked ? true : (_visibility[tool.id] ?? true);
+    final bool isVisible =
+    isLocked ? true : (_effectiveVisibility[tool.id] ?? true);
     final String? disclaimer = _disclaimerForTool(tool, isLocked: isLocked);
 
     return div(
@@ -343,24 +470,39 @@ class _SettingsColumnPanelState extends State<SettingsColumnPanel> {
       },
       [
         div(
-          attributes: const {'style': 'display: flex; flex-direction: column; gap: 2px; min-width: 0;'},
+          attributes: const {
+            'style':
+            'display: flex; flex-direction: column; gap: 2px; min-width: 0;'
+          },
           [
             div(
-              attributes: const {'style': 'display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;'},
+              attributes: const {
+                'style':
+                'display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;'
+              },
               [
                 span(
-                  attributes: const {'style': 'font-size: 13px; font-weight: bold; color: #1e293b;'},
+                  attributes: const {
+                    'style':
+                    'font-size: 13px; font-weight: bold; color: #1e293b;'
+                  },
                   [Component.text(tool.label)],
                 ),
                 if (disclaimer != null)
                   span(
-                    attributes: const {'style': 'font-size: 11px; font-weight: normal; color: #94a3b8;'},
+                    attributes: const {
+                      'style':
+                      'font-size: 11px; font-weight: normal; color: #94a3b8;'
+                    },
                     [Component.text(disclaimer)],
                   ),
               ],
             ),
             span(
-              attributes: const {'style': 'font-size: 11px; color: #64748b; margin-top: 2px; line-height: 1.3;'},
+              attributes: const {
+                'style':
+                'font-size: 11px; color: #64748b; margin-top: 2px; line-height: 1.3;'
+              },
               [Component.text(tool.description)],
             ),
           ],

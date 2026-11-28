@@ -58,6 +58,41 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
   dynamic _pagesUnsub;
   bool? _overriddenTwoPage;
 
+  /// Seeds `_imageStats` with page-level content fields (`text`, `youtubeId`, `isGame`, `isIndiciaPage`)
+  /// so first-paint toolbar button visibility (`Text`, `Entities`, `YouTube`, `Terminal`)
+  /// resolves accurately on frame 1 even before live Firestore snapshots arrive.
+  Map<String, Map<String, dynamic>> _enrichStatsWithPageData(
+      List<Map<String, dynamic>> pagesList,
+      Map<String, Map<String, dynamic>> baseStats,
+      ) {
+    final enriched = baseStats.map(
+          (k, v) => MapEntry(k, Map<String, dynamic>.from(v)),
+    );
+    for (final page in pagesList) {
+      final imgId = page['imageId']?.toString() ?? '';
+      if (imgId.isEmpty) continue;
+      final existing = enriched[imgId] ?? <String, dynamic>{};
+      final pageText = page['text']?.toString() ?? '';
+      if (pageText.isNotEmpty &&
+          (existing['text'] == null || existing['text'].toString().isEmpty) &&
+          (existing['text_corrected'] == null ||
+              existing['text_corrected'].toString().isEmpty)) {
+        existing['text'] = pageText;
+      }
+      if (page['youtubeId'] != null && existing['youtubeId'] == null) {
+        existing['youtubeId'] = page['youtubeId'];
+      }
+      if (page['isGame'] == true && existing['isGame'] == null) {
+        existing['isGame'] = true;
+      }
+      if (page['isIndiciaPage'] == true && existing['isIndiciaPage'] == null) {
+        existing['isIndiciaPage'] = true;
+      }
+      enriched[imgId] = existing;
+    }
+    return enriched;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -71,7 +106,10 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
         return map;
       }).toList();
       _creatorProfiles = component.preloadedCreatorProfiles ?? {};
-      _imageStats = component.preloadedImageStats ?? {};
+      _imageStats = _enrichStatsWithPageData(
+        _pages,
+        component.preloadedImageStats ?? {},
+      );
 
       for (var page in _pages) {
         final imgId = page['imageId']?.toString();
@@ -130,132 +168,161 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
       if (mounted) setState(() => _likedImageIds = {});
       return;
     }
-    _likesUnsub = fsListenQuery('Users/$uid/activity/likes/images', '', '', '', '', false, (jsonStr) {
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        final Set<String> likedIds = decoded.map((d) {
-          final data = d['data'] as Map<String, dynamic>? ?? {};
-          return data['imageId']?.toString() ?? d['id']?.toString() ?? '';
-        }).where((id) => id.isNotEmpty).toSet();
-        if (mounted) {
-          setState(() {
-            _likedImageIds = likedIds;
-          });
+    _likesUnsub = fsListenQuery(
+      'Users/$uid/activity/likes/images',
+      '',
+      '',
+      '',
+      '',
+      false,
+          (jsonStr) {
+        try {
+          final List decoded = jsonDecode(jsonStr);
+          final Set<String> likedIds = decoded
+              .map((d) {
+            final data = d['data'] as Map<String, dynamic>? ?? {};
+            return data['imageId']?.toString() ??
+                d['id']?.toString() ??
+                '';
+          })
+              .where((id) => id.isNotEmpty)
+              .toSet();
+          if (mounted) {
+            setState(() {
+              _likedImageIds = likedIds;
+            });
+          }
+        } catch (e) {
+          print("Error parsing unified likes structure: $e");
         }
-      } catch (e) {
-        print("Error parsing unified likes structure: $e");
-      }
-    });
+      },
+    );
   }
 
   void _listenToFanzineDoc() {
     _cancelSubscription(_fanzineUnsub);
     _fanzineUnsub = null;
     if (UnsavedFanzineRegistry.fanzines.containsKey(component.fanzineId)) {
-      _fanzineUnsub = UnsavedFanzineRegistry.watchFanzine(component.fanzineId).listen((fz) {
-        if (mounted) {
-          setState(() {
-            _fanzine = {
-              'id': fz.id,
-              'title': fz.title,
-              'volume': fz.volume,
-              'issue': fz.issue,
-              'wholeNumber': fz.wholeNumber,
-              'type': fz.type.name,
-              'isLive': fz.isLive,
-              'processingStatus': fz.processingStatus,
-              'ownerId': fz.ownerId,
-              'editors': fz.editors,
-              'twoPage': fz.twoPage,
-              'hasCover': fz.hasCover,
-              'shortCode': fz.shortCode,
-              'sourceFile': fz.sourceFile,
-              'draftEntities': fz.draftEntities,
-              'masterCreators': fz.masterCreators,
-              'masterIndicia': fz.masterIndicia,
-              'indiciaPageId': fz.indiciaPageId,
-              'startMonth': fz.startMonth,
-              'startYear': fz.startYear,
-              'isSoftPublished': fz.isSoftPublished,
-              'series': fz.series,
-              'publishedDate': fz.publishedDate,
-            };
-            _overriddenTwoPage = null;
+      _fanzineUnsub =
+          UnsavedFanzineRegistry.watchFanzine(component.fanzineId).listen((fz) {
+            if (mounted) {
+              setState(() {
+                _fanzine = {
+                  'id': fz.id,
+                  'title': fz.title,
+                  'volume': fz.volume,
+                  'issue': fz.issue,
+                  'wholeNumber': fz.wholeNumber,
+                  'type': fz.type.name,
+                  'isLive': fz.isLive,
+                  'processingStatus': fz.processingStatus,
+                  'ownerId': fz.ownerId,
+                  'editors': fz.editors,
+                  'twoPage': fz.twoPage,
+                  'hasCover': fz.hasCover,
+                  'shortCode': fz.shortCode,
+                  'sourceFile': fz.sourceFile,
+                  'draftEntities': fz.draftEntities,
+                  'masterCreators': fz.masterCreators,
+                  'masterIndicia': fz.masterIndicia,
+                  'indiciaPageId': fz.indiciaPageId,
+                  'startMonth': fz.startMonth,
+                  'startYear': fz.startYear,
+                  'isSoftPublished': fz.isSoftPublished,
+                  'series': fz.series,
+                  'publishedDate': fz.publishedDate,
+                };
+                _overriddenTwoPage = null;
+              });
+            }
           });
-        }
-      });
       return;
     }
-    _fanzineUnsub = fsListenDoc('fanzines/${component.fanzineId}', (String jsonStr) {
-      try {
-        final decoded = jsonDecode(jsonStr);
-        if (decoded['exists'] == true && mounted) {
-          final fzData = decoded['data'];
-          final shortCode = fzData['shortCode'];
-          if (shortCode != null && shortCode.toString().isNotEmpty) {
-            redirectFanzinePath(context, shortCode.toString());
+    _fanzineUnsub =
+        fsListenDoc('fanzines/${component.fanzineId}', (String jsonStr) {
+          try {
+            final decoded = jsonDecode(jsonStr);
+            if (decoded['exists'] == true && mounted) {
+              final fzData = decoded['data'];
+              final shortCode = fzData['shortCode'];
+              if (shortCode != null && shortCode.toString().isNotEmpty) {
+                redirectFanzinePath(context, shortCode.toString());
+              }
+              setState(() {
+                _fanzine = fzData;
+                _overriddenTwoPage = null;
+              });
+            }
+          } catch (e) {
+            print("Error listening to fanzine doc: $e");
           }
-          setState(() {
-            _fanzine = fzData;
-            _overriddenTwoPage = null;
-          });
-        }
-      } catch (e) {
-        print("Error listening to fanzine doc: $e");
-      }
-    });
+        });
   }
 
   void _listenToPagesDoc() {
     _cancelSubscription(_pagesUnsub);
     _pagesUnsub = null;
     if (UnsavedFanzineRegistry.fanzines.containsKey(component.fanzineId)) {
-      _pagesUnsub = UnsavedFanzineRegistry.watchPages(component.fanzineId).listen((pgs) {
-        if (mounted) {
-          setState(() {
-            _pages = pgs.map((p) => {
-              '__id': p.id,
-              'imageId': p.imageId,
-              'imageUrl': p.imageUrl,
-              'gridUrl': p.gridUrl,
-              'listUrl': p.listUrl,
-              'pageNumber': p.pageNumber,
-              'status': p.status,
-              'templateId': p.templateId,
-              'spreadPosition': p.spreadPosition,
-              'sidePreference': p.sidePreference,
-              'width': p.width,
-              'height': p.height,
-              'is5x8': p.is5x8 ?? true,
-              'text': p.text,
-              'textHtml': p.textHtml,
-              'text_html': p.textHtml,
-            }).toList();
+      _pagesUnsub =
+          UnsavedFanzineRegistry.watchPages(component.fanzineId).listen((pgs) {
+            if (mounted) {
+              final mapped = pgs
+                  .map((p) => {
+                '__id': p.id,
+                'imageId': p.imageId,
+                'imageUrl': p.imageUrl,
+                'gridUrl': p.gridUrl,
+                'listUrl': p.listUrl,
+                'pageNumber': p.pageNumber,
+                'status': p.status,
+                'templateId': p.templateId,
+                'spreadPosition': p.spreadPosition,
+                'sidePreference': p.sidePreference,
+                'width': p.width,
+                'height': p.height,
+                'is5x8': p.is5x8 ?? true,
+                'text': p.text,
+                'textHtml': p.textHtml,
+                'text_html': p.textHtml,
+              })
+                  .toList();
+              setState(() {
+                _pages = mapped;
+                _imageStats = _enrichStatsWithPageData(mapped, _imageStats);
+              });
+            }
           });
-        }
-      });
       return;
     }
-    _pagesUnsub = fsListenQuery('fanzines/${component.fanzineId}/pages', '', '', '', 'pageNumber', false, (String jsonStr) {
-      try {
-        final List decoded = jsonDecode(jsonStr);
-        final pagesList = decoded.map((d) {
-          final data = restoreTimestamps(d['data'] as Map<String, dynamic>);
-          data['__id'] = d['id'];
-          if (data['textHtml'] == null && data['text_html'] != null) {
-            data['textHtml'] = data['text_html'];
+    _pagesUnsub = fsListenQuery(
+      'fanzines/${component.fanzineId}/pages',
+      '',
+      '',
+      '',
+      'pageNumber',
+      false,
+          (String jsonStr) {
+        try {
+          final List decoded = jsonDecode(jsonStr);
+          final pagesList = decoded.map((d) {
+            final data = restoreTimestamps(d['data'] as Map<String, dynamic>);
+            data['__id'] = d['id'];
+            if (data['textHtml'] == null && data['text_html'] != null) {
+              data['textHtml'] = data['text_html'];
+            }
+            return data;
+          }).toList();
+          if (mounted) {
+            setState(() {
+              _pages = pagesList;
+              _imageStats = _enrichStatsWithPageData(pagesList, _imageStats);
+            });
           }
-          return data;
-        }).toList();
-        if (mounted) {
-          setState(() {
-            _pages = pagesList;
-          });
+        } catch (e) {
+          print("Error listening to pages stream: $e");
         }
-      } catch (e) {
-        print("Error listening to pages stream: $e");
-      }
-    });
+      },
+    );
   }
 
   @override
@@ -296,7 +363,8 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
           'publishedDate': fz.publishedDate,
         };
         final pgs = UnsavedFanzineRegistry.pages[component.fanzineId] ?? [];
-        _pages = pgs.map((p) => {
+        _pages = pgs
+            .map((p) => {
           '__id': p.id,
           'pageNumber': p.pageNumber,
           'imageId': p.imageId,
@@ -313,9 +381,10 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
           'text': p.text,
           'textHtml': p.textHtml,
           'text_html': p.textHtml,
-        }).toList();
+        })
+            .toList();
         _creatorProfiles = {};
-        _imageStats = {};
+        _imageStats = _enrichStatsWithPageData(_pages, {});
         _loading = false;
         return;
       }
@@ -327,7 +396,13 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
         if (shortCode != null && shortCode.toString().isNotEmpty) {
           redirectFanzinePath(context, shortCode.toString());
         }
-        final pagesRes = await fsQuery('fanzines/${component.fanzineId}/pages', '', '', '', 'pageNumber');
+        final pagesRes = await fsQuery(
+          'fanzines/${component.fanzineId}/pages',
+          '',
+          '',
+          '',
+          'pageNumber',
+        );
         final List pagesList = jsonDecode(pagesRes);
         _pages = pagesList.map((p) {
           final data = p['data'] as Map<String, dynamic>;
@@ -365,7 +440,8 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
                   stats[imageId] = imgData;
 
                   // Backfill pre-baked static HTML directly from the images document
-                  if (page['textHtml'] == null || page['textHtml'].toString().isEmpty) {
+                  if (page['textHtml'] == null ||
+                      page['textHtml'].toString().isEmpty) {
                     final tHtml = imgData['text_html'] ?? imgData['textHtml'];
                     if (tHtml != null && tHtml.toString().isNotEmpty) {
                       page['textHtml'] = tHtml.toString();
@@ -373,7 +449,9 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
                     }
                   }
                   if (page['text'] == null || page['text'].toString().isEmpty) {
-                    final t = imgData['text'] ?? imgData['text_corrected'] ?? imgData['text_linked'];
+                    final t = imgData['text'] ??
+                        imgData['text_corrected'] ??
+                        imgData['text_linked'];
                     if (t != null && t.toString().isNotEmpty) {
                       page['text'] = t.toString();
                     }
@@ -385,7 +463,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
         }
         await Future.wait(parallelFetches);
         _creatorProfiles = profiles;
-        _imageStats = stats;
+        _imageStats = _enrichStatsWithPageData(_pages, stats);
       }
     } catch (e) {
       print("Error loading fanzine: $e");

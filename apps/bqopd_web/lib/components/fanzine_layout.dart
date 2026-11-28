@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'fanzine_header.dart';
@@ -8,7 +9,9 @@ import 'fanzine_curator.dart';
 import 'readers/fanzine_grid_renderer.dart';
 import 'readers/fanzine_list_renderer.dart';
 import 'readers/panel_column_renderer.dart';
+import '../utils/web_firebase_interop.dart';
 import '../utils/web_utils.dart';
+import '../utils/unsaved_fanzine_registry.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 
 enum FanzineViewMode { grid, single }
@@ -19,6 +22,10 @@ enum FanzineViewMode { grid, single }
 /// 1. Scrolling in Column 1 never changes Column 2 or Column 3.
 /// 2. Scrolling in Column 2 keeps Column 1 centered vertically, without hijacking Column 3.
 /// 3. Scrolling in Column 3 is a native independent feed; clicking a page card (or page image) syncs Columns 1, 2, and 3.
+///
+/// Also hoists a single `Users/$uid` listener for toolbar button visibility preferences
+/// and a batched live `images` query so individual `SocialToolbar` and `ReaderPageItem`
+/// instances never open duplicate per-page Firestore listeners.
 class FanzineLayout extends StatefulComponent {
   final String frefFanzineId;
   final String? shortCode;
@@ -79,6 +86,19 @@ class _FanzineLayoutState extends State<FanzineLayout> {
   Timer? _programmaticScrollTimer;
   int _activeScrollSource = 0; // 1: Col 1, 2: Col 2, 3: Col 3
 
+  // Hoisted user social-button visibility preferences (single Users/$uid listener)
+  Map<String, bool> _socialButtonVisibility = {};
+  FirebaseSubscription? _userPrefsSub;
+  String? _listeningPrefsUid;
+
+  // Hoisted live image stats & content metadata across all pages in this fanzine
+  Map<String, Map<String, dynamic>> _liveImageStats = {};
+  FirebaseSubscription? _fanzineImagesSub;
+  final Map<String, FirebaseSubscription> _fallbackImageSubs = {};
+
+  bool get _isUnsavedDraft =>
+      UnsavedFanzineRegistry.fanzines.containsKey(component.frefFanzineId);
+
   @override
   void initState() {
     super.initState();
@@ -92,6 +112,13 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     }
     if (component.initialPanel != null) {
       _activeGlobalPanel = component.initialPanel;
+    }
+
+    _seedInitialImageStats();
+
+    if (kIsWeb) {
+      _startUserPrefsListener();
+      _startLiveImageStatsListener();
     }
   }
 
@@ -113,12 +140,192 @@ class _FanzineLayoutState extends State<FanzineLayout> {
         _activeGlobalPanel = component.initialPanel;
       });
     }
+
+    if (oldComponent.preloadedImageStats != component.preloadedImageStats) {
+      _mergePreloadedImageStats(component.preloadedImageStats);
+    }
+
+    if (kIsWeb) {
+      final currentUid = component.authState?.user?.uid ?? getCurrentUserId();
+      if (currentUid != _listeningPrefsUid) {
+        _startUserPrefsListener();
+      }
+      if (oldComponent.frefFanzineId != component.frefFanzineId ||
+          oldComponent.pages.length != component.pages.length) {
+        _startLiveImageStatsListener();
+      }
+    }
   }
 
   @override
   void dispose() {
     _programmaticScrollTimer?.cancel();
+    _stopUserPrefsListener();
+    _stopLiveImageStatsListeners();
     super.dispose();
+  }
+
+  void _seedInitialImageStats() {
+    _liveImageStats = component.preloadedImageStats.map(
+          (k, v) => MapEntry(k, Map<String, dynamic>.from(v)),
+    );
+  }
+
+  void _mergePreloadedImageStats(
+      Map<String, Map<String, dynamic>> incoming,
+      ) {
+    if (incoming.isEmpty) return;
+    final merged = Map<String, Map<String, dynamic>>.from(_liveImageStats);
+    incoming.forEach((imgId, stats) {
+      final existing = merged[imgId];
+      if (existing == null) {
+        merged[imgId] = Map<String, dynamic>.from(stats);
+      } else {
+        merged[imgId] = {...stats, ...existing};
+      }
+    });
+    setState(() {
+      _liveImageStats = merged;
+    });
+  }
+
+  void _startUserPrefsListener() {
+    _stopUserPrefsListener();
+    final uid = component.authState?.user?.uid ?? getCurrentUserId();
+    _listeningPrefsUid = uid;
+    if (uid == null || uid.isEmpty) {
+      if (_socialButtonVisibility.isNotEmpty && mounted) {
+        setState(() => _socialButtonVisibility = {});
+      }
+      return;
+    }
+
+    _userPrefsSub = fsListenDoc('Users/$uid', (String jsonStr) {
+      try {
+        final doc = jsonDecode(jsonStr) as Map<String, dynamic>;
+        if (doc['exists'] == true && mounted) {
+          final data = doc['data'] as Map<String, dynamic>? ?? {};
+          final prefs = data['preferences'] as Map<String, dynamic>? ?? {};
+          final buttons = prefs['socialButtons'] as Map<String, dynamic>? ?? {};
+          setState(() {
+            _socialButtonVisibility = Map<String, bool>.from(buttons);
+          });
+        }
+      } catch (e) {
+        print('[FanzineLayout] Error parsing user socialButtons prefs: $e');
+      }
+    });
+  }
+
+  void _stopUserPrefsListener() {
+    _userPrefsSub?.callAsFunction();
+    _userPrefsSub = null;
+  }
+
+  Future<void> _toggleSocialButtonVisibility(String toolId) async {
+    if (toolId == 'Grid' || toolId == 'Like') return;
+    final uid = component.authState?.user?.uid ?? getCurrentUserId();
+    final current = _socialButtonVisibility[toolId] ?? true;
+    final next = !current;
+    setState(() {
+      _socialButtonVisibility = {
+        ..._socialButtonVisibility,
+        toolId: next,
+      };
+    });
+    if (uid == null || uid.isEmpty) return;
+    await fsUpdateDoc(
+      'Users/$uid',
+      jsonEncode({'preferences.socialButtons.$toolId': next}),
+    );
+  }
+
+  void _startLiveImageStatsListener() {
+    _stopLiveImageStatsListeners();
+    final fzId = component.frefFanzineId;
+    if (fzId.isEmpty || _isUnsavedDraft) return;
+
+    // Collect all real Firestore imageIds present on pages of this fanzine
+    final Set<String> pageImageIds = component.pages
+        .map((p) => (p['imageId'] ?? '').toString())
+        .where((id) => id.isNotEmpty && !id.startsWith('preview_'))
+        .toSet();
+
+    if (pageImageIds.isEmpty) return;
+
+    final Set<String> coveredByMainQuery = {};
+
+    // Single batched query covering all images linked to this fanzine
+    _fanzineImagesSub = fsListenQuery(
+      'images',
+      'usedInFanzines',
+      'array-contains',
+      jsonEncode(fzId),
+      '',
+      false,
+          (String jsonStr) {
+        try {
+          final List decoded = jsonDecode(jsonStr) as List;
+          final updated = Map<String, Map<String, dynamic>>.from(_liveImageStats);
+          bool changed = false;
+
+          for (final item in decoded) {
+            if (item is! Map) continue;
+            final String imgId = (item['id'] ?? '').toString();
+            final rawData = item['data'];
+            if (imgId.isEmpty || rawData is! Map) continue;
+
+            coveredByMainQuery.add(imgId);
+            final data = Map<String, dynamic>.from(rawData);
+            final existing = updated[imgId] ?? const <String, dynamic>{};
+            updated[imgId] = {...existing, ...data};
+            changed = true;
+          }
+
+          if (changed && mounted) {
+            setState(() {
+              _liveImageStats = updated;
+            });
+          }
+
+          // Attach fallback listeners only for any page imageIds missing `usedInFanzines`
+          for (final missingId in pageImageIds.difference(coveredByMainQuery)) {
+            if (!_fallbackImageSubs.containsKey(missingId)) {
+              _fallbackImageSubs[missingId] =
+                  fsListenDoc('images/$missingId', (String docStr) {
+                    try {
+                      final doc = jsonDecode(docStr) as Map<String, dynamic>;
+                      if (doc['exists'] == true && mounted) {
+                        final rawData = doc['data'];
+                        if (rawData is Map) {
+                          final data = Map<String, dynamic>.from(rawData);
+                          setState(() {
+                            final next =
+                            Map<String, Map<String, dynamic>>.from(_liveImageStats);
+                            final existing = next[missingId] ?? const <String, dynamic>{};
+                            next[missingId] = {...existing, ...data};
+                            _liveImageStats = next;
+                          });
+                        }
+                      }
+                    } catch (_) {}
+                  });
+            }
+          }
+        } catch (e) {
+          print('[FanzineLayout] Error parsing live image stats: $e');
+        }
+      },
+    );
+  }
+
+  void _stopLiveImageStatsListeners() {
+    _fanzineImagesSub?.callAsFunction();
+    _fanzineImagesSub = null;
+    for (final sub in _fallbackImageSubs.values) {
+      sub.callAsFunction();
+    }
+    _fallbackImageSubs.clear();
   }
 
   void _switchToSingle(int index) {
@@ -147,9 +354,8 @@ class _FanzineLayoutState extends State<FanzineLayout> {
       });
     }
 
-    final String targetId = index == 0
-        ? 'fanzine-header'
-        : 'reader-page-${index - 1}';
+    final String targetId =
+    index == 0 ? 'fanzine-header' : 'reader-page-${index - 1}';
     scrollToElement(targetId, block: 'center', smooth: true);
 
     if (_viewMode != FanzineViewMode.single || _listTargetIndex != index) {
@@ -309,7 +515,8 @@ class _FanzineLayoutState extends State<FanzineLayout> {
   @override
   Component build(BuildContext context) {
     final bool enableTwoPage = component.twoPage;
-    final bool isGrid = enableTwoPage ? (_viewMode == FanzineViewMode.grid) : false;
+    final bool isGrid =
+    enableTwoPage ? (_viewMode == FanzineViewMode.grid) : false;
     final bool showThirdColumn = !isGrid && _activeGlobalPanel != null;
     final bool isColumn1Open = enableTwoPage && !isGrid;
 
@@ -379,11 +586,11 @@ class _FanzineLayoutState extends State<FanzineLayout> {
         ? 'reader-split-layout grid-only'
         : 'reader-split-layout has-list-area';
 
-    final String gridClasses = isGrid
-        ? 'grid-area'
-        : 'grid-area hidden-on-mobile';
+    final String gridClasses =
+    isGrid ? 'grid-area' : 'grid-area hidden-on-mobile';
 
-    final String listMode = component.isEditingMode ? 'editor-mode' : 'reader-mode';
+    final String listMode =
+    component.isEditingMode ? 'editor-mode' : 'reader-mode';
     final String listClasses = 'list-area $listMode flex-col items-center';
 
     return div(
@@ -461,11 +668,14 @@ class _FanzineLayoutState extends State<FanzineLayout> {
                 panelTargetPageIndex:
                 _panelTargetIndex > 0 ? _panelTargetIndex - 1 : 0,
                 onTogglePanel: _handleTogglePanel,
-                onPageImageTap: _activeGlobalPanel != null ? _handlePageImageTap : null,
+                onPageImageTap:
+                _activeGlobalPanel != null ? _handlePageImageTap : null,
                 onOpenGrid: enableTwoPage ? _switchToGrid : null,
                 initialIndex: _listTargetIndex,
-                preloadedImageStats: component.preloadedImageStats,
+                preloadedImageStats: _liveImageStats,
                 likedImageIds: component.likedImageIds,
+                socialButtonVisibility: _socialButtonVisibility,
+                onToggleSocialButtonVisibility: _toggleSocialButtonVisibility,
                 authState: component.authState,
                 authBloc: component.authBloc,
                 isEditingMode: component.isEditingMode,
@@ -478,7 +688,8 @@ class _FanzineLayoutState extends State<FanzineLayout> {
             id: 'fanzine-panel-area',
             classes: 'flex-1 h-full overflow-hidden hidden-on-mobile',
             attributes: const {
-              'style': 'border-left: 1px solid #d1d5db; background-color: #e5e5e5;'
+              'style':
+              'border-left: 1px solid #d1d5db; background-color: #e5e5e5;'
             },
             [
               PanelColumnRenderer(
@@ -491,12 +702,14 @@ class _FanzineLayoutState extends State<FanzineLayout> {
                 startYear: resolvedStartYear,
                 hasCover: component.hasCover,
                 pages: component.pages,
-                preloadedImageStats: component.preloadedImageStats,
+                preloadedImageStats: _liveImageStats,
                 activePanel: _activeGlobalPanel!,
                 isEditingMode: component.isEditingMode,
                 activeScope: component.activeScope,
                 targetIndex: _panelTargetIndex,
                 onPageCardTap: _focusPageAcrossColumns,
+                socialButtonVisibility: _socialButtonVisibility,
+                onToggleSocialButtonVisibility: _toggleSocialButtonVisibility,
                 onClose: () => setState(() => _activeGlobalPanel = null),
               )
             ],

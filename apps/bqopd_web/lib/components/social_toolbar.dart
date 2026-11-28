@@ -9,6 +9,9 @@ import '../utils/web_utils.dart';
 /// SocialToolbar manages the interactive social action buttons for each page item.
 /// It dynamically evaluates button visibility via [ReaderToolsConfig.isToolVisibleInContext],
 /// supporting public readers, makers (editors), and curator workspaces.
+///
+/// Consumes hoisted [socialButtonVisibility] and live [initialImageStats] from parent
+/// layout components so individual page items do not open duplicate Firestore listeners.
 class SocialToolbar extends StatefulComponent {
   final String imageId;
   final String? fanzineId;
@@ -25,6 +28,8 @@ class SocialToolbar extends StatefulComponent {
   final void Function(BonusRowType) onToggleBonusRow;
   final Set<String> likedImageIds;
   final Map<String, dynamic>? initialImageStats;
+  final Map<String, bool>? socialButtonVisibility;
+  final void Function(String toolId)? onToggleButtonVisibility;
   final AuthState? authState;
   final AuthBloc? authBloc;
 
@@ -44,6 +49,8 @@ class SocialToolbar extends StatefulComponent {
     required this.onToggleBonusRow,
     required this.likedImageIds,
     this.initialImageStats,
+    this.socialButtonVisibility,
+    this.onToggleButtonVisibility,
     this.authState,
     this.authBloc,
     super.key,
@@ -60,12 +67,17 @@ class _SocialToolbarState extends State<SocialToolbar> {
   bool _isLiked = false;
   bool _justCopiedShare = false;
   Timer? _copyToastTimer;
-  Map<String, bool> _socialButtonVisibility = {};
-  Map<String, dynamic> _imageData = {};
-  dynamic _userUnsub;
-  dynamic _imageStatsUnsub;
+
+  // Local fallback map used only when `component.socialButtonVisibility` is omitted (e.g., standalone preview)
+  Map<String, bool> _localSocialButtonVisibility = {};
 
   bool get _isPreview => component.imageId.startsWith('preview_');
+
+  Map<String, bool> get _effectiveVisibility =>
+      component.socialButtonVisibility ?? _localSocialButtonVisibility;
+
+  Map<String, dynamic> get _effectiveImageData =>
+      component.initialImageStats ?? const {};
 
   /// Resolves the effective tool scope based on explicit override or reader context.
   ToolScope get effectiveScope {
@@ -79,139 +91,77 @@ class _SocialToolbarState extends State<SocialToolbar> {
 
   bool get _hasTextContent {
     if (_isPreview) return true;
-    final t = _imageData['text_corrected'] ?? _imageData['text'] ?? '';
+    final t = _effectiveImageData['text_corrected'] ??
+        _effectiveImageData['text'] ??
+        '';
     return t.toString().trim().isNotEmpty;
   }
 
   bool get _hasEntitiesContent {
     if (_isPreview) return true;
-    final de = _imageData['detected_entities'];
-    final tl = _imageData['text_corrected'] ?? '';
+    final de = _effectiveImageData['detected_entities'];
+    final tl = _effectiveImageData['text_corrected'] ?? '';
     final hasList = de is List && de.isNotEmpty;
-    final hasBrackets = tl.toString().contains('[[') && tl.toString().contains(']]');
+    final hasBrackets =
+        tl.toString().contains('[[') && tl.toString().contains(']]');
     return hasList || hasBrackets;
   }
 
   bool get _hasYoutubeContent {
-    final yt = _imageData['youtubeId'] ?? component.youtubeId ?? '';
+    final yt = _effectiveImageData['youtubeId'] ?? component.youtubeId ?? '';
     return yt.toString().trim().isNotEmpty;
   }
 
   bool get _hasTerminalContent {
-    return _imageData['isGame'] == true ||
-        component.isGame == true ||
-        component.initialImageStats?['isGame'] == true;
+    return _effectiveImageData['isGame'] == true || component.isGame == true;
+  }
+
+  void _syncCountsFromStats(Map<String, dynamic>? stats) {
+    if (stats != null) {
+      _likeCount = (stats['likeCount'] as num?)?.toInt() ?? 0;
+      _commentCount = (stats['commentCount'] as num?)?.toInt() ?? 0;
+      _viewCount = ((stats['regListCount'] as num?)?.toInt() ?? 0) +
+          ((stats['anonListCount'] as num?)?.toInt() ?? 0) +
+          ((stats['regGridCount'] as num?)?.toInt() ?? 0) +
+          ((stats['anonGridCount'] as num?)?.toInt() ?? 0);
+    } else {
+      _likeCount = 0;
+      _commentCount = 0;
+      _viewCount = 0;
+    }
   }
 
   @override
   void initState() {
     super.initState();
-    if (component.initialImageStats != null) {
-      _likeCount = component.initialImageStats!['likeCount'] ?? 0;
-      _commentCount = component.initialImageStats!['commentCount'] ?? 0;
-      _viewCount = (component.initialImageStats!['regListCount'] ?? 0) +
-          (component.initialImageStats!['anonListCount'] ?? 0) +
-          (component.initialImageStats!['regGridCount'] ?? 0) +
-          (component.initialImageStats!['anonGridCount'] ?? 0);
-    }
+    _syncCountsFromStats(component.initialImageStats);
     _isLiked = component.likedImageIds.contains(component.imageId);
-    _deferListening();
   }
 
   @override
   void didUpdateComponent(SocialToolbar oldComponent) {
     super.didUpdateComponent(oldComponent);
     if (oldComponent.imageId != component.imageId) {
-      if (component.initialImageStats != null) {
-        _likeCount = component.initialImageStats!['likeCount'] ?? 0;
-        _commentCount = component.initialImageStats!['commentCount'] ?? 0;
-        _viewCount = (component.initialImageStats!['regListCount'] ?? 0) +
-            (component.initialImageStats!['anonListCount'] ?? 0) +
-            (component.initialImageStats!['regGridCount'] ?? 0) +
-            (component.initialImageStats!['anonGridCount'] ?? 0);
-      } else {
-        _likeCount = 0;
-        _commentCount = 0;
-        _viewCount = 0;
-      }
+      _syncCountsFromStats(component.initialImageStats);
       _isLiked = component.likedImageIds.contains(component.imageId);
-      _stopImageStatsListener();
-      _startImageStatsListener();
-    } else if (oldComponent.likedImageIds != component.likedImageIds) {
-      final wasLiked = _isLiked;
-      _isLiked = component.likedImageIds.contains(component.imageId);
-      if (wasLiked != _isLiked) {
-        _likeCount += _isLiked ? 1 : -1;
+    } else {
+      if (oldComponent.initialImageStats != component.initialImageStats) {
+        _syncCountsFromStats(component.initialImageStats);
+      }
+      if (oldComponent.likedImageIds != component.likedImageIds) {
+        final wasLiked = _isLiked;
+        _isLiked = component.likedImageIds.contains(component.imageId);
+        if (wasLiked != _isLiked &&
+            oldComponent.initialImageStats == component.initialImageStats) {
+          _likeCount += _isLiked ? 1 : -1;
+        }
       }
     }
-  }
-
-  void _deferListening() {
-    if (kIsWeb && !_isPreview) {
-      Future.delayed(const Duration(milliseconds: 500), () {
-        if (mounted) {
-          _startListening();
-          _startImageStatsListener();
-        }
-      });
-    }
-  }
-
-  void _startListening() {
-    final uid = getCurrentUserId();
-    if (uid != null) {
-      _userUnsub = fsListenDoc('Users/$uid', (jsonStr) {
-        final doc = jsonDecode(jsonStr);
-        if (doc['exists'] && mounted) {
-          final data = doc['data'] as Map<String, dynamic>? ?? {};
-          final prefs = data['preferences'] as Map<String, dynamic>? ?? {};
-          final buttons = prefs['socialButtons'] as Map<String, dynamic>? ?? {};
-          setState(() {
-            _socialButtonVisibility = Map<String, bool>.from(buttons);
-          });
-        }
-      });
-    }
-  }
-
-  void _startImageStatsListener() {
-    if (component.imageId.isEmpty || _isPreview) return;
-    _imageStatsUnsub = fsListenDoc('images/${component.imageId}', (jsonStr) {
-      final doc = jsonDecode(jsonStr);
-      if (doc['exists'] && mounted) {
-        final data = doc['data'] as Map<String, dynamic>? ?? {};
-        setState(() {
-          _imageData = data;
-          _likeCount = data['likeCount'] ?? 0;
-          _commentCount = data['commentCount'] ?? 0;
-          _viewCount = (data['regListCount'] ?? 0) +
-              (data['anonListCount'] ?? 0) +
-              (data['regGridCount'] ?? 0) +
-              (data['anonGridCount'] ?? 0);
-        });
-      }
-    });
-  }
-
-  void _closeListeners() {
-    _stopListening();
-    _stopImageStatsListener();
-  }
-
-  void _stopListening() {
-    _userUnsub?.cancel();
-    _userUnsub = null;
-  }
-
-  void _stopImageStatsListener() {
-    _imageStatsUnsub?.cancel();
-    _imageStatsUnsub = null;
   }
 
   @override
   void dispose() {
     _copyToastTimer?.cancel();
-    _closeListeners();
     super.dispose();
   }
 
@@ -235,18 +185,28 @@ class _SocialToolbarState extends State<SocialToolbar> {
     });
 
     if (newStatus) {
-      await fsUpdateDoc('images/${component.imageId}', jsonEncode({'likeCount': WebFieldValue.increment(1)}));
-      await fsSetDoc('Users/$uid/activity/likes/images/${component.imageId}', jsonEncode({
-        'imageId': component.imageId,
-        'likedAt': WebFieldValue.serverTimestamp()
-      }), true);
+      await fsUpdateDoc(
+        'images/${component.imageId}',
+        jsonEncode({'likeCount': WebFieldValue.increment(1)}),
+      );
+      await fsSetDoc(
+        'Users/$uid/activity/likes/images/${component.imageId}',
+        jsonEncode({
+          'imageId': component.imageId,
+          'likedAt': WebFieldValue.serverTimestamp(),
+        }),
+        true,
+      );
     } else {
-      await fsUpdateDoc('images/${component.imageId}', jsonEncode({'likeCount': WebFieldValue.increment(-1)}));
+      await fsUpdateDoc(
+        'images/${component.imageId}',
+        jsonEncode({'likeCount': WebFieldValue.increment(-1)}),
+      );
       await fsDeleteDoc('Users/$uid/activity/likes/images/${component.imageId}');
     }
   }
 
-  /// Copies the clean, canonical public reader link to clipboard (stripping internal editing suffixes)
+  /// Copies the clean, canonical public reader link to clipboard (stripping internal editing suffixes).
   void _handleCopyShareLink() {
     final String sc = component.shortCode ?? component.fanzineId ?? '';
     final int pNum = component.pageNumber ?? 1;
@@ -263,7 +223,7 @@ class _SocialToolbarState extends State<SocialToolbar> {
       canonicalPath = '';
     }
 
-    final String origin = 'https://bqopd.com';
+    const String origin = 'https://bqopd.com';
     final String fullUrl = '$origin$canonicalPath';
 
     copyToClipboard(fullUrl);
@@ -301,15 +261,15 @@ class _SocialToolbarState extends State<SocialToolbar> {
       );
       if (!isContextuallyVisible) continue;
 
-      // Section 2.C Rule: Only hide empty content tools in public reader mode!
-      // In curator/maker scopes, editors must be able to add content to blank pages.
+      // Only hide empty content tools in public reader mode;
+      // in curator/maker scopes, editors must be able to add content to blank pages.
       if (!_isPreview && effectiveScope == ToolScope.reader) {
         if (tool.id == 'Text' && !_hasTextContent) continue;
         if (tool.id == 'Entities' && !_hasEntitiesContent) continue;
       }
 
       if (tool.id != 'Grid' && tool.id != 'Like' && tool.id != 'Settings') {
-        final bool isUserVisible = _socialButtonVisibility[tool.id] ?? true;
+        final bool isUserVisible = _effectiveVisibility[tool.id] ?? true;
         if (!isUserVisible) continue;
       }
 
@@ -318,8 +278,7 @@ class _SocialToolbarState extends State<SocialToolbar> {
 
     return div(classes: 'w-full flex-col', [
       div(classes: 'toolbar-container', [
-        for (var tool in visibleMainTools)
-          _buildToolbarButton(tool)
+        for (var tool in visibleMainTools) _buildToolbarButton(tool)
       ]),
       if (component.activeBonusRow == BonusRowType.settings)
         div(
@@ -354,7 +313,8 @@ class _SocialToolbarState extends State<SocialToolbar> {
       count = _viewCount;
       action = () => component.onToggleBonusRow(BonusRowType.analyticsDashboard);
     } else if (tool.id == 'Share' || tool.action == ToolAction.copyShareLink) {
-      isActive = _justCopiedShare || component.activeBonusRow == BonusRowType.shareOptions;
+      isActive = _justCopiedShare ||
+          component.activeBonusRow == BonusRowType.shareOptions;
       action = () {
         _handleCopyShareLink();
         component.onToggleBonusRow(BonusRowType.shareOptions);
@@ -379,9 +339,12 @@ class _SocialToolbarState extends State<SocialToolbar> {
       };
     }
 
-    final btnClasses = 'toolbar-btn ${isActive ? 'active' : ''} ${tool.id == 'Like' ? 'like-btn' : ''}';
-    final iconPath = isActive ? (tool.activeIcon ?? tool.defaultIcon) : tool.defaultIcon;
-    final String displayLabel = (tool.id == 'Share' && _justCopiedShare) ? 'copied!' : tool.label;
+    final btnClasses =
+        'toolbar-btn ${isActive ? 'active' : ''} ${tool.id == 'Like' ? 'like-btn' : ''}';
+    final iconPath =
+    isActive ? (tool.activeIcon ?? tool.defaultIcon) : tool.defaultIcon;
+    final String displayLabel =
+    (tool.id == 'Share' && _justCopiedShare) ? 'copied!' : tool.label;
 
     return button(
       classes: btnClasses,
@@ -391,7 +354,8 @@ class _SocialToolbarState extends State<SocialToolbar> {
           img(
             src: iconPath,
             attributes: const {
-              'style': 'width: 18px; height: 18px; object-fit: contain; display: block;'
+              'style':
+              'width: 18px; height: 18px; object-fit: contain; display: block;'
             },
           ),
           if (count != null && count > 0)
@@ -407,7 +371,8 @@ class _SocialToolbarState extends State<SocialToolbar> {
       if (tool.id == 'Settings') return false;
       if (!tool.scopes.contains(effectiveScope)) return false;
       if (tool.condition == ToolCondition.requiresOcrPipeline &&
-          (component.fanzineType == 'folio' || component.fanzineType == 'calendar')) {
+          (component.fanzineType == 'folio' ||
+              component.fanzineType == 'calendar')) {
         return false;
       }
       return true;
@@ -416,21 +381,24 @@ class _SocialToolbarState extends State<SocialToolbar> {
     return div(
       classes: 'toolbar-container panel-container-animate mt-2',
       attributes: const {
-        'style': 'background-color: #f9f9f9; border-top: 1px solid #eee; border-bottom: 1px solid #eee; width: 100%; box-sizing: border-box;'
+        'style':
+        'background-color: #f9f9f9; border-top: 1px solid #eee; border-bottom: 1px solid #eee; width: 100%; box-sizing: border-box;'
       },
       [
-        for (var tool in scopeTools)
-          _buildSettingsToggleButton(tool)
+        for (var tool in scopeTools) _buildSettingsToggleButton(tool)
       ],
     );
   }
 
   Component _buildSettingsToggleButton(ReaderTool tool) {
     final bool isLocked = tool.id == 'Grid' || tool.id == 'Like';
-    final bool isVisible = isLocked ? true : (_socialButtonVisibility[tool.id] ?? true);
-    final bool isToolActive = tool.bonusRow != null && component.activeBonusRow == tool.bonusRow;
+    final bool isVisible =
+    isLocked ? true : (_effectiveVisibility[tool.id] ?? true);
+    final bool isToolActive =
+        tool.bonusRow != null && component.activeBonusRow == tool.bonusRow;
     final btnClasses = 'toolbar-btn ${isToolActive ? 'active' : ''}';
-    final iconPath = isToolActive ? (tool.activeIcon ?? tool.defaultIcon) : tool.defaultIcon;
+    final iconPath =
+    isToolActive ? (tool.activeIcon ?? tool.defaultIcon) : tool.defaultIcon;
     String extraStyle = '';
     if (isLocked) {
       extraStyle = 'opacity: 0.65; cursor: not-allowed;';
@@ -442,7 +410,8 @@ class _SocialToolbarState extends State<SocialToolbar> {
       classes: btnClasses,
       attributes: {
         if (isLocked) 'title': '${tool.label} (cannot be hidden)',
-        'style': 'display: flex; flex-direction: column; align-items: center; transition: all 0.2s; $extraStyle'
+        'style':
+        'display: flex; flex-direction: column; align-items: center; transition: all 0.2s; $extraStyle'
       },
       events: {
         'click': (e) {
@@ -456,7 +425,8 @@ class _SocialToolbarState extends State<SocialToolbar> {
           img(
             src: iconPath,
             attributes: const {
-              'style': 'width: 18px; height: 18px; object-fit: contain; display: block;'
+              'style':
+              'width: 18px; height: 18px; object-fit: contain; display: block;'
             },
           ),
         ]),
@@ -465,7 +435,9 @@ class _SocialToolbarState extends State<SocialToolbar> {
           if (isLocked)
             span(
               [Component.text(' (locked)')],
-              attributes: const {'style': 'font-size: 8px; display: block; color: #757575;'},
+              attributes: const {
+                'style': 'font-size: 8px; display: block; color: #757575;'
+              },
             ),
         ])
       ],
@@ -473,15 +445,21 @@ class _SocialToolbarState extends State<SocialToolbar> {
   }
 
   Future<void> _toggleButtonVisibility(String toolId) async {
+    if (component.onToggleButtonVisibility != null) {
+      component.onToggleButtonVisibility!(toolId);
+      return;
+    }
+
     final uid = getCurrentUserId();
-    final current = _socialButtonVisibility[toolId] ?? true;
+    final current = _localSocialButtonVisibility[toolId] ?? true;
     final next = !current;
     setState(() {
-      _socialButtonVisibility[toolId] = next;
+      _localSocialButtonVisibility[toolId] = next;
     });
     if (_isPreview || uid == null) return;
-    await fsUpdateDoc('Users/$uid', jsonEncode({
-      'preferences.socialButtons.$toolId': next
-    }));
+    await fsUpdateDoc(
+      'Users/$uid',
+      jsonEncode({'preferences.socialButtons.$toolId': next}),
+    );
   }
 }

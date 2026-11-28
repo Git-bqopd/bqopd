@@ -30,6 +30,8 @@ class FanzineListRenderer extends StatefulComponent {
   final int initialIndex;
   final Map<String, Map<String, dynamic>> preloadedImageStats;
   final Set<String> likedImageIds;
+  final Map<String, bool>? socialButtonVisibility;
+  final void Function(String toolId)? onToggleSocialButtonVisibility;
   final AuthState? authState;
   final AuthBloc? authBloc;
   final bool isEditingMode;
@@ -56,6 +58,8 @@ class FanzineListRenderer extends StatefulComponent {
     this.initialIndex = 0,
     this.preloadedImageStats = const {},
     required this.likedImageIds,
+    this.socialButtonVisibility,
+    this.onToggleSocialButtonVisibility,
     this.authState,
     this.authBloc,
     this.isEditingMode = false,
@@ -153,6 +157,9 @@ class _FanzineListRendererState extends State<FanzineListRenderer> {
                     onTogglePanel: component.onTogglePanel,
                     onPageImageTap: component.onPageImageTap,
                     likedImageIds: component.likedImageIds,
+                    socialButtonVisibility: component.socialButtonVisibility,
+                    onToggleSocialButtonVisibility:
+                    component.onToggleSocialButtonVisibility,
                     initialImageStats: component
                         .preloadedImageStats[component.pages[i]['imageId']],
                     authState: component.authState,
