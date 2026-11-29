@@ -532,6 +532,7 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
   bool _fullIssue = false;
   late bool _currentPageOnLeft;
   bool _copiedFeedback = true;
+  bool _shareCreatorOrigin = false;
   Timer? _copiedTimer;
 
   List<Map<String, dynamic>> _comments = [];
@@ -592,6 +593,7 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
         hasCover: component.hasCover,
       );
       _currentPageOnLeft = placement.currentIsLeft;
+      _shareCreatorOrigin = false;
       _comments = [];
       _commentsLoaded = false;
       _customAdPageIndex = null;
@@ -612,7 +614,43 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
     super.dispose();
   }
 
-  String get _canonicalUrl {
+  String get _imageId => (component.pageData['imageId'] ?? '').toString();
+
+  Map<String, dynamic> get _currentImageStats =>
+      component.preloadedImageStats[_imageId] ?? const {};
+
+  String get _originShortCode {
+    final fromStats =
+        (_currentImageStats['originShortCode'] ?? '').toString().trim();
+    if (fromStats.isNotEmpty) return fromStats;
+    return (component.pageData['originShortCode'] ?? '').toString().trim();
+  }
+
+  String get _originFolioId {
+    final fromStats =
+        (_currentImageStats['originFolioId'] ?? '').toString().trim();
+    if (fromStats.isNotEmpty) return fromStats;
+    return (component.pageData['originFolioId'] ?? '').toString().trim();
+  }
+
+  String get _originFolioTitle {
+    final fromStats =
+        (_currentImageStats['originFolioTitle'] ?? '').toString().trim();
+    if (fromStats.isNotEmpty) return fromStats;
+    return (component.pageData['originFolioTitle'] ?? '').toString().trim();
+  }
+
+  bool get _hasDistinctOrigin {
+    final origin = _originShortCode;
+    if (origin.isEmpty) return false;
+    final current = (component.shortCode ?? '').trim();
+    return origin.toUpperCase() != current.toUpperCase();
+  }
+
+  bool get _isOriginFolio =>
+      _originFolioId.isNotEmpty || _originFolioTitle.isNotEmpty;
+
+  String get _hostFanzineUrl {
     final String sc = (component.shortCode != null &&
         component.shortCode!.trim().isNotEmpty)
         ? component.shortCode!.trim()
@@ -622,6 +660,22 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
     if (sc.isEmpty) return 'https://bqopd.com';
     if (pNum > 1) return 'https://bqopd.com/$sc/$pNum';
     return 'https://bqopd.com/$sc';
+  }
+
+  String get _creatorOriginUrl => 'https://bqopd.com/$_originShortCode';
+
+  String get _canonicalUrl {
+    if (_hasDistinctOrigin && _shareCreatorOrigin) {
+      return _creatorOriginUrl;
+    }
+    return _hostFanzineUrl;
+  }
+
+  String get _activeShareShortCode {
+    if (_hasDistinctOrigin && _shareCreatorOrigin) {
+      return _originShortCode;
+    }
+    return component.shortCode ?? component.fanzineId;
   }
 
   int get _resolvedPageNumber =>
@@ -793,7 +847,7 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
     final request = FullIssuePdfRequest(
       fileName: fileName,
       fanzineTitle: component.fanzineTitle ?? 'bqopd Fanzine',
-      canonicalUrl: _canonicalUrl,
+      canonicalUrl: _hostFanzineUrl,
       shortCode: component.shortCode ?? component.fanzineId,
       masterIndicia: component.masterIndicia,
       pages: spreadPages,
@@ -874,9 +928,13 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
     final request = PrintableSpreadRequest(
       fileName: fileName,
       format: _selectedFormat,
-      fanzineTitle: component.fanzineTitle ?? 'bqopd Fanzine',
+      fanzineTitle: (_hasDistinctOrigin &&
+              _shareCreatorOrigin &&
+              _originFolioTitle.isNotEmpty)
+          ? _originFolioTitle
+          : (component.fanzineTitle ?? 'bqopd Fanzine'),
       canonicalUrl: _canonicalUrl,
-      shortCode: component.shortCode ?? component.fanzineId,
+      shortCode: _activeShareShortCode,
       masterIndicia: component.masterIndicia,
       pageNumber: _resolvedPageNumber,
       currentPageOnLeft: _currentPageOnLeft,
@@ -1008,12 +1066,91 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
     final String fullIssueCheckboxId =
         'share-full-issue-${component.isCompactRow ? "row" : "col"}-${component.pageIndex}';
 
+    final bool hasDistinctOrigin = _hasDistinctOrigin;
+    final String originButtonLabel =
+        _isOriginFolio ? "Creator's Folio" : 'Original UGC';
+    final String activeUrlCaption = _copiedFeedback
+        ? ((hasDistinctOrigin && _shareCreatorOrigin)
+            ? 'Origin URL copied to clipboard'
+            : 'Page URL copied to clipboard')
+        : ((hasDistinctOrigin && _shareCreatorOrigin)
+            ? (_originFolioTitle.isNotEmpty
+                ? 'Original: $_originFolioTitle'
+                : "$originButtonLabel link")
+            : 'Direct link to Page $_resolvedPageNumber');
+
     return div(
       classes: 'flex-col w-full',
       attributes: const {
         'style': 'display: flex; flex-direction: column; gap: 12px; width: 100%;'
       },
       [
+        if (hasDistinctOrigin)
+          div(
+            attributes: const {
+              'style':
+              'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;'
+            },
+            [
+              span(
+                attributes: const {
+                  'style':
+                  'font-size: 10px; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: 0.4px;'
+                },
+                [Component.text('Share Link Target')],
+              ),
+              div(
+                attributes: const {
+                  'style':
+                  'display: inline-flex; align-items: center; padding: 2px; background-color: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 999px; gap: 2px;'
+                },
+                [
+                  button(
+                    attributes: {
+                      'type': 'button',
+                      'style':
+                      'padding: 4px 10px; font-size: 11px; font-weight: 700; border: none; border-radius: 999px; cursor: pointer; background-color: ${!_shareCreatorOrigin ? "#4F46E5" : "transparent"}; color: ${!_shareCreatorOrigin ? "#FFFFFF" : "#475569"};'
+                    },
+                    events: {
+                      'click': (e) {
+                        e.stopPropagation();
+                        if (_shareCreatorOrigin) {
+                          setState(() {
+                            _shareCreatorOrigin = false;
+                            _copiedFeedback = false;
+                          });
+                        }
+                      }
+                    },
+                    [Component.text('This Fanzine')],
+                  ),
+                  button(
+                    attributes: {
+                      'type': 'button',
+                      'title': _originFolioTitle.isNotEmpty
+                          ? 'Share original link ($_originFolioTitle)'
+                          : 'Share creator original link',
+                      'style':
+                      'padding: 4px 10px; font-size: 11px; font-weight: 700; border: none; border-radius: 999px; cursor: pointer; background-color: ${_shareCreatorOrigin ? "#4F46E5" : "transparent"}; color: ${_shareCreatorOrigin ? "#FFFFFF" : "#475569"};'
+                    },
+                    events: {
+                      'click': (e) {
+                        e.stopPropagation();
+                        if (!_shareCreatorOrigin) {
+                          setState(() {
+                            _shareCreatorOrigin = true;
+                            _copiedFeedback = false;
+                          });
+                        }
+                      }
+                    },
+                    [Component.text(originButtonLabel)],
+                  ),
+                ],
+              ),
+            ],
+          ),
+
         // 1. Canonical Link Copied Bar
         div(
           attributes: const {
@@ -1044,13 +1181,7 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
                         'style':
                         'font-size: 10px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase; color: #4338CA;'
                       },
-                      [
-                        Component.text(
-                          _copiedFeedback
-                              ? 'Page URL copied to clipboard'
-                              : 'Direct link to Page $_resolvedPageNumber',
-                        )
-                      ],
+                      [Component.text(activeUrlCaption)],
                     ),
                     div(
                       attributes: const {

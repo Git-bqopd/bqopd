@@ -89,6 +89,20 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
       if (page['isIndiciaPage'] == true && existing['isIndiciaPage'] == null) {
         existing['isIndiciaPage'] = true;
       }
+      if (page['shortCode'] != null && existing['shortCode'] == null) {
+        existing['shortCode'] = page['shortCode'];
+      }
+      if (page['originShortCode'] != null &&
+          existing['originShortCode'] == null) {
+        existing['originShortCode'] = page['originShortCode'];
+      }
+      if (page['originFolioId'] != null && existing['originFolioId'] == null) {
+        existing['originFolioId'] = page['originFolioId'];
+      }
+      if (page['originFolioTitle'] != null &&
+          existing['originFolioTitle'] == null) {
+        existing['originFolioTitle'] = page['originFolioTitle'];
+      }
       enriched[imgId] = existing;
     }
     return enriched;

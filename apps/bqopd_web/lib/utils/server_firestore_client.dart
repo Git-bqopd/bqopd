@@ -478,6 +478,14 @@ class ServerFirestoreClient {
                       'anonListCount': imgData['anonListCount'] ?? 0,
                       'regGridCount': imgData['regGridCount'] ?? 0,
                       'anonGridCount': imgData['anonGridCount'] ?? 0,
+                      if (imgData['shortCode'] != null)
+                        'shortCode': imgData['shortCode'],
+                      if (imgData['originShortCode'] != null)
+                        'originShortCode': imgData['originShortCode'],
+                      if (imgData['originFolioId'] != null)
+                        'originFolioId': imgData['originFolioId'],
+                      if (imgData['originFolioTitle'] != null)
+                        'originFolioTitle': imgData['originFolioTitle'],
                     };
                   }
                 }),
@@ -642,6 +650,14 @@ class ServerFirestoreClient {
                       'anonListCount': imgDoc['anonListCount'] ?? 0,
                       'regGridCount': imgDoc['regGridCount'] ?? 0,
                       'anonGridCount': imgDoc['anonGridCount'] ?? 0,
+                      if (imgDoc['shortCode'] != null)
+                        'shortCode': imgDoc['shortCode'],
+                      if (imgDoc['originShortCode'] != null)
+                        'originShortCode': imgDoc['originShortCode'],
+                      if (imgDoc['originFolioId'] != null)
+                        'originFolioId': imgDoc['originFolioId'],
+                      if (imgDoc['originFolioTitle'] != null)
+                        'originFolioTitle': imgDoc['originFolioTitle'],
                     };
                   }
                 }),
