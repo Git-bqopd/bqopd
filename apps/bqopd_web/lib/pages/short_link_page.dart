@@ -54,6 +54,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   bool _isResolved = false;
   String _status = "Resolving link...";
   String? _targetFanzineId;
+  int? _targetPageNumber;
   String? _targetUserId;
   Map<String, dynamic>? _fanzineData;
   Map<String, dynamic>? _profileData;
@@ -142,30 +143,31 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   void _applyPayload(Map<String, dynamic> data) {
     _status = data['status'] ?? '';
     _targetFanzineId = data['targetFanzineId'];
+    _targetPageNumber = (data['targetPageNumber'] as num?)?.toInt();
     _targetUserId = data['targetUserId'];
     _fanzineData = data['fanzineData'];
     _profileData = data['profileData'] is Map
         ? Map<String, dynamic>.from(data['profileData'] as Map)
         : null;
-    if (data['pages'] != null) {
-      _pagesData = List<Map<String, dynamic>>.from(data['pages']);
-    }
-    if (data['creatorProfiles'] != null) {
-      _creatorProfiles = Map<String, Map<String, dynamic>>.from(
-        (data['creatorProfiles'] as Map).map(
+    _pagesData = data['pages'] != null
+        ? List<Map<String, dynamic>>.from(data['pages'])
+        : [];
+    _creatorProfiles = data['creatorProfiles'] != null
+        ? Map<String, Map<String, dynamic>>.from(
+            (data['creatorProfiles'] as Map).map(
               (k, v) => MapEntry(k.toString(), Map<String, dynamic>.from(v as Map)),
-        ),
-      );
-    }
-    if (data['imageStats'] != null) {
-      _imageStats = Map<String, Map<String, dynamic>>.from(
-        (data['imageStats'] as Map).map(
+            ),
+          )
+        : {};
+    _imageStats = data['imageStats'] != null
+        ? Map<String, Map<String, dynamic>>.from(
+            (data['imageStats'] as Map).map(
               (k, v) => MapEntry(k.toString(), Map<String, dynamic>.from(v as Map)),
-        ),
-      );
-    }
+            ),
+          )
+        : {};
     _isResolved = true;
-    print('[SHORTLINK STATE] Payload applied successfully. Mapped Fanzine ID: "$_targetFanzineId" | Mapped User ID: "$_targetUserId"');
+    print('[SHORTLINK STATE] Payload applied successfully. Mapped Fanzine ID: "$_targetFanzineId" | Page: "$_targetPageNumber" | Mapped User ID: "$_targetUserId"');
   }
 
   /// Client-side fallback routine if the component loads without a preloaded state chunk.
@@ -173,6 +175,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     if (!mounted) return;
     setState(() {
       _status = "Resolving link...";
+      _targetPageNumber = null;
       _isResolved = false;
     });
     try {
@@ -198,16 +201,19 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     return s == 'reader' || s == 'curator' || s == 'maker' || s == 'editor';
   }
 
-  /// Resolves the requested 1-indexed page number from route params, if any.
+  /// Resolves the requested 1-indexed page number from route params or image shortcode lookup.
   int? _resolveRequestedPageNumber() {
     final int? param1AsNumber = int.tryParse(component.param1?.trim() ?? '');
     if (param1AsNumber != null) {
       return param1AsNumber;
     }
     if (_isWorkspaceSlug(component.param1)) {
-      return int.tryParse(component.param2?.trim() ?? '');
+      final int? param2AsNumber = int.tryParse(component.param2?.trim() ?? '');
+      if (param2AsNumber != null) {
+        return param2AsNumber;
+      }
     }
-    return null;
+    return _targetPageNumber;
   }
 
   /// Builds dynamic `<head>` / OpenGraph / Twitter Card tags for SSR link previews.
@@ -372,10 +378,13 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         initialPage = int.tryParse(component.param2?.trim() ?? '');
       }
 
+      final int? effectiveInitialPageNumber = initialPage ?? _targetPageNumber;
+
       if (requestedWorkspace == 'editor') {
         requestedWorkspace = 'maker';
       }
 
+      final bool isVirtualUgc = _targetFanzineId!.startsWith('ugc_');
       final bool isUnsavedTemp = UnsavedFanzineRegistry.fanzines.containsKey(_targetFanzineId);
       final currentUid = component.authState?.user?.uid ?? getCurrentUserId();
       final ownerId = _fanzineData?['ownerId'] ?? _fanzineData?['editorId'] ?? '';
@@ -384,10 +393,10 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       final bool isViewerAdmin = _viewerAccount?.isAdmin ?? false;
       final bool isViewerModerator = _viewerAccount?.isModerator ?? false;
       final bool isViewerCurator = _viewerAccount?.isCuratorRole ?? (_viewerAccount?.isCurator ?? false);
-      final bool canEdit = isOwnerOrEditor || isViewerAdmin || isViewerModerator || isViewerCurator;
+      final bool canEdit = !isVirtualUgc && (isOwnerOrEditor || isViewerAdmin || isViewerModerator || isViewerCurator);
       final bool isDraft = _fanzineData?['isLive'] != true && _fanzineData?['status'] != 'live';
 
-      if (isDraft && !canEdit && !isUnsavedTemp) {
+      if (isDraft && !canEdit && !isUnsavedTemp && !(isVirtualUgc && isOwnerOrEditor)) {
         return div(
             classes: 'flex flex-col items-center justify-center w-full px-4 text-center bg-gray-50',
             attributes: const {'style': 'min-height: 100vh;'},
@@ -413,7 +422,9 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       }
 
       String effectiveMode = 'reader';
-      if (requestedWorkspace != null) {
+      if (isVirtualUgc) {
+        effectiveMode = 'reader';
+      } else if (requestedWorkspace != null) {
         if (requestedWorkspace == 'reader') {
           effectiveMode = 'reader';
         } else if (canEdit || isUnsavedTemp) {
@@ -438,8 +449,9 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         [
           headComponent,
           FanzineReaderPage(
+            key: ValueKey('$_targetFanzineId:${effectiveInitialPageNumber ?? 0}'),
             fanzineId: _targetFanzineId!,
-            initialPageNumber: initialPage,
+            initialPageNumber: effectiveInitialPageNumber,
             preloadedFanzine: _fanzineData,
             preloadedPages: _pagesData,
             preloadedCreatorProfiles: _creatorProfiles,

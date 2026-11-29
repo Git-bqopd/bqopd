@@ -257,6 +257,227 @@ class ServerFirestoreClient {
     return [];
   }
 
+  /// Resolves which fanzine should host a given UGC `images/{imageId}` document.
+  ///
+  /// Precedence (centralized here so future ad/favoritism steering rules only
+  /// need to be added in one place):
+  /// 1. Explicit [preferredFanzineId] (e.g. shortcode override or steering rule)
+  /// 2. `originFolioId` on [imageDoc] if non-empty
+  /// 3. First non-empty entry in `usedInFanzines` on [imageDoc]
+  /// 4. Returns `null` if unattached (caller synthesizes a virtual `'ugc_$imageId'` payload).
+  static String? resolveHostFanzineForUgc(
+    Map<String, dynamic> imageDoc, {
+    String? preferredFanzineId,
+  }) {
+    if (preferredFanzineId != null && preferredFanzineId.trim().isNotEmpty) {
+      return preferredFanzineId.trim();
+    }
+
+    final String originFolioId =
+        (imageDoc['originFolioId'] ?? '').toString().trim();
+    if (originFolioId.isNotEmpty) {
+      return originFolioId;
+    }
+
+    final dynamic usedInRaw = imageDoc['usedInFanzines'];
+    if (usedInRaw is List) {
+      for (final entry in usedInRaw) {
+        final String candidate = (entry ?? '').toString().trim();
+        if (candidate.isNotEmpty) {
+          return candidate;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /// Finds the 1-based `pageNumber` inside [pagesList] matching [imageId].
+  static int? findPageNumberForImage(
+    List<Map<String, dynamic>> pagesList,
+    String imageId,
+  ) {
+    final String cleanId = imageId.trim();
+    if (cleanId.isEmpty) return null;
+    for (int i = 0; i < pagesList.length; i++) {
+      final page = pagesList[i];
+      if ((page['imageId'] ?? '').toString().trim() == cleanId) {
+        final int? pageNum = (page['pageNumber'] as num?)?.toInt();
+        return (pageNum != null && pageNum > 0) ? pageNum : (i + 1);
+      }
+    }
+    return null;
+  }
+
+  /// Synthesizes a clean single-page virtual fanzine payload in-memory for an
+  /// unattached single-image upload (`targetFanzineId = 'ugc_$imageId'`) so
+  /// standalone UGC shortcodes never 404.
+  static Map<String, dynamic> buildVirtualUgcPayload({
+    required String imageId,
+    required Map<String, dynamic> imageDoc,
+    required String fallbackShortCode,
+    Map<String, dynamic> creatorProfiles = const {},
+  }) {
+    final String cleanImageId = imageId.trim();
+    final String virtualFanzineId = 'ugc_$cleanImageId';
+    final String resolvedShortCode = (imageDoc['shortCode'] ??
+            imageDoc['originShortCode'] ??
+            fallbackShortCode)
+        .toString()
+        .trim();
+    final String rawTitle = (imageDoc['title'] ?? '').toString().trim();
+    final String rawFileName = (imageDoc['fileName'] ?? '').toString().trim();
+    final String title = rawTitle.isNotEmpty
+        ? rawTitle
+        : (rawFileName.isNotEmpty ? rawFileName : 'Untitled');
+    final String indicia =
+        (imageDoc['indicia'] ?? imageDoc['description'] ?? '').toString().trim();
+    final bool isImagePublished =
+        imageDoc['status'] != 'draft' && imageDoc['isLive'] != false;
+    final String ownerId =
+        (imageDoc['uploaderId'] ?? imageDoc['uid'] ?? '').toString().trim();
+
+    final List<dynamic> rawCreators =
+        imageDoc['creators'] is List ? imageDoc['creators'] as List : const [];
+    final List<Map<String, dynamic>> masterCreators = rawCreators
+        .whereType<Map>()
+        .map((c) => Map<String, dynamic>.from(c))
+        .toList();
+
+    final String fileUrl =
+        (imageDoc['fileUrl'] ?? imageDoc['imageUrl'] ?? '').toString();
+    final String listUrl = (imageDoc['listUrl'] ?? fileUrl).toString();
+    final String gridUrl = (imageDoc['gridUrl'] ?? listUrl).toString();
+
+    final String? textHtml =
+        (imageDoc['textHtml'] ?? imageDoc['text_html'])?.toString();
+    final String? plainText = (imageDoc['text'] ??
+            imageDoc['text_corrected'] ??
+            imageDoc['text_linked'])
+        ?.toString();
+
+    final Map<String, dynamic> pageEntry = {
+      'id': cleanImageId,
+      '__id': cleanImageId,
+      'pageNumber': 1,
+      'imageId': cleanImageId,
+      'imageUrl': fileUrl,
+      'listUrl': listUrl,
+      'gridUrl': gridUrl,
+      'status': 'ready',
+      'width': imageDoc['width'],
+      'height': imageDoc['height'],
+      'is5x8': imageDoc['is5x8'] ?? true,
+      if (plainText != null && plainText.isNotEmpty) 'text': plainText,
+      if (textHtml != null && textHtml.isNotEmpty) 'textHtml': textHtml,
+      if (textHtml != null && textHtml.isNotEmpty) 'text_html': textHtml,
+      if (imageDoc['youtubeId'] != null) 'youtubeId': imageDoc['youtubeId'],
+      if (resolvedShortCode.isNotEmpty) 'shortCode': resolvedShortCode,
+      if (imageDoc['originShortCode'] != null)
+        'originShortCode': imageDoc['originShortCode'],
+    };
+
+    final Map<String, dynamic> fanzineData = sanitizeFanzineData({
+      'id': virtualFanzineId,
+      'title': title,
+      'type': 'folio',
+      'isLive': isImagePublished,
+      'status': isImagePublished ? 'live' : 'draft',
+      'ownerId': ownerId,
+      'editors': <String>[],
+      'twoPage': false,
+      'hasCover': true,
+      'shortCode': resolvedShortCode,
+      'masterCreators': masterCreators,
+      'masterIndicia': indicia,
+      if (gridUrl.isNotEmpty) 'gridCoverImage': gridUrl,
+      if (listUrl.isNotEmpty) 'coverImage': listUrl,
+      if (imageDoc['timestamp'] != null) 'publishedDate': imageDoc['timestamp'],
+    });
+
+    final Map<String, dynamic> statsEntry = {
+      'likeCount': imageDoc['likeCount'] ?? 0,
+      'commentCount': imageDoc['commentCount'] ?? 0,
+      'regListCount': imageDoc['regListCount'] ?? 0,
+      'anonListCount': imageDoc['anonListCount'] ?? 0,
+      'regGridCount': imageDoc['regGridCount'] ?? 0,
+      'anonGridCount': imageDoc['anonGridCount'] ?? 0,
+      if (imageDoc['shortCode'] != null) 'shortCode': imageDoc['shortCode'],
+      if (imageDoc['originShortCode'] != null)
+        'originShortCode': imageDoc['originShortCode'],
+      if (imageDoc['originFolioId'] != null)
+        'originFolioId': imageDoc['originFolioId'],
+      if (imageDoc['originFolioTitle'] != null)
+        'originFolioTitle': imageDoc['originFolioTitle'],
+      if (fileUrl.isNotEmpty) 'fileUrl': fileUrl,
+      if (listUrl.isNotEmpty) 'listUrl': listUrl,
+      if (gridUrl.isNotEmpty) 'gridUrl': gridUrl,
+      if (rawTitle.isNotEmpty) 'title': rawTitle,
+      if (indicia.isNotEmpty) 'indicia': indicia,
+      if (masterCreators.isNotEmpty) 'creators': masterCreators,
+      if (textHtml != null && textHtml.isNotEmpty) 'text_html': textHtml,
+      if (plainText != null && plainText.isNotEmpty) 'text': plainText,
+      if (imageDoc['youtubeId'] != null) 'youtubeId': imageDoc['youtubeId'],
+    };
+
+    return {
+      'targetFanzineId': virtualFanzineId,
+      'targetPageNumber': 1,
+      'status': 'fanzine',
+      'fanzineData': fanzineData,
+      'pages': [pageEntry],
+      'creatorProfiles': creatorProfiles,
+      'imageStats': {cleanImageId: statsEntry},
+    };
+  }
+
+  static Future<Map<String, dynamic>> _fetchCreatorProfilesJs(
+    dynamic creatorsRaw,
+  ) async {
+    final creators = creatorsRaw as List? ?? [];
+    final uids = creators
+        .whereType<Map>()
+        .map((c) => c['uid']?.toString() ?? '')
+        .where((uid) => uid.isNotEmpty)
+        .toSet()
+        .toList();
+    final Map<String, dynamic> profiles = {};
+    if (uids.isEmpty) return profiles;
+    await Future.wait(
+      uids.map((uid) async {
+        final pRes = await fsGetDoc('profiles/$uid');
+        final Map<String, dynamic> pDoc = jsonDecode(pRes);
+        if (pDoc['exists'] == true && pDoc['data'] is Map) {
+          profiles[uid] = restoreTimestamps(pDoc['data']);
+        }
+      }),
+    );
+    return profiles;
+  }
+
+  static Future<Map<String, dynamic>> _fetchCreatorProfilesRest(
+    dynamic creatorsRaw,
+  ) async {
+    final creators = creatorsRaw as List? ?? [];
+    final uids = creators
+        .whereType<Map>()
+        .map((c) => c['uid']?.toString() ?? '')
+        .where((uid) => uid.isNotEmpty)
+        .toSet()
+        .toList();
+    final Map<String, dynamic> profiles = {};
+    if (uids.isEmpty) return profiles;
+    await Future.wait(
+      uids.map((uid) async {
+        final pDoc = await getDocument('profiles/$uid');
+        if (pDoc != null) {
+          profiles[uid] = pDoc;
+        }
+      }),
+    );
+    return profiles;
+  }
+
   static Future<Map<String, dynamic>> resolveFullPayload(String code) async {
     print(
         '[PAYLOAD RESOLVER] Beginning payload resolution for path code: "$code"');
@@ -279,6 +500,10 @@ class ServerFirestoreClient {
       final String handle = isUserRoute ? cleanCode.substring(1) : cleanCode;
       final String codeUpper = handle.toUpperCase();
       final String codeLower = handle.toLowerCase();
+
+      String? resolvedImageId;
+      Map<String, dynamic>? resolvedImageDoc;
+      String? preferredHostFanzineId;
 
       // INTERCEPT FIRST: Check local temporary unsaved fanzines in client memory!
       if (!isUserRoute && UnsavedFanzineRegistry.hasCode(cleanCode)) {
@@ -313,20 +538,20 @@ class ServerFirestoreClient {
         final pgs = UnsavedFanzineRegistry.pages[fz.id] ?? [];
         payload['pages'] = pgs
             .map((p) => {
-          'id': p.id,
-          'pageNumber': p.pageNumber,
-          'imageId': p.imageId,
-          'imageUrl': p.imageUrl,
-          'gridUrl': p.gridUrl,
-          'listUrl': p.listUrl,
-          'status': p.status,
-          'templateId': p.templateId,
-          'spreadPosition': p.spreadPosition,
-          'sidePreference': p.sidePreference,
-          'width': p.width,
-          'height': p.height,
-          'is5x8': p.is5x8 ?? true,
-        })
+                  'id': p.id,
+                  'pageNumber': p.pageNumber,
+                  'imageId': p.imageId,
+                  'imageUrl': p.imageUrl,
+                  'gridUrl': p.gridUrl,
+                  'listUrl': p.listUrl,
+                  'status': p.status,
+                  'templateId': p.templateId,
+                  'spreadPosition': p.spreadPosition,
+                  'sidePreference': p.sidePreference,
+                  'width': p.width,
+                  'height': p.height,
+                  'is5x8': p.is5x8 ?? true,
+                })
             .toList();
         payload['creatorProfiles'] = <String, Map<String, dynamic>>{};
         payload['imageStats'] = <String, Map<String, dynamic>>{};
@@ -338,7 +563,7 @@ class ServerFirestoreClient {
         final Map<String, dynamic> unDoc = jsonDecode(unRes);
         if (unDoc['exists'] == true) {
           Map<String, dynamic> uData =
-          Map<String, dynamic>.from(unDoc['data'] as Map? ?? {});
+              Map<String, dynamic>.from(unDoc['data'] as Map? ?? {});
           if (uData['isAlias'] == true && uData['redirect'] != null) {
             final redir = uData['redirect'].toString().trim().toLowerCase();
             if (redir.isNotEmpty) {
@@ -386,22 +611,105 @@ class ServerFirestoreClient {
         }
         if (scDoc['exists'] == true) {
           final data = scDoc['data'] as Map<String, dynamic>? ?? {};
-          if (data['type'] == 'fanzine') {
-            payload['targetFanzineId'] = data['contentId'];
-            payload['status'] = 'fanzine';
-          } else if (data['type'] == 'user') {
-            payload['targetUserId'] = data['contentId'];
+          final String type = (data['type'] ?? 'fanzine').toString();
+          final String contentId = (data['contentId'] ?? '').toString().trim();
+          final String scPreferredHost =
+              (data['preferredHostFanzineId'] ?? '').toString().trim();
+
+          if (type == 'user') {
+            payload['targetUserId'] = contentId;
             payload['status'] = 'user';
+          } else if (type == 'image') {
+            resolvedImageId = contentId;
+            if (scPreferredHost.isNotEmpty) {
+              preferredHostFanzineId = scPreferredHost;
+            }
+          } else {
+            payload['targetFanzineId'] =
+                scPreferredHost.isNotEmpty ? scPreferredHost : contentId;
+            payload['status'] = 'fanzine';
           }
         }
-        if (payload.isEmpty) {
-          final fzRes = await fsQuery(
+
+        // Fallback queries on `fanzines.shortCode` and `images.shortCode` / `images.originShortCode`
+        if (payload.isEmpty &&
+            (resolvedImageId == null || resolvedImageId.isEmpty)) {
+          var fzRes = await fsQuery(
               'fanzines', 'shortCode', '==', jsonEncode(cleanCode), '');
-          final List fzDocs = jsonDecode(fzRes);
+          List fzDocs = jsonDecode(fzRes);
+          if (fzDocs.isEmpty && cleanCode != codeUpper) {
+            fzRes = await fsQuery(
+                'fanzines', 'shortCode', '==', jsonEncode(codeUpper), '');
+            fzDocs = jsonDecode(fzRes);
+          }
           if (fzDocs.isNotEmpty) {
             final firstDoc = fzDocs.first;
             payload['targetFanzineId'] = firstDoc['id'];
             payload['status'] = 'fanzine';
+          } else {
+            final List<Map<String, String>> imageFallbackQueries = [
+              {'field': 'shortCode', 'value': cleanCode},
+              if (cleanCode != codeUpper)
+                {'field': 'shortCode', 'value': codeUpper},
+              {'field': 'originShortCode', 'value': cleanCode},
+              if (cleanCode != codeUpper)
+                {'field': 'originShortCode', 'value': codeUpper},
+            ];
+            for (final q in imageFallbackQueries) {
+              final imgQueryRes = await fsQuery(
+                'images',
+                q['field']!,
+                '==',
+                jsonEncode(q['value']),
+                '',
+              );
+              final List imgDocs = jsonDecode(imgQueryRes);
+              if (imgDocs.isNotEmpty) {
+                final firstImg = imgDocs.first as Map<String, dynamic>;
+                resolvedImageId = firstImg['id']?.toString();
+                if (firstImg['data'] is Map) {
+                  resolvedImageDoc = restoreTimestamps(
+                    Map<String, dynamic>.from(firstImg['data'] as Map),
+                  );
+                }
+                break;
+              }
+            }
+          }
+        }
+
+        // Resolve image shortcode -> host fanzine (or virtual single-page fanzine)
+        if (resolvedImageId != null && resolvedImageId.isNotEmpty) {
+          if (resolvedImageDoc == null) {
+            final imgRes = await fsGetDoc('images/$resolvedImageId');
+            final Map<String, dynamic> imgDoc = jsonDecode(imgRes);
+            if (imgDoc['exists'] == true && imgDoc['data'] is Map) {
+              resolvedImageDoc = restoreTimestamps(
+                Map<String, dynamic>.from(imgDoc['data'] as Map),
+              );
+            }
+          }
+          if (resolvedImageDoc != null) {
+            final String? hostFanzineId = resolveHostFanzineForUgc(
+              resolvedImageDoc,
+              preferredFanzineId: preferredHostFanzineId,
+            );
+            if (hostFanzineId != null) {
+              payload['targetFanzineId'] = hostFanzineId;
+              payload['status'] = 'fanzine';
+            } else {
+              final profiles = await _fetchCreatorProfilesJs(
+                  resolvedImageDoc['creators']);
+              payload.addAll(
+                buildVirtualUgcPayload(
+                  imageId: resolvedImageId,
+                  imageDoc: resolvedImageDoc,
+                  fallbackShortCode: cleanCode,
+                  creatorProfiles: profiles,
+                ),
+              );
+              return payload;
+            }
           }
         }
       }
@@ -419,7 +727,8 @@ class ServerFirestoreClient {
         }
       }
 
-      if (payload['targetFanzineId'] != null) {
+      if (payload['targetFanzineId'] != null &&
+          !payload['targetFanzineId'].toString().startsWith('ugc_')) {
         final String fanzineId = payload['targetFanzineId'];
         final fzResults = await Future.wait([
           fsGetDoc('fanzines/$fanzineId'),
@@ -437,7 +746,20 @@ class ServerFirestoreClient {
             d['id'] = mapItem['id'];
             return d;
           }).toList();
+          pagesList.sort((a, b) {
+            final int pA = (a['pageNumber'] as num?)?.toInt() ?? 0;
+            final int pB = (b['pageNumber'] as num?)?.toInt() ?? 0;
+            return pA.compareTo(pB);
+          });
           payload['pages'] = pagesList;
+
+          if (resolvedImageId != null && resolvedImageId.isNotEmpty) {
+            final int? matchedPage =
+                findPageNumberForImage(pagesList, resolvedImageId);
+            if (matchedPage != null) {
+              payload['targetPageNumber'] = matchedPage;
+            }
+          }
 
           final creators = fzData['masterCreators'] as List? ?? [];
           final uidsToFetch = creators
@@ -495,6 +817,21 @@ class ServerFirestoreClient {
           await Future.wait(parallelFetches);
           payload['creatorProfiles'] = creatorProfiles;
           payload['imageStats'] = imageStats;
+        } else if (resolvedImageId != null &&
+            resolvedImageId.isNotEmpty &&
+            resolvedImageDoc != null) {
+          final profiles =
+              await _fetchCreatorProfilesJs(resolvedImageDoc['creators']);
+          payload
+            ..clear()
+            ..addAll(
+              buildVirtualUgcPayload(
+                imageId: resolvedImageId,
+                imageDoc: resolvedImageDoc,
+                fallbackShortCode: cleanCode,
+                creatorProfiles: profiles,
+              ),
+            );
         }
       }
     } catch (e) {
@@ -515,6 +852,10 @@ class ServerFirestoreClient {
       final String handle = isUserRoute ? cleanCode.substring(1) : cleanCode;
       final String codeUpper = handle.toUpperCase();
       final String codeLower = handle.toLowerCase();
+
+      String? resolvedImageId;
+      Map<String, dynamic>? resolvedImageDoc;
+      String? preferredHostFanzineId;
 
       if (isUserRoute) {
         var usernameDoc = await getDocument('usernames/$codeLower');
@@ -557,26 +898,92 @@ class ServerFirestoreClient {
           scDoc = await getDocument('shortcodes/$codeUpper');
         }
         if (scDoc != null) {
-          final type = scDoc['type'] ?? 'fanzine';
+          final String type = (scDoc['type'] ?? 'fanzine').toString();
+          final String contentId = (scDoc['contentId'] ?? '').toString().trim();
+          final String scPreferredHost =
+              (scDoc['preferredHostFanzineId'] ?? '').toString().trim();
+
           if (type == 'user') {
-            payload['targetUserId'] = scDoc['contentId'];
+            payload['targetUserId'] = contentId;
             payload['status'] = 'user';
+          } else if (type == 'image') {
+            resolvedImageId = contentId;
+            if (scPreferredHost.isNotEmpty) {
+              preferredHostFanzineId = scPreferredHost;
+            }
           } else {
-            payload['targetFanzineId'] = scDoc['contentId'];
+            payload['targetFanzineId'] =
+                scPreferredHost.isNotEmpty ? scPreferredHost : contentId;
             payload['status'] = 'fanzine';
           }
           print(
-              '[RESOLVE REST] Successfully mapped code "$cleanCode" (type: $type) to contentId: "${scDoc['contentId']}"');
+              '[RESOLVE REST] Successfully mapped code "$cleanCode" (type: $type) to contentId: "$contentId"');
         } else {
-          final fzDocs = await runQuery(
+          var fzDocs = await runQuery(
               collectionId: 'fanzines',
               fieldPath: 'shortCode',
               value: cleanCode);
+          if (fzDocs.isEmpty && cleanCode != codeUpper) {
+            fzDocs = await runQuery(
+                collectionId: 'fanzines',
+                fieldPath: 'shortCode',
+                value: codeUpper);
+          }
           if (fzDocs.isNotEmpty) {
             payload['targetFanzineId'] = fzDocs.first['id'];
             payload['status'] = 'fanzine';
             print(
                 '[RESOLVE REST] Query matched fanzine shortcode. Target ID: "${fzDocs.first['id']}"');
+          } else {
+            final List<Map<String, String>> imageFallbackQueries = [
+              {'field': 'shortCode', 'value': cleanCode},
+              if (cleanCode != codeUpper)
+                {'field': 'shortCode', 'value': codeUpper},
+              {'field': 'originShortCode', 'value': cleanCode},
+              if (cleanCode != codeUpper)
+                {'field': 'originShortCode', 'value': codeUpper},
+            ];
+            for (final q in imageFallbackQueries) {
+              final imgDocs = await runQuery(
+                collectionId: 'images',
+                fieldPath: q['field']!,
+                value: q['value']!,
+              );
+              if (imgDocs.isNotEmpty) {
+                resolvedImageDoc = imgDocs.first;
+                resolvedImageId = resolvedImageDoc['id']?.toString();
+                print(
+                    '[RESOLVE REST] Query matched image ${q['field']} == "${q['value']}". Image ID: "$resolvedImageId"');
+                break;
+              }
+            }
+          }
+        }
+
+        // Resolve image shortcode -> host fanzine (or virtual single-page fanzine)
+        if (resolvedImageId != null && resolvedImageId.isNotEmpty) {
+          resolvedImageDoc ??= await getDocument('images/$resolvedImageId');
+          if (resolvedImageDoc != null) {
+            final String? hostFanzineId = resolveHostFanzineForUgc(
+              resolvedImageDoc,
+              preferredFanzineId: preferredHostFanzineId,
+            );
+            if (hostFanzineId != null) {
+              payload['targetFanzineId'] = hostFanzineId;
+              payload['status'] = 'fanzine';
+            } else {
+              final profiles = await _fetchCreatorProfilesRest(
+                  resolvedImageDoc['creators']);
+              payload.addAll(
+                buildVirtualUgcPayload(
+                  imageId: resolvedImageId,
+                  imageDoc: resolvedImageDoc,
+                  fallbackShortCode: cleanCode,
+                  creatorProfiles: profiles,
+                ),
+              );
+              return payload;
+            }
           }
         }
       }
@@ -593,7 +1000,8 @@ class ServerFirestoreClient {
         }
       }
 
-      if (payload['targetFanzineId'] != null) {
+      if (payload['targetFanzineId'] != null &&
+          !payload['targetFanzineId'].toString().startsWith('ugc_')) {
         final String fanzineId = payload['targetFanzineId'];
         print(
             '[RESOLVE REST] Gathering fanzine data and page matrices for ID: "$fanzineId"');
@@ -603,19 +1011,27 @@ class ServerFirestoreClient {
         ]);
 
         final Map<String, dynamic>? fanzineData =
-        fzDataResults[0] as Map<String, dynamic>?;
+            fzDataResults[0] as Map<String, dynamic>?;
         final List<Map<String, dynamic>> pagesList =
-        (fzDataResults[1] as List).cast<Map<String, dynamic>>();
+            (fzDataResults[1] as List).cast<Map<String, dynamic>>();
 
         if (fanzineData != null) {
           payload['fanzineData'] =
               ServerFirestoreClient.sanitizeFanzineData(fanzineData);
           pagesList.sort((a, b) {
-            final int pA = a['pageNumber'] ?? 0;
-            final int pB = b['pageNumber'] ?? 0;
+            final int pA = (a['pageNumber'] as num?)?.toInt() ?? 0;
+            final int pB = (b['pageNumber'] as num?)?.toInt() ?? 0;
             return pA.compareTo(pB);
           });
           payload['pages'] = pagesList;
+
+          if (resolvedImageId != null && resolvedImageId.isNotEmpty) {
+            final int? matchedPage =
+                findPageNumberForImage(pagesList, resolvedImageId);
+            if (matchedPage != null) {
+              payload['targetPageNumber'] = matchedPage;
+            }
+          }
 
           final creators = fanzineData['masterCreators'] as List? ?? [];
           final Set<String> uidsToFetch = creators
@@ -669,6 +1085,21 @@ class ServerFirestoreClient {
           payload['imageStats'] = imageStats;
           print(
               '[RESOLVE REST] Preloaded Creator and Image Stats payload successfully built!');
+        } else if (resolvedImageId != null &&
+            resolvedImageId.isNotEmpty &&
+            resolvedImageDoc != null) {
+          final profiles =
+              await _fetchCreatorProfilesRest(resolvedImageDoc['creators']);
+          payload
+            ..clear()
+            ..addAll(
+              buildVirtualUgcPayload(
+                imageId: resolvedImageId,
+                imageDoc: resolvedImageDoc,
+                fallbackShortCode: cleanCode,
+                creatorProfiles: profiles,
+              ),
+            );
         } else {
           print(
               '[RESOLVE REST ERROR] Fanzine metadata was NULL for ID: "$fanzineId"');

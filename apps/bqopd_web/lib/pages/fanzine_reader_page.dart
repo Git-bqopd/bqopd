@@ -217,6 +217,9 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
   void _listenToFanzineDoc() {
     _cancelSubscription(_fanzineUnsub);
     _fanzineUnsub = null;
+    if (component.fanzineId.startsWith('ugc_')) {
+      return;
+    }
     if (UnsavedFanzineRegistry.fanzines.containsKey(component.fanzineId)) {
       _fanzineUnsub =
           UnsavedFanzineRegistry.watchFanzine(component.fanzineId).listen((fz) {
@@ -277,6 +280,9 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
   void _listenToPagesDoc() {
     _cancelSubscription(_pagesUnsub);
     _pagesUnsub = null;
+    if (component.fanzineId.startsWith('ugc_')) {
+      return;
+    }
     if (UnsavedFanzineRegistry.fanzines.containsKey(component.fanzineId)) {
       _pagesUnsub =
           UnsavedFanzineRegistry.watchPages(component.fanzineId).listen((pgs) {
