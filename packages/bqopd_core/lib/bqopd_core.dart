@@ -17,6 +17,7 @@ export 'src/models/page_template_models.dart';
 export 'src/models/reader_tool.dart';
 export 'src/models/panel_context.dart';
 export 'src/models/game_models.dart';
+export 'src/models/characterbook_models.dart';
 export 'src/models/static_page.dart';
 export 'src/models/user_account.dart';
 export 'src/models/user_profile.dart';
@@ -26,6 +27,7 @@ export 'src/models/publisher_models.dart';
 // Game & Single-World Engine
 export 'src/game/terminal_world_engine.dart';
 export 'src/game/terminal_admin_engine.dart';
+export 'src/game/characterbook_builder.dart';
 export 'src/game/kenney_glb_synthesizer.dart';
 
 // Layout & Typography

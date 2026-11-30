@@ -243,6 +243,183 @@ window.registerWithFirebase = function(email, password, username) {
   });
 };
 
+window.sendPasswordResetWithFirebase = function(email) {
+  var cleanEmail = (email || '').trim();
+  if (!cleanEmail) {
+    return Promise.reject(new Error('Please enter your email address.'));
+  }
+  return firebase.auth().sendPasswordResetEmail(cleanEmail);
+};
+
+window.signInWithGoogleFirebase = function() {
+  var provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return firebase.auth().signInWithPopup(provider).then(function(result) {
+    var user = result.user;
+    if (!user) {
+      throw new Error('Google sign-in did not return a user.');
+    }
+    return Promise.all([
+      db.collection('profiles').doc(user.uid).get(),
+      db.collection('Users').doc(user.uid).get()
+    ]).then(function(snaps) {
+      var profileData = snaps[0].exists ? (snaps[0].data() || {}) : null;
+      var userData = snaps[1].exists ? (snaps[1].data() || {}) : null;
+      var existingUsername = '';
+      if (profileData && typeof profileData.username === 'string' && profileData.username.trim()) {
+        existingUsername = profileData.username.trim();
+      } else if (userData && typeof userData.username === 'string' && userData.username.trim()) {
+        existingUsername = userData.username.trim();
+      }
+      var needsHandle = !existingUsername;
+      return JSON.stringify({
+        uid: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || '',
+        photoUrl: user.photoURL || '',
+        needsHandle: needsHandle,
+        username: existingUsername
+      });
+    });
+  });
+};
+
+window.claimHandleWithFirebase = function(username, displayName, photoUrl) {
+  var user = firebase.auth().currentUser;
+  if (!user) {
+    return Promise.reject(new Error('You must be signed in to claim a handle.'));
+  }
+
+  var cleanHandle = (username || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9_-]/g, '');
+
+  if (!cleanHandle) {
+    return Promise.reject(new Error('Please enter a valid handle (letters, numbers, hyphens, or underscores).'));
+  }
+
+  var shortcodeKey = cleanHandle.toUpperCase();
+
+  return Promise.all([
+    db.collection('usernames').doc(cleanHandle).get(),
+    db.collection('shortcodes').doc(shortcodeKey).get(),
+    db.collection('shortcodes').doc(cleanHandle).get(),
+    db.collection('profiles').doc(user.uid).get(),
+    db.collection('Users').doc(user.uid).get()
+  ]).then(function(snapshots) {
+    var usernameSnap = snapshots[0];
+    var upperShortSnap = snapshots[1];
+    var lowerShortSnap = snapshots[2];
+    var existingProfileSnap = snapshots[3];
+    var existingUserSnap = snapshots[4];
+
+    if (usernameSnap.exists && usernameSnap.data() && usernameSnap.data().uid !== user.uid) {
+      throw new Error('Username @' + cleanHandle + ' is already taken.');
+    }
+    if (upperShortSnap.exists && upperShortSnap.data() && upperShortSnap.data().contentId !== user.uid) {
+      throw new Error('Username @' + cleanHandle + ' is already taken.');
+    }
+    if (lowerShortSnap.exists && lowerShortSnap.data() && lowerShortSnap.data().contentId !== user.uid) {
+      throw new Error('Username @' + cleanHandle + ' is already taken.');
+    }
+
+    var resolvedDisplayName = (displayName && displayName.trim())
+      ? displayName.trim()
+      : (user.displayName && user.displayName.trim())
+        ? user.displayName.trim()
+        : cleanHandle;
+    var resolvedPhotoUrl = (photoUrl && photoUrl.trim())
+      ? photoUrl.trim()
+      : (user.photoURL || '');
+    var serverNow = firebase.firestore.FieldValue.serverTimestamp();
+    var batch = db.batch();
+
+    // 1. Private user account document
+    var userPayload = {
+      uid: user.uid,
+      email: user.email || '',
+      username: cleanHandle,
+      updatedAt: serverNow
+    };
+    if (!existingUserSnap.exists) {
+      userPayload.firstName = '';
+      userPayload.lastName = '';
+      userPayload.street1 = '';
+      userPayload.street2 = '';
+      userPayload.city = '';
+      userPayload.state = '';
+      userPayload.zipCode = '';
+      userPayload.country = '';
+      userPayload.addressVisibility = 'private';
+      userPayload.isAddressPublic = false;
+      userPayload.profileType = 'person';
+      userPayload.isBusiness = false;
+      userPayload.isOpenToPublic = false;
+      userPayload.Editor = false;
+      userPayload.bio = '';
+      userPayload.createdAt = serverNow;
+    }
+    batch.set(db.collection('Users').doc(user.uid), userPayload, { merge: true });
+
+    // 2. Lowercase handle lookup document
+    if (!usernameSnap.exists) {
+      batch.set(db.collection('usernames').doc(cleanHandle), {
+        uid: user.uid,
+        email: user.email || '',
+        isManaged: false,
+        createdAt: serverNow,
+        updatedAt: serverNow
+      });
+    }
+
+    // 3. Public profile document
+    var profilePayload = {
+      uid: user.uid,
+      username: cleanHandle,
+      displayName: resolvedDisplayName,
+      displayNameLower: resolvedDisplayName.toLowerCase(),
+      updatedAt: serverNow
+    };
+    if (!existingProfileSnap.exists) {
+      profilePayload.bio = '';
+      profilePayload.photoUrl = resolvedPhotoUrl;
+      profilePayload.profileType = 'person';
+      profilePayload.isBusiness = false;
+      profilePayload.isOpenToPublic = false;
+      profilePayload.isManaged = false;
+      profilePayload.isCurator = false;
+      profilePayload.isAdmin = false;
+      profilePayload.addressVisibility = 'private';
+      profilePayload.isAddressPublic = false;
+      profilePayload.followerCount = 0;
+      profilePayload.followingCount = 0;
+      profilePayload.xHandle = '';
+      profilePayload.instagramHandle = '';
+      profilePayload.githubHandle = '';
+      profilePayload.createdAt = serverNow;
+    } else if (resolvedPhotoUrl && !(existingProfileSnap.data() && existingProfileSnap.data().photoUrl)) {
+      profilePayload.photoUrl = resolvedPhotoUrl;
+    }
+    batch.set(db.collection('profiles').doc(user.uid), profilePayload, { merge: true });
+
+    // 4. Uppercase shortcode registry document
+    if (!upperShortSnap.exists) {
+      batch.set(db.collection('shortcodes').doc(shortcodeKey), {
+        type: 'user',
+        contentId: user.uid,
+        displayCode: cleanHandle,
+        createdAt: serverNow
+      });
+    }
+
+    return batch.commit().then(function() {
+      return cleanHandle;
+    });
+  });
+};
+
 window.logoutFromFirebase = function() { return firebase.auth().signOut(); };
 window.getCurrentUserId = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.uid : null; };
 window.getCurrentUserEmail = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.email : null; };

@@ -274,6 +274,11 @@ class WebUserRepository implements IUserRepository {
 
   @override
   Future<String?> claimHandleForUser(String handle) async {
-    return "Web handle claiming requires Flutter context or Functions backend.";
+    try {
+      await claimHandleWithFirebase(handle);
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    }
   }
 }

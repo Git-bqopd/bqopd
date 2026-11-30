@@ -1116,6 +1116,43 @@ Future<void> registerWithFirebase(
   await _registerWithFirebase(email.toJS, password.toJS, username.toJS).toDart;
 }
 
+@JS('sendPasswordResetWithFirebase')
+external JSPromise _sendPasswordResetWithFirebase(JSString email);
+Future<void> sendPasswordResetWithFirebase(String email) async {
+  await _sendPasswordResetWithFirebase(email.trim().toJS).toDart;
+}
+
+@JS('signInWithGoogleFirebase')
+external JSPromise _signInWithGoogleFirebase();
+Future<Map<String, dynamic>> signInWithGoogleFirebase() async {
+  final jsRes = await _signInWithGoogleFirebase().toDart;
+  final str = (jsRes as JSString).toDart;
+  final decoded = jsonDecode(str);
+  if (decoded is Map) {
+    return Map<String, dynamic>.from(decoded);
+  }
+  return const {};
+}
+
+@JS('claimHandleWithFirebase')
+external JSPromise _claimHandleWithFirebase(
+    JSString username,
+    JSString? displayName,
+    JSString? photoUrl,
+    );
+Future<String> claimHandleWithFirebase(
+    String username, {
+      String? displayName,
+      String? photoUrl,
+    }) async {
+  final jsRes = await _claimHandleWithFirebase(
+    username.toJS,
+    displayName?.toJS,
+    photoUrl?.toJS,
+  ).toDart;
+  return (jsRes as JSString).toDart;
+}
+
 @JS('logoutFromFirebase')
 external JSPromise _logoutFromFirebase();
 Future<void> logoutFromFirebase() async {

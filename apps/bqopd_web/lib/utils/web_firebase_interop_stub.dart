@@ -50,6 +50,17 @@ Future<void> registerWithFirebase(
     String username,
     ) async {}
 
+Future<void> sendPasswordResetWithFirebase(String email) async {}
+
+Future<Map<String, dynamic>> signInWithGoogleFirebase() async => const {};
+
+Future<String> claimHandleWithFirebase(
+    String username, {
+      String? displayName,
+      String? photoUrl,
+    }) async =>
+    '';
+
 Future<void> logoutFromFirebase() async {}
 
 String? getCurrentUserId() => null;

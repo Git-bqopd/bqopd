@@ -86,7 +86,10 @@ class _HomePageState extends State<HomePage> {
       classes: 'flex-col items-center justify-center w-full',
       attributes: const {'style': 'min-height: 100vh;'},
       [
-        FanzineSticker(authState: component.authState),
+        FanzineSticker(
+          authState: component.authState,
+          authBloc: component.authBloc,
+        ),
         if (component.authState?.status == AuthStatus.authenticated)
           div(classes: 'mt-4', [
             button(

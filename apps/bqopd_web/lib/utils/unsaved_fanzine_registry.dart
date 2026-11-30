@@ -13,6 +13,11 @@ class UnsavedFanzineRegistry {
   static final StreamController<String> _activePublisherFanzineController =
       StreamController<String>.broadcast();
 
+  static CharacterbookDraft? activeTerminalCharacterbook;
+  static final StreamController<CharacterbookDraft?>
+      _activeTerminalCharacterbookController =
+      StreamController<CharacterbookDraft?>.broadcast();
+
   /// Notifies the `/publisher` workspace to display the given fanzine/blueprint in Columns 1 & 2.
   static void setActivePublisherFanzine(String fanzineId) {
     activePublisherFanzineId = fanzineId;
@@ -24,6 +29,19 @@ class UnsavedFanzineRegistry {
   /// Stream of active fanzine IDs selected inside the `/publisher` panel.
   static Stream<String> watchActivePublisherFanzine() =>
       _activePublisherFanzineController.stream;
+
+  /// Notifies the `/terminal` workspace to preview a 24-page Characterbook in Columns 1 & 2
+  /// (or pass `null` to return to the canonical World Atlas preview).
+  static void setActiveTerminalCharacterbook(CharacterbookDraft? draft) {
+    activeTerminalCharacterbook = draft;
+    if (!_activeTerminalCharacterbookController.isClosed) {
+      _activeTerminalCharacterbookController.add(draft);
+    }
+  }
+
+  /// Stream of active Characterbook preview drafts for `/terminal`.
+  static Stream<CharacterbookDraft?> watchActiveTerminalCharacterbook() =>
+      _activeTerminalCharacterbookController.stream;
 
   /// Checks if an in-memory temporary fanzine holds the given shortcode.
   static bool hasCode(String code) {
