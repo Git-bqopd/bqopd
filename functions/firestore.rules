@@ -94,6 +94,25 @@ match /images/{id} {
     );
   }
 
+  function isValidTagMapDiff(oldTags, newTags) {
+    let tagDiff = newTags.diff(oldTags);
+    return tagDiff.removedKeys().size() == 0 &&
+      tagDiff.affectedKeys().size() <= 1 &&
+      !tagDiff.affectedKeys().hasAny(['approved']) &&
+      (newTags.size() <= 100 || newTags.size() <= oldTags.size());
+  }
+
+  function isValidHashtagVoteUpdate() {
+    let rawOldTags = resource.data.get('tags', {});
+    let oldTags = rawOldTags is map ? rawOldTags : {};
+    let newTags = request.resource.data.get('tags', {});
+    return resource.data.get('status', 'draft') == 'published' &&
+      request.auth.token.get('firebase', {}).get('sign_in_provider', '') != 'anonymous' &&
+      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tags']) &&
+      newTags is map &&
+      isValidTagMapDiff(oldTags, newTags);
+  }
+
   // Public reads allowed ONLY when status == 'published';
   // pending/draft/approved/ready items remain private to uploader & staff
   allow read: if resource.data.get('status', 'draft') == 'published' ||
@@ -102,10 +121,11 @@ match /images/{id} {
 
   // Create: Must be signed in and must be the uploader
   allow create: if isSignedIn() &&
-                   request.resource.data.get('uploaderId', request.resource.data.get('uid', '')) == request.auth.uid;
+                   request.resource.data.get('uploaderId', request.resource.data.get('uid', '')) == request.auth.uid &&
+                   request.resource.data.get('tags', {}) is map;
 
   // Update: Uploader, Moderator, Curator (curated items), Admin, authenticated engagement counters,
-  // or unauthenticated anonymous view counter increments on published images
+  // bounded single-key hashtag updates on published images, or unauthenticated anonymous view counter increments
   allow update: if (isSignedIn() && (
     isImageUploader() ||
     isStaff() ||
@@ -113,7 +133,8 @@ match /images/{id} {
     request.resource.data.diff(resource.data).affectedKeys().hasOnly([
       'usedInFanzines', 'likeCount', 'commentCount',
       'regListCount', 'anonListCount', 'regGridCount', 'anonGridCount'
-    ])
+    ]) ||
+    isValidHashtagVoteUpdate()
   )) || (
     // Allow unauthenticated guests to increment anonymous view counters on published images
     resource.data.get('status', 'draft') == 'published' &&

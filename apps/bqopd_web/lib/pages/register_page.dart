@@ -30,12 +30,19 @@ class _RegisterPageState extends State<RegisterPage> {
   bool _holdingAuthFlow = false;
   bool _redirecting = false;
   bool _hasRedirected = false;
+  bool _checkingGoogleStatus = false;
+
+  bool _needsHandleClaim = false;
+  String? _suggestedHandle;
+  String? _pendingDisplayName;
+  String? _pendingPhotoUrl;
+  String? _redirectError;
 
   @override
   void initState() {
     super.initState();
-    if (kIsWeb && component.authState?.status == AuthStatus.authenticated) {
-      Future.microtask(() => _redirectAfterAuth());
+    if (kIsWeb) {
+      Future.microtask(() => _checkGoogleStatusAndAuth());
     }
   }
 
@@ -48,7 +55,69 @@ class _RegisterPageState extends State<RegisterPage> {
     final isAuthed = component.authState?.status == AuthStatus.authenticated;
 
     if (!wasAuthed && isAuthed && !_holdingAuthFlow) {
-      _redirectAfterAuth();
+      _checkGoogleStatusAndAuth();
+    } else if (wasAuthed && !isAuthed) {
+      setState(() {
+        _needsHandleClaim = false;
+        _suggestedHandle = null;
+        _pendingDisplayName = null;
+        _pendingPhotoUrl = null;
+        _holdingAuthFlow = false;
+      });
+    }
+  }
+
+  Future<void> _checkGoogleStatusAndAuth() async {
+    if (!kIsWeb || _checkingGoogleStatus || _hasRedirected || _holdingAuthFlow) {
+      return;
+    }
+    _checkingGoogleStatus = true;
+    try {
+      final res = await checkGoogleAuthStatusFirebase(consumeError: true);
+      if (!mounted) return;
+
+      final status = res['status'] as String?;
+      if (status == 'error') {
+        setState(() {
+          _redirectError = AuthCard.formatAuthError(
+            res['error'] as String?,
+            fallback: 'Google sign-in failed.',
+          );
+        });
+        return;
+      }
+
+      final needsHandle = res['needsHandle'] == true || status == 'needs_handle';
+      if (needsHandle) {
+        final displayName = res['displayName'] as String?;
+        final email = res['email'] as String?;
+        final jsSuggested = (res['suggestedHandle'] as String?)?.trim();
+        setState(() {
+          _holdingAuthFlow = true;
+          _needsHandleClaim = true;
+          _suggestedHandle = (jsSuggested != null && jsSuggested.isNotEmpty)
+              ? jsSuggested
+              : AuthCard.suggestHandle(displayName: displayName, email: email);
+          _pendingDisplayName = displayName;
+          _pendingPhotoUrl = res['photoUrl'] as String?;
+          _redirectError = null;
+        });
+        return;
+      }
+
+      if (status == 'authenticated' ||
+          component.authState?.status == AuthStatus.authenticated) {
+        final knownHandle = (res['username'] as String?)?.trim();
+        await _redirectAfterAuth(knownHandle: knownHandle);
+      }
+    } catch (_) {
+      if (mounted &&
+          component.authState?.status == AuthStatus.authenticated &&
+          !_holdingAuthFlow) {
+        await _redirectAfterAuth();
+      }
+    } finally {
+      _checkingGoogleStatus = false;
     }
   }
 
@@ -103,7 +172,7 @@ class _RegisterPageState extends State<RegisterPage> {
   @override
   Component build(BuildContext context) {
     final isAuthed = component.authState?.status == AuthStatus.authenticated;
-    if (isAuthed && !_holdingAuthFlow) {
+    if (isAuthed && !_holdingAuthFlow && !_needsHandleClaim && !_checkingGoogleStatus) {
       return div(
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh;'},
@@ -135,9 +204,13 @@ class _RegisterPageState extends State<RegisterPage> {
           [
             PageWrapper(
               child: AuthCard(
-                initialMode: AuthCardMode.register,
+                initialMode: _needsHandleClaim ? AuthCardMode.claimHandle : AuthCardMode.register,
                 authState: component.authState,
                 authBloc: component.authBloc,
+                suggestedHandle: _suggestedHandle,
+                pendingDisplayName: _pendingDisplayName,
+                pendingPhotoUrl: _pendingPhotoUrl,
+                initialError: _redirectError,
                 wrapInWhiteSticker: false,
                 onHoldAuthFlowChanged: (holding) {
                   if (mounted) {
@@ -146,7 +219,22 @@ class _RegisterPageState extends State<RegisterPage> {
                     _holdingAuthFlow = holding;
                   }
                 },
+                onModeChanged: (mode) {
+                  if (mounted && mode != AuthCardMode.claimHandle) {
+                    setState(() {
+                      _needsHandleClaim = false;
+                      _redirectError = null;
+                    });
+                  }
+                },
                 onSuccess: (handle) {
+                  if (mounted) {
+                    setState(() {
+                      _needsHandleClaim = false;
+                      _holdingAuthFlow = false;
+                      _redirectError = null;
+                    });
+                  }
                   _redirectAfterAuth(knownHandle: handle);
                 },
               ),

@@ -1140,6 +1140,20 @@ Future<Map<String, dynamic>> signInWithGoogleFirebase() async {
   return const {};
 }
 
+@JS('checkGoogleAuthStatusFirebase')
+external JSPromise _checkGoogleAuthStatusFirebase(JSBoolean consumeError);
+Future<Map<String, dynamic>> checkGoogleAuthStatusFirebase({
+  bool consumeError = true,
+}) async {
+  final jsRes = await _checkGoogleAuthStatusFirebase(consumeError.toJS).toDart;
+  final str = (jsRes as JSString).toDart;
+  final decoded = jsonDecode(str);
+  if (decoded is Map) {
+    return Map<String, dynamic>.from(decoded);
+  }
+  return const {};
+}
+
 @JS('claimHandleWithFirebase')
 external JSPromise _claimHandleWithFirebase(
     JSString username,

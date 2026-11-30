@@ -253,36 +253,145 @@ window.sendPasswordResetWithFirebase = function(email) {
   return window.sendPasswordReset(cleanEmail);
 };
 
-window.signInWithGoogleFirebase = function() {
+function _suggestHandleFromUser(user) {
+  var raw = '';
+  if (user && typeof user.displayName === 'string' && user.displayName.trim()) {
+    raw = user.displayName.trim().replace(/\s+/g, '_');
+  } else if (user && typeof user.email === 'string' && user.email.indexOf('@') !== -1) {
+    raw = user.email.split('@')[0];
+  }
+  return raw
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9_-]/g, '');
+}
+
+function _mapGoogleAuthError(err) {
+  var code = (err && err.code) ? String(err.code) : '';
+  if (code === 'auth/account-exists-with-different-credential') {
+    var emailHint = (err && err.email) ? (' for ' + err.email) : '';
+    var friendly = new Error(
+      'An account already exists' + emailHint +
+      ' using a different sign-in method (such as email & password). Please sign in with your email and password instead.'
+    );
+    friendly.code = code;
+    return friendly;
+  }
+  return err;
+}
+
+async function _resolveGoogleUserProfileState(user) {
+  var profileSnap = await db.collection('profiles').doc(user.uid).get();
+  var profileData = profileSnap.exists ? (profileSnap.data() || {}) : null;
+  var existingUsername = (profileData && typeof profileData.username === 'string')
+    ? profileData.username.trim()
+    : '';
+
+  if (profileSnap.exists && existingUsername) {
+    return {
+      status: 'authenticated',
+      uid: user.uid,
+      needsHandle: false,
+      username: existingUsername,
+      email: user.email || '',
+      displayName: user.displayName || '',
+      photoUrl: user.photoURL || ''
+    };
+  }
+
+  return {
+    status: 'needs_handle',
+    uid: user.uid,
+    needsHandle: true,
+    suggestedHandle: _suggestHandleFromUser(user),
+    displayName: user.displayName || '',
+    photoUrl: user.photoURL || '',
+    email: user.email || ''
+  };
+}
+
+var _pendingGoogleRedirectPromise = (function() {
+  try {
+    if (typeof firebase !== 'undefined' && typeof firebase.auth === 'function') {
+      return firebase.auth().getRedirectResult().catch(function(err) {
+        return { __redirectError: err };
+      });
+    }
+  } catch (e) {
+    return Promise.resolve({ __redirectError: e });
+  }
+  return Promise.resolve(null);
+})();
+var _googleRedirectErrorConsumed = false;
+
+window.signInWithGoogle = async function() {
   var provider = new firebase.auth.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  return firebase.auth().signInWithPopup(provider).then(function(result) {
-    var user = result.user;
+  try {
+    var result = await firebase.auth().signInWithPopup(provider);
+    var user = (result && result.user) ? result.user : firebase.auth().currentUser;
     if (!user) {
       throw new Error('Google sign-in did not return a user.');
     }
-    return Promise.all([
-      db.collection('profiles').doc(user.uid).get(),
-      db.collection('Users').doc(user.uid).get()
-    ]).then(function(snaps) {
-      var profileData = snaps[0].exists ? (snaps[0].data() || {}) : null;
-      var userData = snaps[1].exists ? (snaps[1].data() || {}) : null;
-      var existingUsername = '';
-      if (profileData && typeof profileData.username === 'string' && profileData.username.trim()) {
-        existingUsername = profileData.username.trim();
-      } else if (userData && typeof userData.username === 'string' && userData.username.trim()) {
-        existingUsername = userData.username.trim();
+    return await _resolveGoogleUserProfileState(user);
+  } catch (err) {
+    var code = (err && err.code) ? String(err.code) : '';
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      try {
+        await firebase.auth().signInWithRedirect(provider);
+        return {
+          status: 'redirecting',
+          needsHandle: false
+        };
+      } catch (redirectErr) {
+        throw _mapGoogleAuthError(redirectErr);
       }
-      var needsHandle = !existingUsername;
-      return JSON.stringify({
-        uid: user.uid,
-        email: user.email || '',
-        displayName: user.displayName || '',
-        photoUrl: user.photoURL || '',
-        needsHandle: needsHandle,
-        username: existingUsername
-      });
-    });
+    }
+    throw _mapGoogleAuthError(err);
+  }
+};
+
+window.signInWithGoogleFirebase = function() {
+  return window.signInWithGoogle().then(function(res) {
+    return JSON.stringify(res);
+  });
+};
+
+window.checkGoogleAuthStatus = async function(consumeError) {
+  var redirectRes = null;
+  try {
+    redirectRes = await _pendingGoogleRedirectPromise;
+  } catch (e) {
+    redirectRes = { __redirectError: e };
+  }
+
+  if (redirectRes && redirectRes.__redirectError && !_googleRedirectErrorConsumed) {
+    if (consumeError !== false) {
+      _googleRedirectErrorConsumed = true;
+    }
+    var mappedErr = _mapGoogleAuthError(redirectRes.__redirectError);
+    return {
+      status: 'error',
+      needsHandle: false,
+      code: (redirectRes.__redirectError && redirectRes.__redirectError.code) ? String(redirectRes.__redirectError.code) : '',
+      error: (mappedErr && mappedErr.message) ? mappedErr.message : String(mappedErr)
+    };
+  }
+
+  var user = (redirectRes && redirectRes.user) ? redirectRes.user : firebase.auth().currentUser;
+  if (!user) {
+    return {
+      status: 'unauthenticated',
+      needsHandle: false
+    };
+  }
+
+  return await _resolveGoogleUserProfileState(user);
+};
+
+window.checkGoogleAuthStatusFirebase = function(consumeError) {
+  return window.checkGoogleAuthStatus(consumeError).then(function(res) {
+    return JSON.stringify(res);
   });
 };
 
@@ -323,7 +432,10 @@ window.claimHandleWithFirebase = function(username, displayName, photoUrl) {
     if (upperShortSnap.exists && upperShortSnap.data() && upperShortSnap.data().contentId !== user.uid) {
       throw new Error('Username @' + cleanHandle + ' is already taken.');
     }
-    if (lowerShortSnap.exists && lowerShortSnap.data() && lowerShortSnap.data().contentId !== user.uid) {
+    if (lowerShortSnap.exists && (
+      (lowerShortSnap.data() && lowerShortSnap.data().contentId !== user.uid) ||
+      !usernameSnap.exists
+    )) {
       throw new Error('Username @' + cleanHandle + ' is already taken.');
     }
 

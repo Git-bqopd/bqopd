@@ -56,6 +56,11 @@ Future<void> sendPasswordResetWithFirebase(String email) async {}
 
 Future<Map<String, dynamic>> signInWithGoogleFirebase() async => const {};
 
+Future<Map<String, dynamic>> checkGoogleAuthStatusFirebase({
+  bool consumeError = true,
+}) async =>
+    const {};
+
 Future<String> claimHandleWithFirebase(
     String username, {
       String? displayName,

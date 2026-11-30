@@ -23,6 +23,7 @@ class FanzineSticker extends StatefulComponent {
 class _FanzineStickerState extends State<FanzineSticker> {
   bool _showAuthCard = false;
   bool _holdingAuthFlow = false;
+  AuthCardMode _authCardMode = AuthCardMode.login;
   String? _username;
 
   @override
@@ -67,7 +68,13 @@ class _FanzineStickerState extends State<FanzineSticker> {
           } else {
             _username = handle;
           }
+          return;
         }
+      }
+      if (mounted) {
+        setState(() => _username = null);
+      } else {
+        _username = null;
       }
     } catch (_) {}
   }
@@ -75,12 +82,12 @@ class _FanzineStickerState extends State<FanzineSticker> {
   @override
   Component build(BuildContext context) {
     final isLoggedIn = component.authState?.status == AuthStatus.authenticated;
-    final fallbackHandle = component.authState?.user?.email?.split('@').first;
-    final resolvedHandle =
-        (_username != null && _username!.isNotEmpty) ? _username : fallbackHandle;
-    final linkText = isLoggedIn
-        ? 'bqopd.com/@${resolvedHandle ?? 'profile'}'
-        : 'login / register';
+    final hasHandle = _username != null && _username!.isNotEmpty;
+    final linkText = !isLoggedIn
+        ? 'login / register'
+        : hasHandle
+            ? 'bqopd.com/@$_username'
+            : 'choose @handle';
 
     if (_showAuthCard) {
       return div(
@@ -91,6 +98,7 @@ class _FanzineStickerState extends State<FanzineSticker> {
         [
           AuthCard(
             key: const ValueKey('sticker_auth_card'),
+            initialMode: _authCardMode,
             authState: component.authState,
             authBloc: component.authBloc,
             showCloseButton: true,
@@ -128,13 +136,20 @@ class _FanzineStickerState extends State<FanzineSticker> {
             events: {
               'click': (e) {
                 if (isLoggedIn) {
-                  if (_username != null && _username!.isNotEmpty) {
+                  if (hasHandle) {
                     Router.of(context).push('/@$_username');
                   } else {
-                    Router.of(context).push('/profile');
+                    setState(() {
+                      _authCardMode = AuthCardMode.claimHandle;
+                      _holdingAuthFlow = true;
+                      _showAuthCard = true;
+                    });
                   }
                 } else {
-                  setState(() => _showAuthCard = true);
+                  setState(() {
+                    _authCardMode = AuthCardMode.login;
+                    _showAuthCard = true;
+                  });
                 }
               },
             },

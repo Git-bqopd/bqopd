@@ -178,10 +178,12 @@ class FanzineHeader extends StatefulComponent {
 class _FanzineHeaderState extends State<FanzineHeader> {
   String _displayUrl = 'login / register';
   String? _username;
+  bool _hasProfile = false;
 
   // Inline AuthCard toggle state
   bool _showAuthCard = false;
   bool _holdingAuthFlow = false;
+  AuthCardMode _authCardMode = AuthCardMode.login;
 
   @override
   void initState() {
@@ -210,26 +212,44 @@ class _FanzineHeaderState extends State<FanzineHeader> {
         setState(() {
           _displayUrl = 'login / register';
           _username = null;
+          _hasProfile = false;
         });
       } else {
         _displayUrl = 'login / register';
         _username = null;
+        _hasProfile = false;
       }
     } else {
       try {
         final res = await fsGetDoc('profiles/$uid');
         final data = jsonDecode(res);
-        if (data['exists'] == true) {
-          final String handle = data['data']['username'] ?? 'archival';
-          final resolvedUrl = 'bqopd.com/@$handle';
+        final profileUsername = (data['exists'] == true)
+            ? (data['data']?['username'] as String?)?.trim()
+            : null;
+        if (profileUsername != null && profileUsername.isNotEmpty) {
+          final resolvedUrl = 'bqopd.com/@$profileUsername';
           if (mounted) {
             setState(() {
               _displayUrl = resolvedUrl;
-              _username = handle;
+              _username = profileUsername;
+              _hasProfile = true;
             });
           } else {
             _displayUrl = resolvedUrl;
-            _username = handle;
+            _username = profileUsername;
+            _hasProfile = true;
+          }
+        } else {
+          if (mounted) {
+            setState(() {
+              _displayUrl = 'choose @handle';
+              _username = null;
+              _hasProfile = false;
+            });
+          } else {
+            _displayUrl = 'choose @handle';
+            _username = null;
+            _hasProfile = false;
           }
         }
       } catch (e) {
@@ -247,14 +267,17 @@ class _FanzineHeaderState extends State<FanzineHeader> {
           final uid = getCurrentUserId();
           if (uid == null) {
             setState(() {
+              _authCardMode = AuthCardMode.login;
+              _showAuthCard = true;
+            });
+          } else if (!_hasProfile || _username == null || _username!.isEmpty) {
+            setState(() {
+              _authCardMode = AuthCardMode.claimHandle;
+              _holdingAuthFlow = true;
               _showAuthCard = true;
             });
           } else {
-            if (_username != null && _username!.isNotEmpty) {
-              Router.of(context).push('/@$_username');
-            } else {
-              Router.of(context).push('/profile');
-            }
+            Router.of(context).push('/@$_username');
           }
         }
       },
@@ -269,6 +292,7 @@ class _FanzineHeaderState extends State<FanzineHeader> {
           if (_showAuthCard)
             AuthCard(
               key: const ValueKey('header_auth_card'),
+              initialMode: _authCardMode,
               authState: component.authState,
               authBloc: component.authBloc,
               showCloseButton: true,
@@ -285,6 +309,7 @@ class _FanzineHeaderState extends State<FanzineHeader> {
                   _holdingAuthFlow = false;
                   if (handle != null && handle.isNotEmpty) {
                     _username = handle;
+                    _hasProfile = true;
                     _displayUrl = 'bqopd.com/@$handle';
                   }
                 });

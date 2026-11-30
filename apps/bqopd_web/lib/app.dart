@@ -41,6 +41,11 @@ class _AppState extends State<App> {
   String _errorMsg = '';
   bool _showGlobalLoginModal = false;
   bool _globalModalHoldingAuthFlow = false;
+  AuthCardMode _globalModalInitialMode = AuthCardMode.login;
+  String? _globalModalSuggestedHandle;
+  String? _globalModalPendingDisplayName;
+  String? _globalModalPendingPhotoUrl;
+  String? _globalModalInitialError;
 
   @override
   void initState() {
@@ -75,16 +80,80 @@ class _AppState extends State<App> {
         _modalSub = GlobalModalBus.stream.listen((show) {
           setState(() {
             _showGlobalLoginModal = show;
-            if (!show) {
+            if (show) {
+              _globalModalInitialMode = AuthCardMode.login;
+              _globalModalSuggestedHandle = null;
+              _globalModalPendingDisplayName = null;
+              _globalModalPendingPhotoUrl = null;
+              _globalModalInitialError = null;
+              _globalModalHoldingAuthFlow = false;
+            } else {
               _globalModalHoldingAuthFlow = false;
             }
           });
         });
+
+        Future.microtask(() => _checkPendingGoogleRedirectOrHandle());
       }
     } catch (e) {
       _hasError = true;
       _errorMsg = e.toString();
     }
+  }
+
+  bool _isDedicatedAuthRoute() {
+    try {
+      final path = Uri.base.path;
+      return path == '/login' || path == '/register';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _checkPendingGoogleRedirectOrHandle() async {
+    if (!kIsWeb || _isDedicatedAuthRoute() || AuthCard.isAnyAuthFlowHeld) {
+      return;
+    }
+    try {
+      final res = await checkGoogleAuthStatusFirebase(consumeError: true);
+      if (!mounted || _isDedicatedAuthRoute() || AuthCard.isAnyAuthFlowHeld) {
+        return;
+      }
+      final status = res['status'] as String?;
+      if (status == 'error') {
+        setState(() {
+          _globalModalInitialMode = AuthCardMode.login;
+          _globalModalSuggestedHandle = null;
+          _globalModalPendingDisplayName = null;
+          _globalModalPendingPhotoUrl = null;
+          _globalModalInitialError = AuthCard.formatAuthError(
+            res['error'] as String?,
+            fallback: 'Google sign-in failed.',
+          );
+          _globalModalHoldingAuthFlow = false;
+          _showGlobalLoginModal = true;
+        });
+        return;
+      }
+
+      final needsHandle = res['needsHandle'] == true || status == 'needs_handle';
+      if (needsHandle) {
+        final displayName = res['displayName'] as String?;
+        final email = res['email'] as String?;
+        final jsSuggested = (res['suggestedHandle'] as String?)?.trim();
+        setState(() {
+          _globalModalInitialMode = AuthCardMode.claimHandle;
+          _globalModalSuggestedHandle = (jsSuggested != null && jsSuggested.isNotEmpty)
+              ? jsSuggested
+              : AuthCard.suggestHandle(displayName: displayName, email: email);
+          _globalModalPendingDisplayName = displayName;
+          _globalModalPendingPhotoUrl = res['photoUrl'] as String?;
+          _globalModalInitialError = null;
+          _globalModalHoldingAuthFlow = true;
+          _showGlobalLoginModal = true;
+        });
+      }
+    } catch (_) {}
   }
 
   @override
@@ -268,14 +337,20 @@ class _AppState extends State<App> {
                         setState(() {
                           _showGlobalLoginModal = false;
                           _globalModalHoldingAuthFlow = false;
+                          _globalModalInitialError = null;
                         });
                       }
                     },
                     [Component.text('✕')]
                 ),
                 AuthCard(
+                  initialMode: _globalModalInitialMode,
                   authState: authState,
                   authBloc: authBloc,
+                  suggestedHandle: _globalModalSuggestedHandle,
+                  pendingDisplayName: _globalModalPendingDisplayName,
+                  pendingPhotoUrl: _globalModalPendingPhotoUrl,
+                  initialError: _globalModalInitialError,
                   onHoldAuthFlowChanged: (holding) {
                     _globalModalHoldingAuthFlow = holding;
                   },
@@ -283,6 +358,11 @@ class _AppState extends State<App> {
                     setState(() {
                       _showGlobalLoginModal = false;
                       _globalModalHoldingAuthFlow = false;
+                      _globalModalInitialMode = AuthCardMode.login;
+                      _globalModalSuggestedHandle = null;
+                      _globalModalPendingDisplayName = null;
+                      _globalModalPendingPhotoUrl = null;
+                      _globalModalInitialError = null;
                     });
                   },
                 ),
