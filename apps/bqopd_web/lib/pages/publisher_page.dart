@@ -323,6 +323,8 @@ class _PublisherPageState extends State<PublisherPage> {
               'isSoftPublished': fz.isSoftPublished,
               'series': fz.series,
               'publishedDate': fz.publishedDate,
+              'hasManuscript': fz.hasManuscript,
+              'manuscriptSheetCount': fz.manuscriptSheetCount,
             };
             _overriddenTwoPage = null;
           });
@@ -349,6 +351,10 @@ class _PublisherPageState extends State<PublisherPage> {
               'text': p.text,
               'textHtml': p.textHtml,
               'text_html': p.textHtml,
+              if (p.flowSource != null) 'flowSource': p.flowSource,
+              if (p.sheetHash != null) 'sheetHash': p.sheetHash,
+              if (p.manuscriptSheetIndex != null)
+                'manuscriptSheetIndex': p.manuscriptSheetIndex,
             }).toList();
           });
         }

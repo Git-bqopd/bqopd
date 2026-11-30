@@ -17,6 +17,7 @@ import '../panels/terminal_admin_panel.dart';
 import '../panels/hashtag_panel.dart';
 import '../panels/settings_panel.dart';
 import '../panels/share_panel.dart';
+import '../panels/manuscript_editor_panel.dart';
 
 /// Renders the third column for Desktop view in Jaspr.
 /// Directly maps each active tool to its dedicated ColumnPanel implementation,
@@ -88,6 +89,7 @@ class PanelColumnRenderer extends StatelessComponent {
     if (activePanel == BonusRowType.terminal) title = "Combat Terminal";
     if (activePanel == BonusRowType.terminalAdmin) title = "Terminal Game Admin";
     if (activePanel == BonusRowType.publisher) title = "Publisher";
+    if (activePanel == BonusRowType.manuscriptEditor) title = "Folio Manuscript";
     if (activePanel == BonusRowType.shareOptions) title = "Share & Print Spread";
 
     final bool isSingleton = activePanel == BonusRowType.settings ||
@@ -95,7 +97,8 @@ class PanelColumnRenderer extends StatelessComponent {
         activePanel == BonusRowType.terminal ||
         activePanel == BonusRowType.terminalAdmin ||
         activePanel == BonusRowType.analyticsDashboard ||
-        activePanel == BonusRowType.publisher;
+        activePanel == BonusRowType.publisher ||
+        activePanel == BonusRowType.manuscriptEditor;
 
     if (isSingleton) {
       final int activePageIdx =
@@ -155,6 +158,20 @@ class PanelColumnRenderer extends StatelessComponent {
         );
       case BonusRowType.publisher:
         return const PublisherColumnPanel();
+      case BonusRowType.manuscriptEditor:
+        return div(
+          classes: 'bg-white rounded-lg border border-gray-300 shadow-sm p-5',
+          attributes: const {
+            'style':
+                'background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 20px;'
+          },
+          [
+            ManuscriptEditorColumnPanel(
+              fanzineId: fanzineId,
+              allPages: pages,
+            ),
+          ],
+        );
       default:
         return div([Component.text('Singleton panel type not configured.')]);
     }

@@ -15,6 +15,7 @@ import '../panels/youtube_panel.dart';
 import '../panels/analytics_panel.dart';
 import '../panels/terminal_panel.dart';
 import '../panels/share_panel.dart';
+import '../panels/manuscript_editor_panel.dart';
 
 /// Renders an individual fanzine page container inside the list reading view,
 /// hosting the high-resolution image, social toolbar, and expandable detail panels.
@@ -310,6 +311,13 @@ class ReaderPageItem extends StatelessComponent {
       case BonusRowType.terminal:
         title = "Combat Terminal";
         inner = TerminalRowPanel(imageId: imageId);
+        break;
+      case BonusRowType.manuscriptEditor:
+        title = "";
+        inner = ManuscriptEditorRowPanel(
+          fanzineId: fanzineId,
+          allPages: allPages,
+        );
         break;
       case BonusRowType.shareOptions:
         title = "Share & Print Spread";

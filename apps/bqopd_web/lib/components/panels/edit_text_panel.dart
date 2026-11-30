@@ -8,6 +8,7 @@ import '../../repositories/repositories.dart';
 import '../../utils/publisher_capacity_helper.dart';
 import '../../utils/publisher_compiler.dart';
 import '../../utils/web_utils.dart';
+import './manuscript_editor_panel.dart';
 
 /// Helper to calculate Levenshtein distance for AI baseline training data.
 int calculateEditDistance(String s1, String s2) {
@@ -125,6 +126,7 @@ class _UnifiedEditTextEditorState extends State<_UnifiedEditTextEditor> {
   bool _isError = false;
   Timer? _statusTimer;
   bool _isTemplate = false;
+  bool _detachedOverride = false;
 
   List<Map<String, dynamic>> _userImages = [];
   bool _loadingImages = true;
@@ -147,6 +149,7 @@ class _UnifiedEditTextEditorState extends State<_UnifiedEditTextEditor> {
   void didUpdateComponent(_UnifiedEditTextEditor oldComponent) {
     super.didUpdateComponent(oldComponent);
     if (oldComponent.imageId != component.imageId && kIsWeb) {
+      _detachedOverride = false;
       _loadText();
     }
   }
@@ -452,6 +455,83 @@ class _UnifiedEditTextEditorState extends State<_UnifiedEditTextEditor> {
 
   @override
   Component build(BuildContext context) {
+    // 3.1.2 EditTextPanel Integration:
+    // If a user clicks on a page in Columns 1/2 whose `flowSource == 'manuscript'`,
+    // open the Manuscript Editor (with sheet banner & secondary "Detach as Standalone Page" action)
+    // rather than silently detaching it as an isolated 1-page overflow box.
+    if (!_detachedOverride &&
+        component.fanzineId != null &&
+        component.fanzineId!.isNotEmpty) {
+      Map<String, dynamic>? matchedPageMap;
+      int manuscriptSeqIdx = 0;
+      int? matchedManuscriptSeqIdx;
+
+      for (final p in component.allPages) {
+        final bool isMs = p['flowSource'] == 'manuscript';
+        final String pImgId = (p['imageId'] ?? '').toString();
+        final int? pNum = (p['pageNumber'] as num?)?.toInt();
+        final bool matches = (component.imageId.isNotEmpty &&
+                pImgId == component.imageId) ||
+            (component.pageNumber != null &&
+                pNum != null &&
+                pNum == component.pageNumber);
+
+        if (matches) {
+          matchedPageMap = p;
+          if (isMs) {
+            matchedManuscriptSeqIdx =
+                (p['manuscriptSheetIndex'] as num?)?.toInt() ?? manuscriptSeqIdx;
+          }
+          break;
+        }
+        if (isMs) {
+          manuscriptSeqIdx++;
+        }
+      }
+
+      if (matchedPageMap != null && matchedPageMap['flowSource'] == 'manuscript') {
+        final String pageId =
+            (matchedPageMap['__id'] ?? matchedPageMap['id'] ?? '').toString();
+        final int? pageNum =
+            (matchedPageMap['pageNumber'] as num?)?.toInt() ??
+                component.pageNumber;
+
+        if (component.isColumnLayout) {
+          return ManuscriptEditorColumnPanel(
+            fanzineId: component.fanzineId!,
+            allPages: component.allPages,
+            focusedSheetIndex: matchedManuscriptSeqIdx,
+            focusedPageNumber: pageNum,
+            focusedPageId: pageId,
+            focusedImageId: component.imageId,
+            onDetachFocusedPage: () {
+              if (mounted) {
+                setState(() {
+                  _detachedOverride = true;
+                });
+              }
+            },
+          );
+        } else {
+          return ManuscriptEditorRowPanel(
+            fanzineId: component.fanzineId!,
+            allPages: component.allPages,
+            focusedSheetIndex: matchedManuscriptSeqIdx,
+            focusedPageNumber: pageNum,
+            focusedPageId: pageId,
+            focusedImageId: component.imageId,
+            onDetachFocusedPage: () {
+              if (mounted) {
+                setState(() {
+                  _detachedOverride = true;
+                });
+              }
+            },
+          );
+        }
+      }
+    }
+
     if (_loading) {
       return div(
         [

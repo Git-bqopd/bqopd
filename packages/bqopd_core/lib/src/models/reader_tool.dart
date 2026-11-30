@@ -72,6 +72,7 @@ enum BonusRowType {
   terminalAdmin,
   newPage,
   publisher,
+  manuscriptEditor,
 }
 
 /// Pure Dart data model for a dynamic toolbar button.

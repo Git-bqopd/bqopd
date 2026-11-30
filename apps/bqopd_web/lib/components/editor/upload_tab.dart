@@ -7,6 +7,7 @@ import '../../utils/web_utils.dart';
 import '../../utils/web_shortcode_service.dart';
 import '../../repositories/repositories.dart';
 import '../fanzine_thumbnail_card.dart';
+import '../panels/manuscript_editor_panel.dart';
 import './modals/orphan_selector_modal.dart';
 import './modals/confirm_modal.dart';
 
@@ -36,6 +37,7 @@ class _UploadTabState extends State<UploadTab> {
   StreamSubscription<FanzineEditorState>? _blocSub;
   List<Map<String, dynamic>> _userImages = [];
   bool _showOrphanModal = false;
+  bool _showManuscriptEditor = false;
   bool _isGcsUploading = false;
 
   // Shortcode import states
@@ -548,6 +550,33 @@ Start typing directly inside the text editor panel below to generate columns of 
               button(
                   [
                     span(
+                      [Component.text('auto_stories')],
+                      classes: 'material-symbols-outlined',
+                      attributes: const {
+                        'style': 'font-size: 18px; margin-right: 6px;'
+                      },
+                    ),
+                    Component.text(
+                      (component.fanzine.hasManuscript ||
+                              component.pages.any((p) => p.isManuscriptPage))
+                          ? "edit manuscript"
+                          : "manuscript (multi-page)",
+                    )
+                  ],
+                  attributes: {
+                    'style':
+                        'background-color: ${_showManuscriptEditor ? "#4c1d95" : "#5e35b1"}; color: white; border-radius: 20px; border: none; padding: 10px 18px; font-size: 11px; font-weight: bold; cursor: pointer; display: flex; align-items: center; justify-content: center;',
+                    if (_isUploading) 'disabled': 'true'
+                  },
+                  events: {
+                    'click': (e) => setState(
+                          () => _showManuscriptEditor = !_showManuscriptEditor,
+                        ),
+                  }
+              ),
+              button(
+                  [
+                    span(
                       [Component.text('calendar_today')],
                       classes: 'material-symbols-outlined',
                       attributes: const {
@@ -567,6 +596,23 @@ Start typing directly inside the text editor panel below to generate columns of 
               ),
             ]
         ),
+        if (_showManuscriptEditor)
+          div(
+            [
+              ManuscriptEditorPanel(
+                fanzineId: component.fanzine.id,
+                fanzinePages: component.pages,
+                onClose: () => setState(() => _showManuscriptEditor = false),
+                onManuscriptPublished: () {
+                  component.bloc.add(LoadFanzineRequested(component.fanzine.id));
+                },
+              ),
+            ],
+            attributes: const {
+              'style':
+                  'width: 100%; padding: 14px; margin-bottom: 16px; background-color: #ffffff; border: 1px solid #c4b5fd; border-radius: 8px; box-sizing: border-box;'
+            },
+          ),
         div(
           attributes: const {
             'style':
