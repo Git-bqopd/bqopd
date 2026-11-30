@@ -41,6 +41,13 @@ class Fanzine extends Equatable {
   final String? publishedDateMode; // 'day', 'month', 'year'
   final bool publishedDateGuess;
 
+  /// Indicates whether this Folio owns a unified multi-page [FolioManuscript]
+  /// stored at `fanzines/{fanzineId}/manuscript/main`.
+  final bool hasManuscript;
+
+  /// Total compiled manuscript sheet count from the last manuscript reconciliation.
+  final int manuscriptSheetCount;
+
   const Fanzine({
     required this.id,
     required this.title,
@@ -69,6 +76,8 @@ class Fanzine extends Equatable {
     this.publishedDate,
     this.publishedDateMode = 'year',
     this.publishedDateGuess = false,
+    this.hasManuscript = false,
+    this.manuscriptSheetCount = 0,
   });
 
   factory Fanzine.fromMap(String id, Map<String, dynamic> data) {
@@ -113,6 +122,73 @@ class Fanzine extends Equatable {
       publishedDate: data['publishedDate'],
       publishedDateMode: data['publishedDateMode'] ?? 'year',
       publishedDateGuess: data['publishedDateGuess'] ?? false,
+      hasManuscript: data['hasManuscript'] == true,
+      manuscriptSheetCount:
+          (data['manuscriptSheetCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Fanzine copyWith({
+    String? id,
+    String? title,
+    String? volume,
+    String? issue,
+    String? wholeNumber,
+    FanzineType? type,
+    bool? isLive,
+    String? processingStatus,
+    String? ownerId,
+    List<String>? editors,
+    List<String>? curators,
+    List<String>? collections,
+    bool? twoPage,
+    bool? hasCover,
+    String? shortCode,
+    String? sourceFile,
+    List<String>? draftEntities,
+    List<Map<String, dynamic>>? masterCreators,
+    String? masterIndicia,
+    String? indiciaPageId,
+    int? startMonth,
+    int? startYear,
+    bool? isSoftPublished,
+    String? series,
+    String? publishedDate,
+    String? publishedDateMode,
+    bool? publishedDateGuess,
+    bool? hasManuscript,
+    int? manuscriptSheetCount,
+  }) {
+    return Fanzine(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      volume: volume ?? this.volume,
+      issue: issue ?? this.issue,
+      wholeNumber: wholeNumber ?? this.wholeNumber,
+      type: type ?? this.type,
+      isLive: isLive ?? this.isLive,
+      processingStatus: processingStatus ?? this.processingStatus,
+      ownerId: ownerId ?? this.ownerId,
+      editors: editors ?? this.editors,
+      curators: curators ?? this.curators,
+      collections: collections ?? this.collections,
+      twoPage: twoPage ?? this.twoPage,
+      hasCover: hasCover ?? this.hasCover,
+      shortCode: shortCode ?? this.shortCode,
+      sourceFile: sourceFile ?? this.sourceFile,
+      draftEntities: draftEntities ?? this.draftEntities,
+      masterCreators: masterCreators ?? this.masterCreators,
+      masterIndicia: masterIndicia ?? this.masterIndicia,
+      indiciaPageId: indiciaPageId ?? this.indiciaPageId,
+      startMonth: startMonth ?? this.startMonth,
+      startYear: startYear ?? this.startYear,
+      isSoftPublished: isSoftPublished ?? this.isSoftPublished,
+      series: series ?? this.series,
+      publishedDate: publishedDate ?? this.publishedDate,
+      publishedDateMode: publishedDateMode ?? this.publishedDateMode,
+      publishedDateGuess: publishedDateGuess ?? this.publishedDateGuess,
+      hasManuscript: hasManuscript ?? this.hasManuscript,
+      manuscriptSheetCount: manuscriptSheetCount ?? this.manuscriptSheetCount,
     );
   }
 
@@ -145,5 +221,7 @@ class Fanzine extends Equatable {
     publishedDate,
     publishedDateMode,
     publishedDateGuess,
+    hasManuscript,
+    manuscriptSheetCount,
   ];
 }

@@ -49,10 +49,17 @@ class TextHtmlRenderer {
         continue;
       }
 
-      // 2. Column Break controls
+      // 2. Column Break & Page Break controls
       if (_isColumnBreak(trimmed)) {
         buffer.writeln(
           '<hr class="reader-column-divider" style="border: 0; border-top: 1px dashed #cbd5e1; margin: 20px 0;" />',
+        );
+        i++;
+        continue;
+      }
+      if (_isPageBreak(trimmed)) {
+        buffer.writeln(
+          '<hr class="reader-page-divider" style="border: 0; border-top: 2px dashed #94a3b8; margin: 24px 0;" />',
         );
         i++;
         continue;
@@ -507,6 +514,8 @@ class TextHtmlRenderer {
   );
   static final RegExp _columnBreakRegex =
   RegExp(r'^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$', caseSensitive: false);
+  static final RegExp _pageBreakRegex =
+  RegExp(r'^(?:\{\{|\[\[)PAGE_BREAK(?:\}\}|\]\])$', caseSensitive: false);
   static final RegExp _noGapRegex =
   RegExp(r'^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$', caseSensitive: false);
 
@@ -514,6 +523,12 @@ class TextHtmlRenderer {
     if (_columnBreakRegex.hasMatch(line)) return true;
     final lower = line.toLowerCase();
     return lower == 'column-break' || lower == 'column_break';
+  }
+
+  static bool _isPageBreak(String line) {
+    if (_pageBreakRegex.hasMatch(line)) return true;
+    final lower = line.toLowerCase();
+    return lower == 'page-break' || lower == 'page_break';
   }
 
   static bool _isNoGap(String line) {
@@ -535,6 +550,7 @@ class TextHtmlRenderer {
         line.startsWith('- ') ||
         _numberedListRegex.hasMatch(line) ||
         _isColumnBreak(line) ||
+        _isPageBreak(line) ||
         _isNoGap(line) ||
         _imageRegex.hasMatch(line) ||
         _templateRegex.hasMatch(line) ||

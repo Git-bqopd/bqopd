@@ -69,6 +69,14 @@ class PageTemplateRegistry {
       syntaxExample: '{{COLUMN_BREAK}} or [[COLUMN_BREAK]]',
     ),
 
+    // Page Break Control
+    'page_break': PageBlockDefinition(
+      id: 'page_break',
+      name: 'Page Break',
+      description: 'Forces subsequent layout content to jump directly to Column 1, Row 1 of the next page.',
+      syntaxExample: '{{PAGE_BREAK}} or [[PAGE_BREAK]]',
+    ),
+
     // Single Inline Image with dynamic aspect ratio preservation
     'image': PageBlockDefinition(
       id: 'image',
@@ -135,6 +143,7 @@ class PageTemplateRegistry {
         'bullet',
         'horizontal_rule',
         'column_break',
+        'page_break',
         'image',
         'template_1',
       ],

@@ -15,6 +15,7 @@ enum LayoutBlockType {
   image,
   templateBlock,
   columnBreak,
+  pageBreak,
   noGap,
   horizontalRule,
 }
@@ -201,6 +202,7 @@ class PublisherLayoutEngine {
     final imageRegex = RegExp(r'^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$', caseSensitive: false);
     final templateRegex = RegExp(r'^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$', caseSensitive: false);
     final colBreakRegex = RegExp(r'^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$', caseSensitive: false);
+    final pageBreakRegex = RegExp(r'^(?:\{\{|\[\[)PAGE_BREAK(?:\}\}|\]\])$', caseSensitive: false);
     final noGapRegex = RegExp(r'^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$', caseSensitive: false);
     final hrRegex = RegExp(r'^(?:-{3,}|\*{3,}|_{3,})$');
     final rowParamRegex = RegExp(r'^row=(\d+)\s*\|\s*(.*)$', caseSensitive: false);
@@ -212,6 +214,7 @@ class PublisherLayoutEngine {
       final mImg = imageRegex.firstMatch(pText);
       final mTmpl = templateRegex.firstMatch(pText);
       final mCb = colBreakRegex.firstMatch(pText);
+      final mPb = pageBreakRegex.firstMatch(pText);
       final mNg = noGapRegex.firstMatch(pText);
 
       if (mImg != null) {
@@ -261,6 +264,10 @@ class PublisherLayoutEngine {
           pText.toLowerCase() == 'column-break' ||
           pText.toLowerCase() == 'column_break') {
         blocks.add(const LayoutBlock(type: LayoutBlockType.columnBreak));
+      } else if (mPb != null ||
+          pText.toLowerCase() == 'page-break' ||
+          pText.toLowerCase() == 'page_break') {
+        blocks.add(const LayoutBlock(type: LayoutBlockType.pageBreak));
       } else if (mNg != null) {
         blocks.add(const LayoutBlock(type: LayoutBlockType.noGap));
       } else if (hrRegex.hasMatch(pText)) {
@@ -444,6 +451,19 @@ class PublisherLayoutEngine {
       if (block.type == LayoutBlockType.columnBreak) {
         if (currentY > kGridTop) {
           advanceToNextColumn();
+        }
+        continue;
+      }
+
+      // 1a. Page Break Token
+      if (block.type == LayoutBlockType.pageBreak) {
+        final bool isExplicitRepeat =
+            bIdx > 0 && blocks[bIdx - 1].type == LayoutBlockType.pageBreak;
+        if (currentY > kGridTop ||
+            colIndex > 0 ||
+            currentPageTextParts.isNotEmpty ||
+            isExplicitRepeat) {
+          finalizeCurrentPage();
         }
         continue;
       }
@@ -662,14 +682,23 @@ class PublisherLayoutEngine {
       );
 
       final List<String> currentParagraphRenderedLines = [];
+      bool didSplitAcrossPage = false;
 
       for (int i = 0; i < linesToDraw.length; i++) {
         final line = linesToDraw[i];
 
         if (currentY + step > kMaxY) {
-          if (currentParagraphRenderedLines.isNotEmpty) {
-            currentPageTextParts.add(currentParagraphRenderedLines.join(' '));
+          final bool willFinalizePage = (colIndex + 1) >= 3;
+          if (willFinalizePage && currentParagraphRenderedLines.isNotEmpty) {
+            final partialText = _formatBlockMarkdown(
+              block.type,
+              currentParagraphRenderedLines.join(' '),
+            );
+            if (partialText.isNotEmpty) {
+              currentPageTextParts.add(partialText);
+            }
             currentParagraphRenderedLines.clear();
+            didSplitAcrossPage = true;
           }
           advanceToNextColumn();
         }
@@ -733,7 +762,7 @@ class PublisherLayoutEngine {
         }
 
         currentY += step;
-        currentParagraphRenderedLines.add(line);
+        currentParagraphRenderedLines.add(line.trim());
       }
 
       // Advance by 1 full blank grid row after each text/heading block unless suppressed by {{NO_GAP}}
@@ -743,24 +772,22 @@ class PublisherLayoutEngine {
         currentY += kRowHeight;
       }
 
-      if (block.content.trim().isNotEmpty) {
-        if (block.type == LayoutBlockType.h1) {
-          currentPageTextParts.add('# ${block.content}');
-        } else if (block.type == LayoutBlockType.h2) {
-          currentPageTextParts.add('## ${block.content}');
-        } else if (block.type == LayoutBlockType.h3) {
-          currentPageTextParts.add('### ${block.content}');
-        } else if (block.type == LayoutBlockType.h4) {
-          currentPageTextParts.add('#### ${block.content}');
-        } else if (block.type == LayoutBlockType.bullet) {
-          currentPageTextParts.add('* ${block.content}');
-        } else {
-          currentPageTextParts.add(block.content);
+      if (didSplitAcrossPage) {
+        if (currentParagraphRenderedLines.isNotEmpty) {
+          final remainingText = _formatBlockMarkdown(
+            block.type,
+            currentParagraphRenderedLines.join(' '),
+          );
+          if (remainingText.isNotEmpty) {
+            currentPageTextParts.add(remainingText);
+          }
         }
+      } else if (block.content.trim().isNotEmpty) {
+        currentPageTextParts.add(_formatBlockMarkdown(block.type, block.content));
       }
     }
 
-    if (currentY > kGridTop || colIndex > 0) {
+    if (currentY > kGridTop || colIndex > 0 || currentPageTextParts.isNotEmpty) {
       finalizeCurrentPage();
     }
 
@@ -770,5 +797,18 @@ class PublisherLayoutEngine {
       pages: resultPages,
       metadata: metadata,
     );
+  }
+
+  static String _formatBlockMarkdown(LayoutBlockType type, String rawContent) {
+    final trimmed = rawContent.trim();
+    if (trimmed.isEmpty) return '';
+    return switch (type) {
+      LayoutBlockType.h1 => '# $trimmed',
+      LayoutBlockType.h2 => '## $trimmed',
+      LayoutBlockType.h3 => '### $trimmed',
+      LayoutBlockType.h4 => '#### $trimmed',
+      LayoutBlockType.bullet => '* $trimmed',
+      _ => trimmed,
+    };
   }
 }

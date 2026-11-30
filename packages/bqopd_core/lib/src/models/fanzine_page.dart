@@ -26,6 +26,21 @@ class FanzinePage extends Equatable {
   /// Pre-rendered, frozen static HTML markup ready for instant zero-latency rendering.
   final String? textHtml;
 
+  /// Origin of page flow: `'manuscript'` for pages managed by the Folio's continuous
+  /// manuscript compiler; `null` or `'standalone'` for traditional UGC uploads, scans,
+  /// covers, or standalone single-page text plates.
+  final String? flowSource;
+
+  /// Deterministic hash of the compiled [PageLayoutSheet] commands and resolved asset URLs
+  /// for this page. Used to skip redundant server rasterization when unchanged.
+  final String? sheetHash;
+
+  /// 0-based index among the compiled manuscript sheets when [flowSource] is `'manuscript'`.
+  final int? manuscriptSheetIndex;
+
+  /// Returns true if this page is managed by the Folio's continuous manuscript flow.
+  bool get isManuscriptPage => flowSource == 'manuscript';
+
   const FanzinePage({
     required this.id,
     required this.pageNumber,
@@ -43,12 +58,15 @@ class FanzinePage extends Equatable {
     this.is5x8,
     this.text,
     this.textHtml,
+    this.flowSource,
+    this.sheetHash,
+    this.manuscriptSheetIndex,
   });
 
   factory FanzinePage.fromMap(String id, Map<String, dynamic> data) {
     return FanzinePage(
       id: id,
-      pageNumber: data['pageNumber'] ?? 0,
+      pageNumber: (data['pageNumber'] as num?)?.toInt() ?? 0,
       imageId: data['imageId'] as String?,
       imageUrl: data['imageUrl'] as String?,
       gridUrl: data['gridUrl'] as String?,
@@ -58,11 +76,14 @@ class FanzinePage extends Equatable {
       templateId: data['templateId'] as String?,
       spreadPosition: data['spreadPosition'] as String?,
       sidePreference: (data['sidePreference'] ?? 'either') as String,
-      width: data['width'] as int?,
-      height: data['height'] as int?,
+      width: (data['width'] as num?)?.toInt(),
+      height: (data['height'] as num?)?.toInt(),
       is5x8: data['is5x8'] as bool?,
       text: data['text'] as String?,
       textHtml: (data['text_html'] ?? data['textHtml']) as String?,
+      flowSource: data['flowSource'] as String?,
+      sheetHash: data['sheetHash'] as String?,
+      manuscriptSheetIndex: (data['manuscriptSheetIndex'] as num?)?.toInt(),
     );
   }
 
@@ -83,6 +104,10 @@ class FanzinePage extends Equatable {
       if (is5x8 != null) 'is5x8': is5x8,
       if (text != null) 'text': text,
       if (textHtml != null) 'text_html': textHtml,
+      if (flowSource != null) 'flowSource': flowSource,
+      if (sheetHash != null) 'sheetHash': sheetHash,
+      if (manuscriptSheetIndex != null)
+        'manuscriptSheetIndex': manuscriptSheetIndex,
     };
   }
 
@@ -103,6 +128,12 @@ class FanzinePage extends Equatable {
     bool? is5x8,
     String? text,
     String? textHtml,
+    String? flowSource,
+    String? sheetHash,
+    int? manuscriptSheetIndex,
+    bool clearFlowSource = false,
+    bool clearSheetHash = false,
+    bool clearManuscriptSheetIndex = false,
   }) {
     return FanzinePage(
       id: id ?? this.id,
@@ -121,6 +152,11 @@ class FanzinePage extends Equatable {
       is5x8: is5x8 ?? this.is5x8,
       text: text ?? this.text,
       textHtml: textHtml ?? this.textHtml,
+      flowSource: clearFlowSource ? null : (flowSource ?? this.flowSource),
+      sheetHash: clearSheetHash ? null : (sheetHash ?? this.sheetHash),
+      manuscriptSheetIndex: clearManuscriptSheetIndex
+          ? null
+          : (manuscriptSheetIndex ?? this.manuscriptSheetIndex),
     );
   }
 
@@ -142,5 +178,8 @@ class FanzinePage extends Equatable {
     is5x8,
     text,
     textHtml,
+    flowSource,
+    sheetHash,
+    manuscriptSheetIndex,
   ];
 }

@@ -300,6 +300,16 @@ class PageLayoutSheet extends Equatable {
   /// Optional arbitrary metadata (e.g. column count, baseline row counts, header info).
   final Map<String, dynamic> metadata;
 
+  /// Alias for [extractedText]: the plain/Markdown text slice actually rendered on this page.
+  String get sheetText => extractedText;
+
+  /// Alias for [extractedTextHtml]: the pre-baked static HTML slice for this specific page.
+  String get sheetHtml => extractedTextHtml;
+
+  /// Deterministic hash of this sheet's dimensions, layout theme metadata, draw commands,
+  /// and placed image URLs/bounds. Identical visual output always yields the exact same hash.
+  String get sheetHash => computeSheetHash();
+
   const PageLayoutSheet({
     required this.pageNumber,
     this.width = 2000,
@@ -310,6 +320,115 @@ class PageLayoutSheet extends Equatable {
     this.metadata = const {},
   });
 
+  static const Set<String> _volatileMetadataKeys = {
+    'timestamp',
+    'updatedAt',
+    'createdAt',
+    'id',
+    'pageId',
+    'imageId',
+    'fanzineId',
+    'pageNumber',
+  };
+
+  /// Multiplies two 32-bit unsigned integers safely across both 64-bit Dart VM
+  /// and 32-bit bitwise JavaScript (Dart Web) without IEEE-754 double precision loss.
+  static int _mul32(int a, int b) {
+    final int aLo = a & 0xFFFF;
+    final int aHi = (a >> 16) & 0xFFFF;
+    final int bLo = b & 0xFFFF;
+    final int bHi = (b >> 16) & 0xFFFF;
+    final int lo = aLo * bLo;
+    final int mid = (aHi * bLo + aLo * bHi) & 0xFFFF;
+    return (lo + (mid << 16)) & 0xFFFFFFFF;
+  }
+
+  /// Computes a deterministic 64-bit hex hash (dual 32-bit FNV-1a lanes safe on Dart VM & Web)
+  /// over sheet dimensions, non-volatile theme/layout metadata, all draw commands,
+  /// placed image URLs/bounding rectangles, and the sheet's markdown slice.
+  ///
+  /// Excludes volatile timestamps, page IDs, and sequential page numbers so identical
+  /// sheet content always produces the exact same hash.
+  String computeSheetHash() {
+    final buffer = StringBuffer();
+    buffer.write('dim:${width}x$height;');
+
+    if (metadata.isNotEmpty) {
+      final sortedKeys = metadata.keys
+          .where((k) => !_volatileMetadataKeys.contains(k))
+          .toList()
+        ..sort();
+      for (final key in sortedKeys) {
+        buffer.write('meta:$key=${metadata[key]};');
+      }
+    }
+
+    for (final cmd in commands) {
+      switch (cmd) {
+        case DrawTextCommand():
+          buffer.write(
+            'txt:${cmd.text}'
+            '|ff=${cmd.fontFamily}'
+            '|fs=${cmd.fontSize.toStringAsFixed(2)}'
+            '|b=${cmd.isBold ? 1 : 0}'
+            '|i=${cmd.isItalic ? 1 : 0}'
+            '|c=${cmd.color}'
+            '|x=${cmd.x.toStringAsFixed(2)}'
+            '|y=${cmd.y.toStringAsFixed(2)}'
+            '|ws=${cmd.wordSpacing.toStringAsFixed(4)}'
+            '|ls=${cmd.letterSpacing.toStringAsFixed(4)}'
+            '|al=${cmd.textAlign};',
+          );
+        case DrawImageCommand():
+          buffer.write(
+            'img:${cmd.url.trim()}'
+            '|x=${cmd.x.toStringAsFixed(2)}'
+            '|y=${cmd.y.toStringAsFixed(2)}'
+            '|w=${cmd.width.toStringAsFixed(2)}'
+            '|h=${cmd.height.toStringAsFixed(2)}'
+            '|fit=${cmd.fit};',
+          );
+        case DrawRectCommand():
+          buffer.write(
+            'rect:x=${cmd.x.toStringAsFixed(2)}'
+            '|y=${cmd.y.toStringAsFixed(2)}'
+            '|w=${cmd.width.toStringAsFixed(2)}'
+            '|h=${cmd.height.toStringAsFixed(2)}'
+            '|fc=${cmd.fillColor ?? ""}'
+            '|bc=${cmd.borderColor ?? ""}'
+            '|bw=${cmd.borderWidth.toStringAsFixed(2)};',
+          );
+        case DrawRuleCommand():
+          buffer.write(
+            'rule:x1=${cmd.x1.toStringAsFixed(2)}'
+            '|y1=${cmd.y1.toStringAsFixed(2)}'
+            '|x2=${cmd.x2.toStringAsFixed(2)}'
+            '|y2=${cmd.y2.toStringAsFixed(2)}'
+            '|sc=${cmd.strokeColor}'
+            '|sw=${cmd.strokeWidth.toStringAsFixed(2)};',
+          );
+      }
+    }
+
+    buffer.write('slice:$extractedText;');
+
+    final bytes = utf8.encode(buffer.toString());
+    int h1 = 0x811C9DC5;
+    int h2 = 0x9E3779B9;
+    const int fnvPrime1 = 0x01000193;
+    const int fnvPrime2 = 0x85EBCA6B;
+
+    for (int i = 0; i < bytes.length; i++) {
+      final int b = bytes[i] & 0xFF;
+      h1 = _mul32(h1 ^ b, fnvPrime1);
+      h2 = _mul32(h2 ^ ((b + (i & 0xFF)) & 0xFF), fnvPrime2);
+    }
+
+    final String hex1 = (h1 & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
+    final String hex2 = (h2 & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
+    return 'sh_$hex1$hex2';
+  }
+
   /// Serializes the sheet to a map.
   Map<String, dynamic> toMap() {
     return {
@@ -318,7 +437,10 @@ class PageLayoutSheet extends Equatable {
       'height': height,
       'commands': commands.map((c) => c.toMap()).toList(),
       'extractedText': extractedText,
+      'sheetText': extractedText,
       if (extractedTextHtml.isNotEmpty) 'extractedTextHtml': extractedTextHtml,
+      if (extractedTextHtml.isNotEmpty) 'sheetHtml': extractedTextHtml,
+      'sheetHash': computeSheetHash(),
       'metadata': metadata,
     };
   }
@@ -334,8 +456,12 @@ class PageLayoutSheet extends Equatable {
           .whereType<Map<String, dynamic>>()
           .map(DrawCommand.fromMap)
           .toList(),
-      extractedText: (map['extractedText'] ?? '').toString(),
-      extractedTextHtml: (map['extractedTextHtml'] ?? map['extracted_text_html'] ?? '').toString(),
+      extractedText: (map['extractedText'] ?? map['sheetText'] ?? '').toString(),
+      extractedTextHtml: (map['extractedTextHtml'] ??
+              map['extracted_text_html'] ??
+              map['sheetHtml'] ??
+              '')
+          .toString(),
       metadata: Map<String, dynamic>.from(map['metadata'] as Map? ?? {}),
     );
   }

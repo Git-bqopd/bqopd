@@ -298,6 +298,301 @@ After portrait
       expect(basicText?.metadata['rowHeight'], equals(49));
       expect(basicText?.metadata['rowsPerColumn'], equals(63));
       expect(basicText?.allowedBlockIds, contains('horizontal_rule'));
+      expect(basicText?.allowedBlockIds, contains('page_break'));
+    });
+  });
+
+  group('Phase 1 — Cohesive Manuscript Models, {{PAGE_BREAK}}, Per-Sheet Slices & computeSheetHash()', () {
+    test('Fanzine, FanzinePage, and FolioManuscript deserialize legacy and manuscript documents cleanly', () {
+      // 1. Legacy Fanzine document without manuscript fields
+      final legacyFanzine = Fanzine.fromMap('fz_legacy', {
+        'title': 'Legacy Anthology',
+        'type': 'folio',
+        'isLive': true,
+      });
+      expect(legacyFanzine.hasManuscript, isFalse);
+      expect(legacyFanzine.manuscriptSheetCount, equals(0));
+
+      // 2. Manuscript-enabled Fanzine document
+      final manuscriptFanzine = Fanzine.fromMap('fz_ms', {
+        'title': 'Cohesive Folio',
+        'type': 'folio',
+        'isLive': false,
+        'hasManuscript': true,
+        'manuscriptSheetCount': 24,
+      });
+      expect(manuscriptFanzine.hasManuscript, isTrue);
+      expect(manuscriptFanzine.manuscriptSheetCount, equals(24));
+
+      // 3. Legacy standalone FanzinePage vs Manuscript FanzinePage
+      final standalonePage = FanzinePage.fromMap('pg_cover', {
+        'pageNumber': 1,
+        'imageId': 'img_cover',
+        'status': 'ready',
+      });
+      expect(standalonePage.flowSource, isNull);
+      expect(standalonePage.sheetHash, isNull);
+      expect(standalonePage.manuscriptSheetIndex, isNull);
+      expect(standalonePage.isManuscriptPage, isFalse);
+
+      final msPage = FanzinePage.fromMap('pg_ms_0', {
+        'pageNumber': 2,
+        'imageId': 'img_ms_0',
+        'status': 'ready',
+        'flowSource': 'manuscript',
+        'sheetHash': 'sh_abcdef0123456789',
+        'manuscriptSheetIndex': 0,
+      });
+      expect(msPage.flowSource, equals('manuscript'));
+      expect(msPage.sheetHash, equals('sh_abcdef0123456789'));
+      expect(msPage.manuscriptSheetIndex, equals(0));
+      expect(msPage.isManuscriptPage, isTrue);
+
+      final detachedPage = msPage.copyWith(
+        clearFlowSource: true,
+        clearSheetHash: true,
+        clearManuscriptSheetIndex: true,
+      );
+      expect(detachedPage.flowSource, isNull);
+      expect(detachedPage.sheetHash, isNull);
+      expect(detachedPage.manuscriptSheetIndex, isNull);
+
+      // 4. FolioManuscript & FolioManuscriptAsset round-trip and tag expansion
+      final manuscript = FolioManuscript(
+        rawMarkdown: '# CHAPTER 1\n\n{{img01}}\n\n{{1|img02|Archival photo caption}}',
+        assets: const {
+          'img01': FolioManuscriptAsset(
+            key: 'img01',
+            url: 'https://example.com/img01.webp',
+            width: 1000,
+            height: 1000,
+            imageId: 'id_01',
+          ),
+          'img02': FolioManuscriptAsset(
+            key: 'img02',
+            url: 'https://example.com/img02.webp',
+            width: 1600,
+            height: 900,
+            imageId: 'id_02',
+          ),
+        },
+        targetMaxPages: 24,
+        recycledManuscriptImageIds: const ['recycled_img_23', 'recycled_img_24'],
+      );
+
+      final restored = FolioManuscript.fromJson(manuscript.toJson());
+      expect(restored.rawMarkdown, equals(manuscript.rawMarkdown));
+      expect(restored.assets['img01']?.width, equals(1000));
+      expect(restored.recycledManuscriptImageIds, equals(['recycled_img_23', 'recycled_img_24']));
+
+      final expanded = restored.expandAssetTags();
+      expect(
+        expanded,
+        contains('{{IMAGE: https://example.com/img01.webp | 1000x1000}}'),
+      );
+      expect(
+        expanded,
+        contains(
+          '{{TEMPLATE_1: https://example.com/img02.webp | 1600x900 | Archival photo caption}}',
+        ),
+      );
+    });
+
+    test('compiles multi-page markdown with {{PAGE_BREAK}} and {{COLUMN_BREAK}} without extra blank pages', () {
+      const markdown = '''
+# PAGE ONE HEADLINE
+
+First column text on page one.
+
+{{COLUMN_BREAK}}
+
+Second column text on page one.
+
+{{PAGE_BREAK}}
+
+# PAGE TWO HEADLINE
+
+First column text on page two.
+
+{{PAGE_BREAK}}
+
+# PAGE THREE HEADLINE
+
+First column text on page three.
+''';
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_page_breaks',
+        rawMarkdown: markdown,
+        includeChrome: false,
+      );
+
+      expect(displayList.pageCount, equals(3));
+
+      // Page 1 has Col 0 and Col 1 text
+      final p1Cmds = displayList.pages[0].commands.whereType<DrawTextCommand>().toList();
+      expect(p1Cmds.any((c) => c.x == PublisherLayoutEngine.kColumnsX[0]), isTrue);
+      expect(p1Cmds.any((c) => c.x == PublisherLayoutEngine.kColumnsX[1]), isTrue);
+      expect(p1Cmds.any((c) => c.x == PublisherLayoutEngine.kColumnsX[2]), isFalse);
+
+      // Page 2 starts at Col 0, Row 0 (y = 33.0)
+      final p2Cmds = displayList.pages[1].commands.whereType<DrawTextCommand>().toList();
+      expect(p2Cmds.first.x, equals(PublisherLayoutEngine.kColumnsX[0]));
+      expect(p2Cmds.first.y, equals(PublisherLayoutEngine.kGridTop));
+      expect(p2Cmds.first.text, contains('PAGE TWO'));
+
+      // Page 3 starts at Col 0, Row 0 (y = 33.0)
+      final p3Cmds = displayList.pages[2].commands.whereType<DrawTextCommand>().toList();
+      expect(p3Cmds.first.x, equals(PublisherLayoutEngine.kColumnsX[0]));
+      expect(p3Cmds.first.y, equals(PublisherLayoutEngine.kGridTop));
+      expect(p3Cmds.first.text, contains('PAGE THREE'));
+    });
+
+    test('avoids creating extra blank page when {{PAGE_BREAK}} lands on an already fresh page unless explicitly repeated', () {
+      // Leading {{PAGE_BREAK}} at Column 0, Row 0 should not create a leading blank page
+      const leadingBreakMd = '{{PAGE_BREAK}}\n\nPage one content.';
+      final leadingList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_leading_pb',
+        rawMarkdown: leadingBreakMd,
+        includeChrome: false,
+      );
+      expect(leadingList.pageCount, equals(1));
+
+      // Explicit double {{PAGE_BREAK}} creates an intentional blank page between Page 1 and Page 3
+      const doubleBreakMd = 'Page one content.\n\n{{PAGE_BREAK}}\n\n{{PAGE_BREAK}}\n\nPage three content.';
+      final doubleList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_double_pb',
+        rawMarkdown: doubleBreakMd,
+        includeChrome: false,
+      );
+      expect(doubleList.pageCount, equals(3));
+      expect(doubleList.pages[0].sheetText, contains('Page one content.'));
+      expect(doubleList.pages[1].sheetText, isEmpty);
+      expect(doubleList.pages[2].sheetText, contains('Page three content.'));
+    });
+
+    test('per-sheet sheetText and sheetHtml contain ONLY that specific page content', () {
+      const markdown = '''
+# FIRST PAGE TITLE
+
+Alpha paragraph on page one with [[Maureen Hanley|user:uid_1]].
+
+{{COLUMN_BREAK}}
+
+Beta paragraph in column two of page one.
+
+{{PAGE_BREAK}}
+
+# SECOND PAGE TITLE
+
+Gamma paragraph on page two with [[Camp Douglas|address:Camp Douglas, WI]].
+
+{{PAGE_BREAK}}
+
+# THIRD PAGE TITLE
+
+Delta paragraph exclusively on page three.
+''';
+
+      final displayList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'test_per_sheet_slices',
+        rawMarkdown: markdown,
+        userHandles: const {'uid_1': 'maureen'},
+      );
+
+      expect(displayList.pageCount, equals(3));
+
+      final sheet1 = displayList.pages[0];
+      final sheet2 = displayList.pages[1];
+      final sheet3 = displayList.pages[2];
+
+      // Sheet 1 contains only Page 1 content
+      expect(sheet1.sheetText, contains('FIRST PAGE TITLE'));
+      expect(sheet1.sheetText, contains('Alpha paragraph'));
+      expect(sheet1.sheetText, contains('Beta paragraph'));
+      expect(sheet1.sheetText, isNot(contains('SECOND PAGE TITLE')));
+      expect(sheet1.sheetText, isNot(contains('Gamma paragraph')));
+      expect(sheet1.sheetText, isNot(contains('THIRD PAGE TITLE')));
+      expect(sheet1.sheetHtml, contains('/@maureen'));
+      expect(sheet1.sheetHtml, isNot(contains('Gamma paragraph')));
+
+      // Sheet 2 contains only Page 2 content
+      expect(sheet2.sheetText, contains('SECOND PAGE TITLE'));
+      expect(sheet2.sheetText, contains('Gamma paragraph'));
+      expect(sheet2.sheetText, isNot(contains('FIRST PAGE TITLE')));
+      expect(sheet2.sheetText, isNot(contains('THIRD PAGE TITLE')));
+      expect(sheet2.sheetHtml, contains('google.com/maps'));
+      expect(sheet2.sheetHtml, isNot(contains('/@maureen')));
+
+      // Sheet 3 contains only Page 3 content
+      expect(sheet3.sheetText, contains('THIRD PAGE TITLE'));
+      expect(sheet3.sheetText, contains('Delta paragraph'));
+      expect(sheet3.sheetText, isNot(contains('FIRST PAGE TITLE')));
+      expect(sheet3.sheetText, isNot(contains('SECOND PAGE TITLE')));
+    });
+
+    test('computeSheetHash() changes ONLY on Page 2 when a typo is fixed on Page 2 while Pages 1 and 3+ remain identical', () {
+      String buildManuscript({required String page2Word}) {
+        return '''
+# PAGE ONE ARCHIVE
+
+This is page one body text that remains completely unchanged across edits.
+
+{{PAGE_BREAK}}
+
+# PAGE TWO ARCHIVE
+
+Here is a paragraph on page two containing the word $page2Word inside the middle column flow.
+
+{{IMAGE: https://example.com/plate02.webp | 1000x1000}}
+
+{{PAGE_BREAK}}
+
+# PAGE THREE ARCHIVE
+
+This is page three body text that does not shift when a typo on page two is fixed.
+
+{{PAGE_BREAK}}
+
+# PAGE FOUR ARCHIVE
+
+Final page four text in the multi-page folio manuscript.
+''';
+      }
+
+      final beforeList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'folio_hash_test',
+        rawMarkdown: buildManuscript(page2Word: 'teh'),
+      );
+      final afterList = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'folio_hash_test',
+        rawMarkdown: buildManuscript(page2Word: 'the'),
+      );
+
+      expect(beforeList.pageCount, equals(4));
+      expect(afterList.pageCount, equals(4));
+
+      // Page 1 hash must be 100% identical
+      expect(
+        afterList.pages[0].computeSheetHash(),
+        equals(beforeList.pages[0].computeSheetHash()),
+      );
+
+      // Page 2 hash must change due to the typo fix ('teh' -> 'the')
+      expect(
+        afterList.pages[1].computeSheetHash(),
+        isNot(equals(beforeList.pages[1].computeSheetHash())),
+      );
+
+      // Pages 3 and 4 hashes must remain 100% identical
+      expect(
+        afterList.pages[2].computeSheetHash(),
+        equals(beforeList.pages[2].computeSheetHash()),
+      );
+      expect(
+        afterList.pages[3].computeSheetHash(),
+        equals(beforeList.pages[3].computeSheetHash()),
+      );
     });
   });
 }

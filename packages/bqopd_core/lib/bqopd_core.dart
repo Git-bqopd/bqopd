@@ -12,6 +12,7 @@ export 'src/models/article.dart';
 export 'src/models/auth_user.dart';
 export 'src/models/fanzine.dart';
 export 'src/models/fanzine_page.dart';
+export 'src/models/folio_manuscript.dart';
 export 'src/models/page_event.dart';
 export 'src/models/page_template_models.dart';
 export 'src/models/reader_tool.dart';
