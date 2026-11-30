@@ -1015,12 +1015,14 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
     image_regex = r"^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$"
     template_regex = r"^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$"
     col_break_regex = r"^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$"
+    page_break_regex = r"^(?:\{\{|\[\[)PAGE_BREAK(?:\}\}|\]\])$"
     no_gap_regex = r"^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$"
     hr_regex = r"^(?:-{3,}|\*{3,}|_{3,})$"
 
     m_img = re.match(image_regex, p_text, flags=re.IGNORECASE)
     m_tmpl = re.match(template_regex, p_text, flags=re.IGNORECASE)
     m_cb = re.match(col_break_regex, p_text, flags=re.IGNORECASE)
+    m_pb = re.match(page_break_regex, p_text, flags=re.IGNORECASE)
     m_ng = re.match(no_gap_regex, p_text, flags=re.IGNORECASE)
 
     if m_img:
@@ -1068,6 +1070,8 @@ def parse_markdown_to_blocks(raw_text: str) -> List[Dict[str, Any]]:
       blocks.append({"type": "column_break"})
     elif m_cb or p_text.lower() in ("column-break", "column_break"):
       blocks.append({"type": "column_break"})
+    elif m_pb or p_text.lower() in ("page-break", "page_break"):
+      blocks.append({"type": "page_break"})
     elif m_ng:
       blocks.append({"type": "no_gap"})
     elif re.match(hr_regex, p_text):
@@ -1167,6 +1171,19 @@ def render_publisher_pages_internal(
     if b_type == "column_break":
       if current_y > GRID_TOP:
         advance_to_next_column()
+      continue
+
+    if b_type == "page_break":
+      is_explicit_repeat = (
+          b_idx > 0 and blocks[b_idx - 1].get("type") == "page_break"
+      )
+      if (
+          current_y > GRID_TOP
+          or col_index > 0
+          or current_page_text_parts
+          or is_explicit_repeat
+      ):
+        finalize_current_page()
       continue
 
     if b_type == "horizontal_rule":
@@ -1848,7 +1865,12 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
 @https_fn.on_call(memory=512, timeout_sec=120)
 def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
-  """Re-compiles a single 2000x3200 page from display commands or markdown and uploads WebP scales."""
+  """Re-compiles a single 2000x3200 page from display commands or markdown and uploads WebP scales.
+
+  Supports non-destructive in-place updates (`isUpdate=True`) that merge updated
+  visual/text fields and `sheetHash` without clobbering existing social counters,
+  shortcodes, or creation timestamps on `images/{imageId}`.
+  """
   data = req.data or {}
   fanzine_id = data.get("fanzineId")
   image_id = data.get("imageId")
@@ -1859,6 +1881,11 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       req.auth.uid if req.auth else "system_web"
   )
   template_id = data.get("templateId", "basic_text")
+  is_update = bool(data.get("isUpdate", True))
+  sheet_hash = data.get("sheetHash")
+  short_code_param = data.get("shortCode") or data.get("shortcode")
+  title_param = data.get("title")
+  page_number_param = data.get("pageNumber")
 
   if not fanzine_id or not image_id:
     raise https_fn.HttpsError(
@@ -1872,13 +1899,16 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   # 1. Check for structured sheet payload
   page_html = ""
+  extracted_text = ""
   if sheet_data:
     if isinstance(sheet_data, str):
       try:
         sheet_data = json.loads(sheet_data)
       except Exception:
         sheet_data = {}
-    canvas, _, page_html = rasterize_display_sheet(sheet_data)
+    if isinstance(sheet_data, dict) and not sheet_hash:
+      sheet_hash = sheet_data.get("sheetHash")
+    canvas, extracted_text, page_html = rasterize_display_sheet(sheet_data)
   elif display_list_raw:
     if isinstance(display_list_raw, str):
       try:
@@ -1887,16 +1917,25 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
         dl = {}
     else:
       dl = display_list_raw
+    if isinstance(dl, dict) and not sheet_hash:
+      dl_pages = dl.get("pages", [])
+      if dl_pages and isinstance(dl_pages[0], dict):
+        sheet_hash = dl_pages[0].get("sheetHash")
     pages = rasterize_display_list(dl)
     if pages:
-      canvas, _, page_html = pages[0]
+      canvas, extracted_text, page_html = pages[0]
     else:
       canvas = init_page_canvas()[0]
   elif text and text.strip():
     pages = render_publisher_pages_internal(text)
-    canvas = pages[0][0] if pages else init_page_canvas()[0]
+    if pages:
+      canvas, extracted_text = pages[0]
+    else:
+      canvas = init_page_canvas()[0]
   else:
     canvas = init_page_canvas()[0]
+
+  resolved_text = text if text else extracted_text
 
   storage_prefix = f"uploads/{owner_user_id}/folio_assets/{fanzine_id}/{image_id}"
 
@@ -1907,6 +1946,15 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       token=image_id,
   )
 
+  doc_ref = db.collection("images").document(image_id)
+  doc_exists = True
+  if not is_update:
+    try:
+      snap = doc_ref.get()
+      doc_exists = snap.exists
+    except Exception:
+      doc_exists = False
+
   image_updates: Dict[str, Any] = {
       "fileUrl": orig_url,
       "listUrl": list_url,
@@ -1914,14 +1962,51 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "status": image_status,
       "updatedAt": firestore.SERVER_TIMESTAMP,
   }
+  if sheet_hash:
+    image_updates["sheetHash"] = str(sheet_hash)
   if page_html:
     image_updates["text_html"] = page_html
-  if text:
-    image_updates["text"] = text
-    image_updates["text_corrected"] = text
-    image_updates["text_linked"] = text
+  if resolved_text is not None:
+    image_updates["text"] = resolved_text
+    image_updates["text_corrected"] = resolved_text
+    image_updates["text_linked"] = resolved_text
 
-  db.collection("images").document(image_id).set(
+  # Only set initial creation/identity fields when creating a brand-new image document.
+  # Never overwrite shortcode, createdAt, likesCount, commentsCount, viewsCount, ownerId, or tags on existing docs.
+  if not is_update and not doc_exists:
+    resolved_short_code = (
+        str(short_code_param).strip()
+        if short_code_param
+        else generate_shortcode()
+    )
+    resolved_title = (
+        str(title_param).strip()
+        if title_param
+        else (
+            f"Page {page_number_param}"
+            if page_number_param is not None
+            else "Generated Page"
+        )
+    )
+    image_updates.update({
+        "uid": owner_user_id,
+        "uploaderId": owner_user_id,
+        "type": "template",
+        "templateId": template_id,
+        "title": resolved_title,
+        "isGenerated": True,
+        "width": PAGE_WIDTH,
+        "height": PAGE_HEIGHT,
+        "aspectRatio": 0.625,
+        "is5x8": True,
+        "shortCode": resolved_short_code,
+        "folioContext": fanzine_id,
+        "usedInFanzines": [fanzine_id],
+        "timestamp": firestore.SERVER_TIMESTAMP,
+        "createdAt": firestore.SERVER_TIMESTAMP,
+    })
+
+  doc_ref.set(
       image_updates,
       merge=True,
   )
@@ -1932,6 +2017,7 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "listUrl": list_url,
       "gridUrl": grid_url,
       "text_html": page_html,
+      "sheetHash": sheet_hash,
   }
 
 

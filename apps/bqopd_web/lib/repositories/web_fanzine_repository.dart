@@ -243,17 +243,13 @@ class WebFanzineRepository implements IFanzineRepository {
     if (UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
       final fz = UnsavedFanzineRegistry.fanzines[fanzineId];
       if (fz != null) {
-        final updatedFz = Fanzine(
-          id: fz.id,
+        final updatedFz = fz.copyWith(
           title: data['title'] ?? fz.title,
           volume: data['volume'] ?? fz.volume,
           issue: data['issue'] ?? fz.issue,
           wholeNumber: data['wholeNumber'] ?? fz.wholeNumber,
-          type: fz.type,
           isLive: data['isLive'] ?? fz.isLive,
           processingStatus: data['processingStatus'] ?? fz.processingStatus,
-          ownerId: fz.ownerId,
-          editors: fz.editors,
           curators: data['curators'] != null
               ? List<String>.from(data['curators'])
               : fz.curators,
@@ -262,22 +258,18 @@ class WebFanzineRepository implements IFanzineRepository {
               : fz.collections,
           twoPage: data['twoPage'] ?? fz.twoPage,
           hasCover: data['hasCover'] ?? fz.hasCover,
-          shortCode: fz.shortCode,
-          sourceFile: fz.sourceFile,
-          draftEntities: fz.draftEntities,
-          masterCreators: fz.masterCreators,
-          masterIndicia: fz.masterIndicia,
-          indiciaPageId: fz.indiciaPageId,
-          startMonth: fz.startMonth,
-          startYear: fz.startYear,
-          isSoftPublished: fz.isSoftPublished,
           series: data['series'] ?? fz.series,
           publishedDate: data['publishedDate'] ?? fz.publishedDate,
           publishedDateMode: data['publishedDateMode'] ?? fz.publishedDateMode,
           publishedDateGuess: data['publishedDateGuess'] ?? fz.publishedDateGuess,
+          hasManuscript: data['hasManuscript'] ?? fz.hasManuscript,
+          manuscriptSheetCount:
+              (data['manuscriptSheetCount'] as num?)?.toInt() ??
+                  fz.manuscriptSheetCount,
         );
 
         final pages = UnsavedFanzineRegistry.pages[fanzineId] ?? [];
+        final draftManuscript = UnsavedFanzineRegistry.manuscripts[fanzineId];
 
         // Resolve cover thumbnail from Page 1 (e.g. map_cover)
         FanzinePage? coverPg;
@@ -313,11 +305,26 @@ class WebFanzineRepository implements IFanzineRepository {
           'publishedDate': updatedFz.publishedDate,
           'publishedDateMode': updatedFz.publishedDateMode,
           'publishedDateGuess': updatedFz.publishedDateGuess,
+          if (updatedFz.hasManuscript || draftManuscript != null)
+            'hasManuscript': true,
+          if (updatedFz.manuscriptSheetCount > 0)
+            'manuscriptSheetCount': updatedFz.manuscriptSheetCount,
           if (coverGridUrl != null && coverGridUrl.isNotEmpty) 'gridCoverImage': coverGridUrl,
           if (coverFullUrl != null && coverFullUrl.isNotEmpty) 'coverImage': coverFullUrl,
         };
 
         await fsSetDoc('fanzines/$fanzineId', jsonEncode(fzDataToSave), true);
+
+        if (draftManuscript != null) {
+          await fsSetDoc(
+            'fanzines/$fanzineId/manuscript/main',
+            jsonEncode({
+              ...draftManuscript.toMap(),
+              'updatedAt': WebFieldValue.serverTimestamp(),
+            }),
+            true,
+          );
+        }
 
         if (updatedFz.shortCode != null) {
           final scData = {
@@ -346,6 +353,10 @@ class WebFanzineRepository implements IFanzineRepository {
             'is5x8': p.is5x8,
             if (p.text != null) 'text': p.text,
             if (p.textHtml != null) 'text_html': p.textHtml,
+            if (p.flowSource != null) 'flowSource': p.flowSource,
+            if (p.sheetHash != null) 'sheetHash': p.sheetHash,
+            if (p.manuscriptSheetIndex != null)
+              'manuscriptSheetIndex': p.manuscriptSheetIndex,
             'createdAt': WebFieldValue.serverTimestamp(),
           };
           await fsSetDoc(
@@ -413,23 +424,9 @@ class WebFanzineRepository implements IFanzineRepository {
       final idx = pages.indexWhere((p) => p.id == page.id);
       if (idx != -1) {
         final List<FanzinePage> updatedPages = List<FanzinePage>.from(pages);
-        updatedPages[idx] = FanzinePage(
-          id: page.id,
-          pageNumber: page.pageNumber,
-          imageId: page.imageId,
-          imageUrl: page.imageUrl,
-          gridUrl: page.gridUrl,
-          listUrl: page.listUrl,
-          storagePath: page.storagePath,
-          status: page.status,
-          templateId: page.templateId,
+        updatedPages[idx] = page.copyWith(
           spreadPosition: spreadPosition,
           sidePreference: sidePreference,
-          width: page.width,
-          height: page.height,
-          is5x8: page.is5x8,
-          text: page.text,
-          textHtml: page.textHtml,
         );
         final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
         UnsavedFanzineRegistry.add(fz, updatedPages);
@@ -874,24 +871,7 @@ class WebFanzineRepository implements IFanzineRepository {
       int currentNum = 1;
       for (var p in pages) {
         if (p.id != page.id) {
-          updatedPages.add(FanzinePage(
-            id: p.id,
-            pageNumber: currentNum++,
-            imageId: p.imageId,
-            imageUrl: p.imageUrl,
-            gridUrl: p.gridUrl,
-            listUrl: p.listUrl,
-            storagePath: p.storagePath,
-            status: p.status,
-            templateId: p.templateId,
-            spreadPosition: p.spreadPosition,
-            sidePreference: p.sidePreference,
-            width: p.width,
-            height: p.height,
-            is5x8: p.is5x8,
-            text: p.text,
-            textHtml: p.textHtml,
-          ));
+          updatedPages.add(p.copyWith(pageNumber: currentNum++));
         }
       }
       final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
@@ -919,24 +899,7 @@ class WebFanzineRepository implements IFanzineRepository {
       if (idx != -1) {
         final p = pages[idx];
         final List<FanzinePage> updatedPages = List<FanzinePage>.from(pages);
-        updatedPages[idx] = FanzinePage(
-          id: p.id,
-          pageNumber: shouldOrder ? 1 : 0,
-          imageId: p.imageId,
-          imageUrl: p.imageUrl,
-          gridUrl: p.gridUrl,
-          listUrl: p.listUrl,
-          storagePath: p.storagePath,
-          status: p.status,
-          templateId: p.templateId,
-          spreadPosition: p.spreadPosition,
-          sidePreference: p.sidePreference,
-          width: p.width,
-          height: p.height,
-          is5x8: p.is5x8,
-          text: p.text,
-          textHtml: p.textHtml,
-        );
+        updatedPages[idx] = p.copyWith(pageNumber: shouldOrder ? 1 : 0);
         final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
         UnsavedFanzineRegistry.add(fz, updatedPages);
       }
@@ -961,24 +924,7 @@ class WebFanzineRepository implements IFanzineRepository {
       updatedPages[targetIdx] = temp;
       for (int i = 0; i < updatedPages.length; i++) {
         final p = updatedPages[i];
-        updatedPages[i] = FanzinePage(
-          id: p.id,
-          pageNumber: i + 1,
-          imageId: p.imageId,
-          imageUrl: p.imageUrl,
-          gridUrl: p.gridUrl,
-          listUrl: p.listUrl,
-          storagePath: p.storagePath,
-          status: p.status,
-          templateId: p.templateId,
-          spreadPosition: p.spreadPosition,
-          sidePreference: p.sidePreference,
-          width: p.width,
-          height: p.height,
-          is5x8: p.is5x8,
-          text: p.text,
-          textHtml: p.textHtml,
-        );
+        updatedPages[i] = p.copyWith(pageNumber: i + 1);
       }
       final fz = UnsavedFanzineRegistry.fanzines[fanzineId]!;
       UnsavedFanzineRegistry.add(fz, updatedPages);
@@ -1086,23 +1032,7 @@ class WebFanzineRepository implements IFanzineRepository {
       for (int i = 0; i < currentPages.length; i++) {
         final p = currentPages[i];
         if (p.pageNumber > afterPageNumber) {
-          currentPages[i] = FanzinePage(
-            id: p.id,
-            pageNumber: p.pageNumber + 1,
-            imageId: p.imageId,
-            imageUrl: p.imageUrl,
-            gridUrl: p.gridUrl,
-            listUrl: p.listUrl,
-            status: p.status,
-            templateId: p.templateId,
-            spreadPosition: p.spreadPosition,
-            sidePreference: p.sidePreference,
-            width: p.width,
-            height: p.height,
-            is5x8: p.is5x8,
-            text: p.text,
-            textHtml: p.textHtml,
-          );
+          currentPages[i] = p.copyWith(pageNumber: p.pageNumber + 1);
         }
       }
       final newPage = FanzinePage(

@@ -6,8 +6,10 @@ import 'package:bqopd_core/bqopd_core.dart';
 class UnsavedFanzineRegistry {
   static final Map<String, Fanzine> fanzines = {};
   static final Map<String, List<FanzinePage>> pages = {};
+  static final Map<String, FolioManuscript> manuscripts = {};
   static final Map<String, StreamController<Fanzine>> fanzineControllers = {};
   static final Map<String, StreamController<List<FanzinePage>>> pagesControllers = {};
+  static final Map<String, StreamController<FolioManuscript>> manuscriptControllers = {};
 
   static String? activePublisherFanzineId;
   static final StreamController<String> _activePublisherFanzineController =
@@ -59,21 +61,34 @@ class UnsavedFanzineRegistry {
   }
 
   /// Adds a new fanzine and pages list into memory.
-  static void add(Fanzine fz, List<FanzinePage> pgs) {
+  static void add(Fanzine fz, List<FanzinePage> pgs, {FolioManuscript? manuscript}) {
     fanzines[fz.id] = fz;
     pages[fz.id] = List<FanzinePage>.from(pgs);
+    if (manuscript != null) {
+      manuscripts[fz.id] = manuscript;
+      manuscriptControllers[fz.id]?.add(manuscript);
+    }
     fanzineControllers[fz.id]?.add(fz);
     pagesControllers[fz.id]?.add(pages[fz.id]!);
+  }
+
+  /// Sets or updates an in-memory manuscript for a draft fanzine.
+  static void setManuscript(String fanzineId, FolioManuscript manuscript) {
+    manuscripts[fanzineId] = manuscript;
+    manuscriptControllers[fanzineId]?.add(manuscript);
   }
 
   /// Removes a fanzine and purges associated broadcast streams.
   static void remove(String fanzineId) {
     fanzines.remove(fanzineId);
     pages.remove(fanzineId);
+    manuscripts.remove(fanzineId);
     fanzineControllers[fanzineId]?.close();
     fanzineControllers.remove(fanzineId);
     pagesControllers[fanzineId]?.close();
     pagesControllers.remove(fanzineId);
+    manuscriptControllers[fanzineId]?.close();
+    manuscriptControllers.remove(fanzineId);
   }
 
   /// Broadcast controller for fanzine metadata updates.

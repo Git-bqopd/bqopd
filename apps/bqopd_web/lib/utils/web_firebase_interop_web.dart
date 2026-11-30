@@ -369,11 +369,13 @@ window.measurePublisherPages = (text) => {
         const imageRegex = /^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$/i;
         const templateRegex = /^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$/i;
         const colBreakRegex = /^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$/i;
+        const pageBreakRegex = /^(?:\{\{|\[\[)PAGE_BREAK(?:\}\}|\]\])$/i;
         const noGapRegex = /^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$/i;
 
         const match = imageRegex.exec(pText);
         const tMatch = templateRegex.exec(pText);
         const cbMatch = colBreakRegex.exec(pText);
+        const pbMatch = pageBreakRegex.exec(pText);
         const ngMatch = noGapRegex.exec(pText);
 
         if (match) {
@@ -403,6 +405,8 @@ window.measurePublisherPages = (text) => {
             blocks.push({ type: 'column_break' });
         } else if (cbMatch || pText.toLowerCase() === 'column-break' || pText.toLowerCase() === 'column_break') {
             blocks.push({ type: 'column_break' });
+        } else if (pbMatch || pText.toLowerCase() === 'page-break' || pText.toLowerCase() === 'page_break') {
+            blocks.push({ type: 'page_break' });
         } else if (ngMatch) {
             blocks.push({ type: 'no_gap' });
         } else if (hrRegex.test(pText)) {
@@ -455,6 +459,15 @@ window.measurePublisherPages = (text) => {
         if (block.type === 'column_break') {
             if (currentY > GRID_TOP) {
                 advanceToNextColumn();
+            }
+            continue;
+        }
+        if (block.type === 'page_break') {
+            const isExplicitRepeat = bIdx > 0 && blocks[bIdx - 1].type === 'page_break';
+            if (currentY > GRID_TOP || colIndex > 0 || isExplicitRepeat) {
+                pageCount++;
+                colIndex = 0;
+                currentY = GRID_TOP;
             }
             continue;
         }
@@ -690,11 +703,13 @@ window.renderPublisherPages = async (text) => {
         const imageRegex = /^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$/i;
         const templateRegex = /^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$/i;
         const colBreakRegex = /^(?:\{\{|\[\[)COLUMN_BREAK(?:\}\}|\]\])$/i;
+        const pageBreakRegex = /^(?:\{\{|\[\[)PAGE_BREAK(?:\}\}|\]\])$/i;
         const noGapRegex = /^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$/i;
 
         const match = imageRegex.exec(pText);
         const tMatch = templateRegex.exec(pText);
         const cbMatch = colBreakRegex.exec(pText);
+        const pbMatch = pageBreakRegex.exec(pText);
         const ngMatch = noGapRegex.exec(pText);
 
         if (match) {
@@ -724,6 +739,8 @@ window.renderPublisherPages = async (text) => {
             blocks.push({ type: 'column_break' });
         } else if (cbMatch || pText.toLowerCase() === 'column-break' || pText.toLowerCase() === 'column_break') {
             blocks.push({ type: 'column_break' });
+        } else if (pbMatch || pText.toLowerCase() === 'page-break' || pText.toLowerCase() === 'page_break') {
+            blocks.push({ type: 'page_break' });
         } else if (ngMatch) {
             blocks.push({ type: 'no_gap' });
         } else if (hrRegex.test(pText)) {
@@ -776,6 +793,13 @@ window.renderPublisherPages = async (text) => {
         if (block.type === 'column_break') {
             if (currentY > GRID_TOP) {
                 advanceToNextColumn();
+            }
+            continue;
+        }
+        if (block.type === 'page_break') {
+            const isExplicitRepeat = bIdx > 0 && blocks[bIdx - 1].type === 'page_break';
+            if (currentY > GRID_TOP || colIndex > 0 || currentPageTextParts.length > 0 || isExplicitRepeat) {
+                finalizeCurrentPage();
             }
             continue;
         }
