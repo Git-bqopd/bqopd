@@ -632,6 +632,7 @@ class PublisherCompiler {
     required String fanzineId,
     required FolioManuscript manuscript,
     String? preExpandedMarkdown,
+    bool includeHtml = true,
     Map<String, String>? userHandles,
     Map<String, String>? userNames,
     Map<String, String>? addressMap,
@@ -642,6 +643,7 @@ class PublisherCompiler {
       fanzineId: fanzineId,
       rawMarkdown: expanded,
       templateId: manuscript.templateId,
+      includeHtml: includeHtml,
       userHandles: userHandles,
       userNames: userNames,
       addressMap: addressMap,
@@ -650,7 +652,7 @@ class PublisherCompiler {
 
   /// Computes which manuscript sheets are dirty (changed or newly added) compared
   /// to [existingPages] in pure Dart (< 5ms), returning a [ManuscriptReconcileResult]
-  /// preview for the live pagination gauge.
+  /// preview for the on-demand pagination gauge and single-sheet preview.
   static ManuscriptReconcileResult previewManuscriptDiff({
     required String fanzineId,
     required FolioManuscript manuscript,
@@ -664,6 +666,7 @@ class PublisherCompiler {
       fanzineId: fanzineId,
       manuscript: manuscript,
       preExpandedMarkdown: preExpandedMarkdown,
+      includeHtml: false,
       userHandles: userHandles,
       userNames: userNames,
       addressMap: addressMap,

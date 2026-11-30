@@ -16,6 +16,7 @@ import '../panels/analytics_panel.dart';
 import '../panels/terminal_panel.dart';
 import '../panels/share_panel.dart';
 import '../panels/manuscript_editor_panel.dart';
+import '../panels/manuscript_preview_state.dart';
 
 /// Renders an individual fanzine page container inside the list reading view,
 /// hosting the high-resolution image, social toolbar, and expandable detail panels.
@@ -49,6 +50,8 @@ class ReaderPageItem extends StatelessComponent {
   final void Function(int pageIndex)? onPageImageTap;
   final void Function(int pageIndex)? onPageViewed;
   final void Function(String newImageId, int afterPageIndex)? onNewPageInserted;
+  final ActiveManuscriptPreview? activeManuscriptPreview;
+  final VoidCallback? onCloseManuscriptPreview;
 
   const ReaderPageItem({
     required this.fanzineId,
@@ -78,6 +81,8 @@ class ReaderPageItem extends StatelessComponent {
     this.onPageImageTap,
     this.onPageViewed,
     this.onNewPageInserted,
+    this.activeManuscriptPreview,
+    this.onCloseManuscriptPreview,
     super.key,
   });
 
@@ -137,7 +142,14 @@ class ReaderPageItem extends StatelessComponent {
             }
           },
           [
-            if (url != null && url.isNotEmpty)
+            if (activeManuscriptPreview != null &&
+                activeManuscriptPreview!.targetPageIndex == pageIndex)
+              ManuscriptCanvasPreview(
+                preview: activeManuscriptPreview!,
+                canvasId: 'col2-manuscript-preview-canvas-$pageIndex',
+                onClose: onCloseManuscriptPreview,
+              )
+            else if (url != null && url.isNotEmpty)
               img(
                 src: url,
                 classes: 'w-full h-full',
@@ -223,7 +235,8 @@ class ReaderPageItem extends StatelessComponent {
                   : null,
             ),
             if (activeGlobalPanel != null &&
-                activeGlobalPanel != BonusRowType.settings)
+                activeGlobalPanel != BonusRowType.settings &&
+                isPanelTarget)
               div(
                 classes: 'hidden-on-desktop w-full',
                 [

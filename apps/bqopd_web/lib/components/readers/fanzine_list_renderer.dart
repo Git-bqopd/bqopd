@@ -2,6 +2,7 @@ import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_utils.dart';
+import '../panels/manuscript_preview_state.dart';
 import 'fanzine_list_sticky_header.dart';
 import 'reader_page_item.dart';
 
@@ -37,6 +38,8 @@ class FanzineListRenderer extends StatefulComponent {
   final bool isEditingMode;
   final ToolScope? activeScope;
   final void Function(String newImageId, int afterPageIndex)? onNewPageInserted;
+  final ActiveManuscriptPreview? activeManuscriptPreview;
+  final VoidCallback? onCloseManuscriptPreview;
 
   const FanzineListRenderer({
     required this.fanzineId,
@@ -66,6 +69,8 @@ class FanzineListRenderer extends StatefulComponent {
     this.isEditingMode = false,
     this.activeScope,
     this.onNewPageInserted,
+    this.activeManuscriptPreview,
+    this.onCloseManuscriptPreview,
     super.key,
   });
 
@@ -121,6 +126,50 @@ class _FanzineListRendererState extends State<FanzineListRenderer> {
             )
           ],
         ),
+        // Temporary 1-page live draft preview card when previewing a fresh/unrendered sheet
+        if (component.activeManuscriptPreview != null &&
+            component.activeManuscriptPreview!.targetPageIndex == null)
+          div(
+            id: 'reader-draft-preview',
+            classes: 'fanzine-page-container w-full flex-row justify-center mb-6',
+            attributes: const {
+              'style': 'box-sizing: border-box; width: 100%;'
+            },
+            [
+              div(
+                classes: 'fanzine-page-wrapper w-full',
+                attributes: const {
+                  'style': 'width: 100%; box-sizing: border-box;'
+                },
+                [
+                  div(
+                    classes:
+                        'reader-list-item-card bg-white rounded-lg border shadow-md mb-6 w-full flex-col overflow-hidden',
+                    attributes: const {
+                      'style':
+                          'background-color: #ffffff; border: 2px solid #6750A4; border-radius: 8px; box-shadow: 0 4px 16px rgba(103, 80, 164, 0.16); overflow: hidden; margin-bottom: 24px; width: 100%; box-sizing: border-box;'
+                    },
+                    [
+                      div(
+                        classes: 'aspect-5-8 w-full',
+                        attributes: const {
+                          'style':
+                              'aspect-ratio: 5 / 8; width: 100%; background-color: #ffffff; overflow: hidden;'
+                        },
+                        [
+                          ManuscriptCanvasPreview(
+                            preview: component.activeManuscriptPreview!,
+                            canvasId: 'col2-manuscript-draft-preview-canvas',
+                            onClose: component.onCloseManuscriptPreview,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
         for (int i = 0; i < component.pages.length; i++)
           div(
             id: 'reader-page-$i',
@@ -169,6 +218,8 @@ class _FanzineListRendererState extends State<FanzineListRenderer> {
                     isEditingMode: component.isEditingMode,
                     activeScope: component.activeScope,
                     onNewPageInserted: component.onNewPageInserted,
+                    activeManuscriptPreview: component.activeManuscriptPreview,
+                    onCloseManuscriptPreview: component.onCloseManuscriptPreview,
                   )
                 ],
               )

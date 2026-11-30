@@ -125,6 +125,12 @@ void focusElementById(String id) {}
 /// Server VM stub for focusing the first visible element in [ids].
 void focusFirstVisibleElementByIds(List<String> ids) {}
 
+/// Server VM stub for reading a textarea's value by ID.
+String? getTextareaValueById(String id) => null;
+
+/// Server VM stub for reading a textarea's cursor offset by ID.
+int getTextareaSelectionStart(String id) => 0;
+
 /// Server VM stub for setting a textarea's value by ID.
 void setTextareaValueById(String id, String value) {}
 

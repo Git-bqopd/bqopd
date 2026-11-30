@@ -27,6 +27,12 @@ Future<String> renderPublisherPage(String text) async {
   return '{}';
 }
 
+/// Stub for rendering a single PageLayoutSheet onto a preview canvas on non-web environments.
+Future<void> renderSheetPreviewToCanvas(
+  String canvasId,
+  String sheetJson,
+) async {}
+
 /// Zero-pixel dry-run measurement stub returning 0 pages on non-web targets.
 Future<int> measurePublisherPages(String text) async {
   return 0;

@@ -329,6 +329,8 @@ class PageLayoutSheet extends Equatable {
     'imageId',
     'fanzineId',
     'pageNumber',
+    'sourceStartOffset',
+    'sourceEndOffset',
   };
 
   /// Multiplies two 32-bit unsigned integers safely across both 64-bit Dart VM
