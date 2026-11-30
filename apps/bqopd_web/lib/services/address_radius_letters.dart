@@ -1,19 +1,23 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:bqopd_core/bqopd_core.dart';
+import '../utils/firebase_mocks.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/publisher_compiler.dart';
 import '../utils/unsaved_fanzine_registry.dart';
 import '../components/historical_letter_card.dart';
 
-/// Result container holding the compiled [Fanzine] folio document and generated [FanzinePage] list.
+/// Result container holding the compiled [Fanzine] folio document, generated [FanzinePage] list,
+/// and the Folio-owned [FolioManuscript] (unified Markdown + `{{imgXX}}` asset pool).
 class RadiusFolioResult {
   final Fanzine fanzine;
   final List<FanzinePage> pages;
+  final FolioManuscript manuscript;
 
   RadiusFolioResult({
     required this.fanzine,
     required this.pages,
+    required this.manuscript,
   });
 }
 
@@ -1120,6 +1124,120 @@ class AddressRadiusLetters {
     return buffer.toString().trim();
   }
 
+  /// Assembles a unified [FolioManuscript] (`rawMarkdown` using `{{img01}}`, `{{img02}}`
+  /// shorthand asset tags + `assets` map of [FolioManuscriptAsset] with natural dimensions
+  /// and captions) from the selected letters grouped by Fanzine -> Page Scan -> Letter.
+  static FolioManuscript _buildGroupedFolioManuscript(
+    List<_SelectedRadiusLetter> letters, {
+    Map<String, Map<String, dynamic>>? coverMetadataCache,
+    Map<String, Map<String, dynamic>>? imageMetadataCache,
+    int? targetMaxPages,
+    List<String> recycledManuscriptImageIds = const [],
+  }) {
+    final String expandedMarkdown = _buildGroupedFolioMarkdown(
+      letters,
+      coverMetadataCache: coverMetadataCache,
+      imageMetadataCache: imageMetadataCache,
+    );
+    return extractManuscriptAssetsFromMarkdown(
+      expandedMarkdown,
+      targetMaxPages: targetMaxPages,
+      recycledManuscriptImageIds: recycledManuscriptImageIds,
+    );
+  }
+
+  /// Extracts inline `{{IMAGE: <url> | <dims>}}` declarations from assembled Markdown
+  /// into a shared `assets` map (`img01`, `img02`, ...) and rewrites the Markdown
+  /// to use clean `{{img01}}`, `{{img02}}` tags so curators can read and edit the
+  /// Folio manuscript comfortably in `ManuscriptEditorPanel`.
+  ///
+  /// Calling [FolioManuscript.expandAssetTags] on the returned manuscript reproduces
+  /// the exact `{{IMAGE: <url> | <dims>}}` directives expected by [PublisherLayoutEngine].
+  static FolioManuscript extractManuscriptAssetsFromMarkdown(
+    String markdownWithInlineImages, {
+    String templateId = 'basic_text',
+    int? targetMaxPages = 24,
+    List<String> recycledManuscriptImageIds = const [],
+  }) {
+    if (markdownWithInlineImages.isEmpty) {
+      return FolioManuscript(
+        rawMarkdown: '',
+        assets: const {},
+        templateId: templateId,
+        targetMaxPages: targetMaxPages,
+        updatedAt: DateTime.now(),
+        recycledManuscriptImageIds: recycledManuscriptImageIds,
+      );
+    }
+
+    final Map<String, FolioManuscriptAsset> assets = {};
+    final Map<String, String> keyByUrlAndDims = {};
+    int nextAssetIndex = 1;
+
+    final imageTagRegex = RegExp(
+      r'\{\{IMAGE:\s*([^|}]+?)(?:\s*\|\s*([^}]*?))?\s*\}\}',
+      caseSensitive: false,
+    );
+
+    final String rewrittenMarkdown =
+        markdownWithInlineImages.replaceAllMapped(imageTagRegex, (match) {
+      final String url = (match.group(1) ?? '').trim();
+      if (url.isEmpty) return match.group(0)!;
+      final String rawParams = (match.group(2) ?? '').trim();
+
+      int? width;
+      int? height;
+      double? aspectRatio;
+
+      final dimMatch = RegExp(r'(\d+)\s*[xX]\s*(\d+)').firstMatch(rawParams);
+      if (dimMatch != null) {
+        width = int.tryParse(dimMatch.group(1) ?? '');
+        height = int.tryParse(dimMatch.group(2) ?? '');
+      }
+      final rMatch = RegExp(
+        r'(?:ratio|aspectRatio)=(\d+(?:\.\d+)?)',
+        caseSensitive: false,
+      ).firstMatch(rawParams);
+      if (rMatch != null) {
+        aspectRatio = double.tryParse(rMatch.group(1) ?? '');
+      }
+      if (aspectRatio == null &&
+          width != null &&
+          height != null &&
+          width > 0 &&
+          height > 0) {
+        aspectRatio = width / height;
+      }
+
+      final String dedupeSignature =
+          '$url|${width ?? ''}|${height ?? ''}|${aspectRatio?.toStringAsFixed(4) ?? ''}';
+      String? assetKey = keyByUrlAndDims[dedupeSignature];
+      if (assetKey == null) {
+        assetKey = 'img${nextAssetIndex.toString().padLeft(2, '0')}';
+        nextAssetIndex++;
+        keyByUrlAndDims[dedupeSignature] = assetKey;
+        assets[assetKey] = FolioManuscriptAsset(
+          key: assetKey,
+          url: url,
+          width: width,
+          height: height,
+          aspectRatio: aspectRatio,
+        );
+      }
+
+      return '{{$assetKey}}';
+    });
+
+    return FolioManuscript(
+      rawMarkdown: rewrittenMarkdown,
+      assets: assets,
+      templateId: templateId,
+      targetMaxPages: targetMaxPages,
+      updatedAt: DateTime.now(),
+      recycledManuscriptImageIds: recycledManuscriptImageIds,
+    );
+  }
+
   /// Evaluates exact canvas page count for a set of letters by testing the grouped
   /// layout in its final chronological publication sequence using pure-Dart PublisherLayoutEngine.
   static Future<int> _testRenderPageCount(
@@ -1128,11 +1246,12 @@ class AddressRadiusLetters {
         Map<String, Map<String, dynamic>>? imageMetadataCache,
       }) async {
     if (letters.isEmpty) return 0;
-    final testMarkdown = _buildGroupedFolioMarkdown(
+    final testManuscript = _buildGroupedFolioManuscript(
       letters,
       coverMetadataCache: coverMetadataCache,
       imageMetadataCache: imageMetadataCache,
     );
+    final testMarkdown = testManuscript.expandAssetTags();
     if (testMarkdown.isEmpty) return 0;
     try {
       return PublisherLayoutEngine.measurePageCount(testMarkdown);
@@ -1918,12 +2037,20 @@ class AddressRadiusLetters {
     int? radiusMiles,
     required String ownerUserId,
     String? shortCode,
+    String? existingFanzineId,
+    List<FanzinePage>? existingPages,
     void Function(String statusMessage)? onProgress,
   }) async {
     final cleanTargetAddr = targetAddress.trim();
     if (cleanTargetAddr.isEmpty) {
       throw Exception('Please enter an address or city.');
     }
+
+    final bool isRerunOnExisting =
+        existingFanzineId != null && existingFanzineId.trim().isNotEmpty;
+    final String fanzineId = isRerunOnExisting
+        ? existingFanzineId.trim()
+        : 'folio_${DateTime.now().millisecondsSinceEpoch}';
 
     final String resolvedShortCode =
     (shortCode != null && shortCode.trim().isNotEmpty)
@@ -2128,21 +2255,77 @@ class AddressRadiusLetters {
 
     print('[AddressRadiusLetters] Final letter pool selected: ${selectedLetters.length} letters rendering to $renderedPages pages.');
 
-    // Phase 3: Build grouped Fanzine -> Page Scan -> Letter markdown
-    final fullText = _buildGroupedFolioMarkdown(
-      selectedLetters,
-      coverMetadataCache: coverMetadataCache,
-      imageMetadataCache: imageMetadataCache,
-    );
-    final fanzineId = 'folio_${DateTime.now().millisecondsSinceEpoch}';
-    final List<FanzinePage> finalPages = [];
-    String? coverImageUrl;
-
     final String folioTitle = targetPages == 24
         ? 'Letters near $cleanTargetAddr (Full Fanzine)'
         : 'Letters near $cleanTargetAddr';
 
-    if (hasMapCover) {
+    // Load any pre-existing pages & manuscript when re-running on an existing Folio
+    List<FanzinePage> baselinePages = [];
+    List<String> priorRecycledImageIds = [];
+    if (existingPages != null) {
+      baselinePages = List<FanzinePage>.from(existingPages);
+    } else if (isRerunOnExisting) {
+      if (UnsavedFanzineRegistry.pages.containsKey(fanzineId)) {
+        baselinePages = List<FanzinePage>.from(
+          UnsavedFanzineRegistry.pages[fanzineId] ?? const [],
+        );
+      } else {
+        try {
+          final pagesRes = await fsQuery(
+            'fanzines/$fanzineId/pages',
+            '',
+            '',
+            '',
+            'pageNumber',
+          );
+          final List decoded = jsonDecode(pagesRes) as List;
+          baselinePages = decoded
+              .map(
+                (d) => FanzinePage.fromMap(
+                  d['id'].toString(),
+                  restoreTimestamps(d['data']),
+                ),
+              )
+              .toList();
+        } catch (_) {}
+      }
+    }
+
+    if (isRerunOnExisting) {
+      try {
+        final existingMs = await PublisherCompiler.loadManuscript(fanzineId);
+        if (existingMs != null) {
+          priorRecycledImageIds = List<String>.from(
+            existingMs.recycledManuscriptImageIds,
+          );
+        }
+      } catch (_) {}
+    }
+
+    // Phase 3: Build grouped Fanzine -> Page Scan -> Letter cohesive FolioManuscript
+    // (preserving {{img01}}, {{img02}} tags and shared asset metadata map)
+    final FolioManuscript draftManuscript = _buildGroupedFolioManuscript(
+      selectedLetters,
+      coverMetadataCache: coverMetadataCache,
+      imageMetadataCache: imageMetadataCache,
+      targetMaxPages: contentPagesCount,
+      recycledManuscriptImageIds: priorRecycledImageIds,
+    );
+
+    FanzinePage? generatedMapCoverPage;
+    String? coverImageUrl;
+
+    // Check if the existing Folio already has a custom standalone Front Cover at Page 1
+    // (i.e. flowSource != 'manuscript' and templateId != 'map_cover'). If so, preserve it!
+    final existingSorted = List<FanzinePage>.from(baselinePages)
+      ..sort((a, b) => a.pageNumber.compareTo(b.pageNumber));
+    final FanzinePage? existingFirstPage =
+        existingSorted.isNotEmpty ? existingSorted.first : null;
+    final bool hasCustomStandaloneFrontCover = existingFirstPage != null &&
+        !existingFirstPage.isManuscriptPage &&
+        existingFirstPage.templateId != 'map_cover';
+
+    if (hasMapCover && !hasCustomStandaloneFrontCover) {
       print('[AddressRadiusLetters] Step 5: Rendering 2000x3200 Google Maps Cover page...');
       onProgress?.call('Drawing high-resolution map cover...');
       final List<Map<String, dynamic>> mapLettersPayload = [];
@@ -2195,9 +2378,10 @@ class AddressRadiusLetters {
           ).copyWith(
             text: coverText,
             textHtml: coverHtml,
+            flowSource: 'standalone',
           );
           coverImageUrl = coverPage.imageUrl;
-          finalPages.add(coverPage);
+          generatedMapCoverPage = coverPage;
           if (coverPage.imageId != null && coverPage.imageId!.isNotEmpty) {
             fsUpdateDoc('images/${coverPage.imageId}', jsonEncode({
               'text': coverText,
@@ -2211,7 +2395,7 @@ class AddressRadiusLetters {
       }
 
       // 5.B: Client Fallback if Server Function is offline
-      if (finalPages.isEmpty) {
+      if (generatedMapCoverPage == null) {
         try {
           final coverJson = await renderMapCoverPage(jsonEncode(mapCoverConfig));
           final coverData = jsonDecode(coverJson) as Map<String, dynamic>;
@@ -2250,7 +2434,7 @@ class AddressRadiusLetters {
           };
           await fsSetDoc('images/$coverImageId', jsonEncode(coverMetadata), true);
 
-          final coverPage = FanzinePage(
+          generatedMapCoverPage = FanzinePage(
             id: '${fanzineId}_page_1',
             pageNumber: 1,
             imageId: coverImageId,
@@ -2264,8 +2448,8 @@ class AddressRadiusLetters {
             status: 'ready',
             text: coverText,
             textHtml: coverHtml,
+            flowSource: 'standalone',
           );
-          finalPages.add(coverPage);
           print('[AddressRadiusLetters] Map cover published via client fallback as Page 1.');
         } catch (e, stack) {
           print('[AddressRadiusLetters] Failed client map cover fallback: $e\n$stack');
@@ -2273,65 +2457,72 @@ class AddressRadiusLetters {
       }
     }
 
-    print('[AddressRadiusLetters] Compiling and publishing final folio text pages...');
-    onProgress?.call('Compiling publisher text pages...');
-    final int startPageNum = hasMapCover && finalPages.isNotEmpty ? 2 : 1;
+    // Prepare the seed pages list for reconciliation:
+    // - If we generated/refreshed a map cover, place it at the leading cover slot (replacing any old map_cover slot).
+    // - Preserve all other existing pages (custom covers, mid-folio inserts, back covers, and existing 'manuscript' slots for smart-diff reuse).
+    final List<FanzinePage> seedPages = [];
+    if (generatedMapCoverPage != null) {
+      seedPages.add(generatedMapCoverPage);
+      for (final p in baselinePages) {
+        if (p.templateId == 'map_cover' || p.id == generatedMapCoverPage.id) {
+          continue;
+        }
+        seedPages.add(p);
+      }
+    } else {
+      seedPages.addAll(baselinePages);
+    }
 
-    // Compile content pages with pre-resolved identity tables passed into the layout engine
-    final List<FanzinePage> contentPages = await PublisherCompiler.compileAndPublishMultiPage(
+    // For a brand-new Folio, register it in UnsavedFanzineRegistry prior to reconciliation
+    // so reconcileAndPublishManuscript updates the in-memory draft cleanly until the user commits.
+    if (!isRerunOnExisting) {
+      final initialFanzine = Fanzine(
+        id: fanzineId,
+        title: folioTitle,
+        ownerId: ownerUserId,
+        curators: [ownerUserId],
+        collections: [ownerUserId],
+        type: FanzineType.folio,
+        isLive: false,
+        processingStatus: 'complete',
+        shortCode: resolvedShortCode,
+        twoPage: true,
+        hasCover: (hasMapCover && coverImageUrl != null) ||
+            hasCustomStandaloneFrontCover,
+        hasManuscript: true,
+      );
+      UnsavedFanzineRegistry.add(
+        initialFanzine,
+        seedPages,
+        manuscript: draftManuscript,
+      );
+    }
+
+    print('[AddressRadiusLetters] Reconciling and publishing cohesive Folio manuscript...');
+    onProgress?.call('Compiling publisher text pages...');
+
+    final ManuscriptReconcileResult reconcileResult =
+        await PublisherCompiler.reconcileAndPublishManuscript(
       fanzineId: fanzineId,
-      fullText: fullText,
-      startPageNumber: startPageNum,
+      manuscript: draftManuscript,
+      currentPages: seedPages,
       userHandles: userHandlesMap,
       userNames: userNamesMap,
       addressMap: addressMap,
-      onProgress: (current, total) {
-        onProgress?.call('Compiling publisher text page $current of $total...');
+      onProgress: (progress) {
+        if (progress.currentPageNumber != null &&
+            progress.dirtySheetsTotal > 0) {
+          onProgress?.call(
+            'Compiling publisher text page ${progress.dirtySheetsCompleted + 1} of ${progress.dirtySheetsTotal}...',
+          );
+        } else {
+          onProgress?.call(progress.statusMessage);
+        }
       },
     );
 
-    // Hard clamp: Ensure the number of content pages never exceeds contentPagesCount
-    final int pageOffset = hasMapCover && finalPages.isNotEmpty ? 1 : 0;
-    final int pagesToTake = math.min(contentPages.length, contentPagesCount);
-
-    for (int i = 0; i < pagesToTake; i++) {
-      final cp = contentPages[i];
-      final targetPageNum = i + 1 + pageOffset;
-
-      // Ensure pre-baked HTML is populated even if backend service was offline
-      String pageHtml = cp.textHtml ?? '';
-      if (pageHtml.isEmpty && (cp.text != null && cp.text!.isNotEmpty)) {
-        pageHtml = TextHtmlRenderer.renderToHtml(
-          cp.text!,
-          userHandles: userHandlesMap,
-          userNames: userNamesMap,
-          addressMap: addressMap,
-        );
-      }
-
-      // Persist baked text_html in Firestore images collection
-      if (cp.imageId != null && cp.imageId!.isNotEmpty && pageHtml.isNotEmpty) {
-        fsUpdateDoc('images/${cp.imageId}', jsonEncode({
-          'text_html': pageHtml,
-        })).catchError((_) => null);
-      }
-
-      finalPages.add(FanzinePage(
-        id: '${fanzineId}_page_$targetPageNum',
-        pageNumber: targetPageNum,
-        imageId: cp.imageId,
-        imageUrl: cp.imageUrl,
-        gridUrl: cp.gridUrl,
-        listUrl: cp.listUrl,
-        status: cp.status,
-        templateId: cp.templateId ?? 'basic_text',
-        width: cp.width,
-        height: cp.height,
-        is5x8: true,
-        text: cp.text,
-        textHtml: pageHtml,
-      ));
-    }
+    final List<FanzinePage> finalPages = reconcileResult.pages;
+    final FolioManuscript finalManuscript = reconcileResult.manuscript;
 
     final newFanzine = Fanzine(
       id: fanzineId,
@@ -2344,10 +2535,28 @@ class AddressRadiusLetters {
       processingStatus: 'complete',
       shortCode: resolvedShortCode,
       twoPage: true,
-      hasCover: hasMapCover && coverImageUrl != null && finalPages.isNotEmpty,
+      hasCover: (hasMapCover && coverImageUrl != null && finalPages.isNotEmpty) ||
+          hasCustomStandaloneFrontCover,
+      hasManuscript: true,
+      manuscriptSheetCount: reconcileResult.totalSheets,
     );
 
-    print('[AddressRadiusLetters] Build completed successfully. Generated exactly ${finalPages.length} total pages (Requested: $targetPages).');
-    return RadiusFolioResult(fanzine: newFanzine, pages: finalPages);
+    if (!isRerunOnExisting ||
+        UnsavedFanzineRegistry.fanzines.containsKey(fanzineId)) {
+      UnsavedFanzineRegistry.add(
+        newFanzine,
+        finalPages,
+        manuscript: finalManuscript,
+      );
+    }
+
+    print(
+      '[AddressRadiusLetters] Build completed successfully. Generated ${finalPages.length} total pages (${reconcileResult.totalSheets} manuscript sheets, ${reconcileResult.dirtySheetsRendered} rendered, ${reconcileResult.cleanSheetsSkipped} unchanged skipped).',
+    );
+    return RadiusFolioResult(
+      fanzine: newFanzine,
+      pages: finalPages,
+      manuscript: finalManuscript,
+    );
   }
 }
