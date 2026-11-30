@@ -10,6 +10,8 @@ class StubAuthRepository implements IAuthRepository {
   @override
   Future<void> register({required String email, required String password, required String username}) async {}
   @override
+  Future<void> sendPasswordResetEmail(String email) async {}
+  @override
   Future<void> logout() async {}
   @override
   AuthUser? get currentUser => null;

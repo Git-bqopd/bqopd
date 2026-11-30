@@ -50,6 +50,8 @@ Future<void> registerWithFirebase(
     String username,
     ) async {}
 
+Future<void> sendPasswordResetEmail(String email) async {}
+
 Future<void> sendPasswordResetWithFirebase(String email) async {}
 
 Future<Map<String, dynamic>> signInWithGoogleFirebase() async => const {};

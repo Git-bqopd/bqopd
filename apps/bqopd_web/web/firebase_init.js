@@ -243,12 +243,14 @@ window.registerWithFirebase = function(email, password, username) {
   });
 };
 
+window.sendPasswordReset = (email) => firebase.auth().sendPasswordResetEmail((email || '').trim());
+
 window.sendPasswordResetWithFirebase = function(email) {
   var cleanEmail = (email || '').trim();
   if (!cleanEmail) {
     return Promise.reject(new Error('Please enter your email address.'));
   }
-  return firebase.auth().sendPasswordResetEmail(cleanEmail);
+  return window.sendPasswordReset(cleanEmail);
 };
 
 window.signInWithGoogleFirebase = function() {

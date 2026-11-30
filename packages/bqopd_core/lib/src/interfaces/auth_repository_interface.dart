@@ -12,6 +12,8 @@ abstract class IAuthRepository {
     required String username,
   });
 
+  Future<void> sendPasswordResetEmail(String email);
+
   Future<void> logout();
 
   AuthUser? get currentUser;

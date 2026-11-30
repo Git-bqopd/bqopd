@@ -38,24 +38,43 @@ class RegisterRequested extends AuthEvent {
 
 class LogoutRequested extends AuthEvent {}
 
-enum AuthStatus { initial, loading, authenticated, unauthenticated, failure }
+class PasswordResetRequested extends AuthEvent {
+  final String email;
+  PasswordResetRequested(this.email);
+  @override
+  List<Object?> get props => [email];
+}
+
+enum AuthStatus {
+  initial,
+  loading,
+  authenticated,
+  unauthenticated,
+  failure,
+  passwordResetSent,
+}
 
 class AuthState extends Equatable {
   final AuthStatus status;
   final AuthUser? user;
   final String? errorMessage;
+  final String? infoMessage;
 
   const AuthState({
     this.status = AuthStatus.initial,
     this.user,
     this.errorMessage,
+    this.infoMessage,
   });
 
   @override
-  List<Object?> get props => [status, user, errorMessage];
+  List<Object?> get props => [status, user, errorMessage, infoMessage];
 }
 
 class AuthBloc extends Bloc<AuthEvent, AuthState> {
+  static const String passwordResetConfirmationMessage =
+      'If an account exists for that email, a reset link is on its way.';
+
   final IAuthRepository _repository;
   StreamSubscription<AuthUser?>? _userSubscription;
 
@@ -66,6 +85,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<AuthUserChanged>(_onUserChanged);
     on<LoginRequested>(_onLoginRequested);
     on<RegisterRequested>(_onRegisterRequested);
+    on<PasswordResetRequested>(_onPasswordResetRequested);
     on<LogoutRequested>(_onLogoutRequested);
   }
 
@@ -108,6 +128,38 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       );
     } catch (e) {
       emit(AuthState(status: AuthStatus.failure, errorMessage: e.toString()));
+    }
+  }
+
+  Future<void> _onPasswordResetRequested(
+    PasswordResetRequested event,
+    Emitter<AuthState> emit,
+  ) async {
+    final cleanEmail = event.email.trim();
+    if (cleanEmail.isEmpty) {
+      emit(const AuthState(
+        status: AuthStatus.failure,
+        errorMessage: 'Please enter your email address.',
+      ));
+      return;
+    }
+
+    emit(const AuthState(status: AuthStatus.loading));
+    try {
+      await _repository.sendPasswordResetEmail(cleanEmail);
+      emit(const AuthState(
+        status: AuthStatus.passwordResetSent,
+        infoMessage: passwordResetConfirmationMessage,
+      ));
+    } catch (e) {
+      if (e.toString().toLowerCase().contains('auth/user-not-found')) {
+        emit(const AuthState(
+          status: AuthStatus.passwordResetSent,
+          infoMessage: passwordResetConfirmationMessage,
+        ));
+      } else {
+        emit(AuthState(status: AuthStatus.failure, errorMessage: e.toString()));
+      }
     }
   }
 

@@ -1116,6 +1116,12 @@ Future<void> registerWithFirebase(
   await _registerWithFirebase(email.toJS, password.toJS, username.toJS).toDart;
 }
 
+@JS('sendPasswordReset')
+external JSPromise _sendPasswordReset(JSString email);
+Future<void> sendPasswordResetEmail(String email) async {
+  await _sendPasswordReset(email.trim().toJS).toDart;
+}
+
 @JS('sendPasswordResetWithFirebase')
 external JSPromise _sendPasswordResetWithFirebase(JSString email);
 Future<void> sendPasswordResetWithFirebase(String email) async {

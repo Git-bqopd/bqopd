@@ -25,6 +25,8 @@ class _LoginWidgetState extends State<LoginWidget> {
   final TextEditingController passwordController = TextEditingController();
   final FocusNode emailFocusNode = FocusNode();
   final FocusNode passwordFocusNode = FocusNode();
+  bool _isForgotPassword = false;
+  String? _resetConfirmationMessage;
 
   @override
   void dispose() {
@@ -33,6 +35,13 @@ class _LoginWidgetState extends State<LoginWidget> {
     emailFocusNode.dispose();
     passwordFocusNode.dispose();
     super.dispose();
+  }
+
+  void _toggleForgotPassword(bool enabled) {
+    setState(() {
+      _isForgotPassword = enabled;
+      _resetConfirmationMessage = null;
+    });
   }
 
   @override
@@ -49,6 +58,12 @@ class _LoginWidgetState extends State<LoginWidget> {
           } else {
             debugPrint("LoginWidget: Staying open (User is anonymous or null).");
           }
+        } else if (state.status == AuthStatus.passwordResetSent) {
+          final msg = state.infoMessage ?? AuthBloc.passwordResetConfirmationMessage;
+          setState(() => _resetConfirmationMessage = msg);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(msg)),
+          );
         } else if (state.status == AuthStatus.failure) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(state.errorMessage ?? "Login failed")),
@@ -90,51 +105,126 @@ class _LoginWidgetState extends State<LoginWidget> {
                             const SizedBox(height: 25),
                             const Text('bqopd', style: TextStyle(fontSize: 20)),
                             const SizedBox(height: 30),
-                            AutofillGroup(
-                              child: Column(
-                                children: [
-                                  MyTextField(
-                                    controller: emailController,
-                                    focusNode: emailFocusNode,
-                                    hintText: "email",
-                                    obscureText: false,
-                                    autofillHints: const [AutofillHints.email],
-                                  ),
-                                  const SizedBox(height: 10),
-                                  MyTextField(
-                                    controller: passwordController,
-                                    focusNode: passwordFocusNode,
-                                    hintText: "password",
-                                    obscureText: true,
-                                    autofillHints: const [AutofillHints.password],
-                                  ),
-                                ],
+                            if (_isForgotPassword) ...[
+                              const Text(
+                                'Enter your email address and we will send you a password reset link.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 12, color: Colors.black54),
                               ),
-                            ),
-                            const SizedBox(height: 25),
-                            MyButton(
-                              text: "login",
-                              onTap: () => context.read<AuthBloc>().add(
-                                LoginRequested(emailController.text.trim(), passwordController.text),
+                              const SizedBox(height: 16),
+                              MyTextField(
+                                controller: emailController,
+                                focusNode: emailFocusNode,
+                                hintText: "email",
+                                obscureText: false,
+                                autofillHints: const [AutofillHints.email],
                               ),
-                              isLoading: isLoading,
-                              color: Colors.grey,
-                            ),
-                            const SizedBox(height: 25),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Text("not cool yet?", style: TextStyle(fontSize: 12)),
-                                const SizedBox(width: 4),
-                                GestureDetector(
-                                  onTap: widget.onTap,
-                                  child: const Text(
-                                    "register here",
-                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                              if (_resetConfirmationMessage != null) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE8F5E9),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: const Color(0xFFC8E6C9)),
+                                  ),
+                                  child: Text(
+                                    _resetConfirmationMessage!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Color(0xFF1B5E20),
+                                      fontSize: 12,
+                                    ),
                                   ),
                                 ),
                               ],
-                            )
+                              const SizedBox(height: 25),
+                              MyButton(
+                                text: "send reset link",
+                                onTap: () => context.read<AuthBloc>().add(
+                                  PasswordResetRequested(emailController.text.trim()),
+                                ),
+                                isLoading: isLoading,
+                                color: Colors.grey,
+                              ),
+                              const SizedBox(height: 25),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Text("remembered it?", style: TextStyle(fontSize: 12)),
+                                  const SizedBox(width: 4),
+                                  GestureDetector(
+                                    onTap: isLoading ? null : () => _toggleForgotPassword(false),
+                                    child: const Text(
+                                      "back to login",
+                                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ] else ...[
+                              AutofillGroup(
+                                child: Column(
+                                  children: [
+                                    MyTextField(
+                                      controller: emailController,
+                                      focusNode: emailFocusNode,
+                                      hintText: "email",
+                                      obscureText: false,
+                                      autofillHints: const [AutofillHints.email],
+                                    ),
+                                    const SizedBox(height: 10),
+                                    MyTextField(
+                                      controller: passwordController,
+                                      focusNode: passwordFocusNode,
+                                      hintText: "password",
+                                      obscureText: true,
+                                      autofillHints: const [AutofillHints.password],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: GestureDetector(
+                                  onTap: isLoading ? null : () => _toggleForgotPassword(true),
+                                  child: const Text(
+                                    "forgot password?",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.black54,
+                                      decoration: TextDecoration.underline,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 20),
+                              MyButton(
+                                text: "login",
+                                onTap: () => context.read<AuthBloc>().add(
+                                  LoginRequested(emailController.text.trim(), passwordController.text),
+                                ),
+                                isLoading: isLoading,
+                                color: Colors.grey,
+                              ),
+                              const SizedBox(height: 25),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Text("not cool yet?", style: TextStyle(fontSize: 12)),
+                                  const SizedBox(width: 4),
+                                  GestureDetector(
+                                    onTap: widget.onTap,
+                                    child: const Text(
+                                      "register here",
+                                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ],
                         );
                       },

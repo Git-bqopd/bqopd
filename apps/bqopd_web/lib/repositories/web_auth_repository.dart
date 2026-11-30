@@ -13,6 +13,9 @@ external JSPromise _loginWithFirebase(JSString email, JSString password);
 @JS('registerWithFirebase')
 external JSPromise _registerWithFirebase(JSString email, JSString password, JSString username);
 
+@JS('sendPasswordReset')
+external JSPromise _sendPasswordReset(JSString email);
+
 @JS('logoutFromFirebase')
 external JSPromise _logoutFromFirebase();
 
@@ -81,6 +84,11 @@ class WebAuthRepository implements IAuthRepository {
   Future<void> register({required String email, required String password, required String username}) async {
     // Trim parameters to make sure Firebase receives clean strings
     await _registerWithFirebase(email.trim().toJS, password.toJS, username.trim().toJS).toDart;
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    await _sendPasswordReset(email.trim().toJS).toDart;
   }
 
   @override
