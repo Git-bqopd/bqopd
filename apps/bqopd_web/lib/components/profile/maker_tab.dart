@@ -380,7 +380,11 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
         },
       );
 
-      UnsavedFanzineRegistry.add(result.fanzine, result.pages);
+      UnsavedFanzineRegistry.add(
+        result.fanzine,
+        result.pages,
+        manuscript: result.manuscript,
+      );
 
       setState(() {
         _showMakerModal = false;

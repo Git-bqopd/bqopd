@@ -36,6 +36,7 @@ class PanelFactory {
       case BonusRowType.terminalAdmin: return "TERMINAL GAME ADMIN";
       case BonusRowType.newPage: return "PUBLISHER EDITOR";
       case BonusRowType.publisher: return "PUBLISHER";
+      case BonusRowType.manuscriptEditor: return "FOLIO MANUSCRIPT";
     }
   }
 
@@ -50,6 +51,7 @@ class PanelFactory {
       case BonusRowType.terminalAdmin: return Colors.white;
       case BonusRowType.newPage: return Colors.white;
       case BonusRowType.publisher: return Colors.white;
+      case BonusRowType.manuscriptEditor: return Colors.white;
       default: return Colors.white;
     }
   }
@@ -134,6 +136,7 @@ class PanelFactory {
         );
       case BonusRowType.publisher:
       case BonusRowType.terminalAdmin:
+      case BonusRowType.manuscriptEditor:
         return const SizedBox.shrink();
     }
   }
