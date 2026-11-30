@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
+import '../repositories/repositories.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/web_utils.dart';
 
@@ -32,6 +33,8 @@ class SocialToolbar extends StatefulComponent {
   final void Function(String toolId)? onToggleButtonVisibility;
   final AuthState? authState;
   final AuthBloc? authBloc;
+  final List<Map<String, dynamic>> allPages;
+  final void Function(String newImageId)? onNewPageInserted;
 
   const SocialToolbar({
     required this.imageId,
@@ -53,8 +56,20 @@ class SocialToolbar extends StatefulComponent {
     this.onToggleButtonVisibility,
     this.authState,
     this.authBloc,
+    this.allPages = const [],
+    this.onNewPageInserted,
     super.key,
   });
+
+  /// Returns whether logged-out guests may open [type] in read-only mode
+  /// without being intercepted by the sign-in modal.
+  static bool isGuestReadableBonusRow(BonusRowType type) {
+    return type == BonusRowType.youtube ||
+        type == BonusRowType.entities ||
+        type == BonusRowType.indicia ||
+        type == BonusRowType.tags ||
+        type == BonusRowType.terminal;
+  }
 
   @override
   State<SocialToolbar> createState() => _SocialToolbarState();
@@ -66,6 +81,7 @@ class _SocialToolbarState extends State<SocialToolbar> {
   int _viewCount = 0;
   bool _isLiked = false;
   bool _justCopiedShare = false;
+  bool _isInsertingPage = false;
   Timer? _copyToastTimer;
 
   // Local fallback map used only when `component.socialButtonVisibility` is omitted (e.g., standalone preview)
@@ -241,6 +257,58 @@ class _SocialToolbarState extends State<SocialToolbar> {
     });
   }
 
+  /// Inserts a brand-new blank 2000x3200 publisher text page immediately after
+  /// [component.pageNumber] and focuses the unified EditTextPanel on it.
+  Future<void> _handleInsertNewPage() async {
+    if (_isPreview) {
+      component.onToggleBonusRow(BonusRowType.editText);
+      return;
+    }
+    if (getCurrentUserId() == null) {
+      GlobalModalBus.show();
+      return;
+    }
+    final String? fanzineId = component.fanzineId;
+    if (_isInsertingPage || fanzineId == null || fanzineId.isEmpty) return;
+
+    setState(() {
+      _isInsertingPage = true;
+    });
+
+    try {
+      final List<FanzinePage> fanzinePages = component.allPages
+          .map((p) => FanzinePage.fromMap(
+                (p['__id'] ?? p['id'] ?? '').toString(),
+                p,
+              ))
+          .toList();
+      final int afterPageNum =
+          component.pageNumber ?? fanzinePages.length;
+
+      final String newImageId = await createFanzineRepository().insertPublisherPage(
+        fanzineId,
+        afterPageNum,
+        '',
+        fanzinePages,
+      );
+
+      if (!mounted) return;
+      if (newImageId.isNotEmpty && component.onNewPageInserted != null) {
+        component.onNewPageInserted!(newImageId);
+      } else {
+        component.onToggleBonusRow(BonusRowType.editText);
+      }
+    } catch (e) {
+      print('[SocialToolbar._handleInsertNewPage Error] $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isInsertingPage = false;
+        });
+      }
+    }
+  }
+
   @override
   Component build(BuildContext context) {
     final bool hasYoutube = _hasYoutubeContent;
@@ -328,10 +396,15 @@ class _SocialToolbarState extends State<SocialToolbar> {
           component.onToggleBonusRow(BonusRowType.settings);
         }
       };
+    } else if (tool.id == 'NewPage' || tool.bonusRow == BonusRowType.newPage) {
+      isActive = _isInsertingPage;
+      action = _handleInsertNewPage;
     } else if (tool.bonusRow != null) {
       isActive = component.activeBonusRow == tool.bonusRow;
+      final bool allowGuestReadOnly =
+          SocialToolbar.isGuestReadableBonusRow(tool.bonusRow!);
       action = () {
-        if (getCurrentUserId() == null && !_isPreview) {
+        if (!allowGuestReadOnly && getCurrentUserId() == null && !_isPreview) {
           GlobalModalBus.show();
         } else {
           component.onToggleBonusRow(tool.bonusRow!);
@@ -343,11 +416,17 @@ class _SocialToolbarState extends State<SocialToolbar> {
         'toolbar-btn ${isActive ? 'active' : ''} ${tool.id == 'Like' ? 'like-btn' : ''}';
     final iconPath =
     isActive ? (tool.activeIcon ?? tool.defaultIcon) : tool.defaultIcon;
-    final String displayLabel =
-    (tool.id == 'Share' && _justCopiedShare) ? 'copied!' : tool.label;
+    final String displayLabel = (tool.id == 'Share' && _justCopiedShare)
+        ? 'copied!'
+        : (tool.id == 'NewPage' && _isInsertingPage)
+            ? 'adding...'
+            : tool.label;
 
     return button(
       classes: btnClasses,
+      attributes: {
+        if (tool.id == 'NewPage' && _isInsertingPage) 'disabled': 'true',
+      },
       events: {'click': (e) => action()},
       [
         div(classes: 'toolbar-icon-wrapper', [

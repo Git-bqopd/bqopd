@@ -567,3 +567,106 @@ void Function()? listenStickyHeaderScroll({
     container.removeEventListener('scroll', handler);
   };
 }
+
+/// Focuses an HTML element by its DOM ID if present.
+void focusElementById(String id) {
+  final el = web.document.getElementById(id);
+  if (el is web.HTMLElement) {
+    el.focus();
+  }
+}
+
+/// Focuses the first element in [ids] that is currently visible (`offsetParent != null`),
+/// falling back to the first existing element if none have layout offsetParent.
+void focusFirstVisibleElementByIds(List<String> ids) {
+  web.HTMLElement? fallback;
+  for (final id in ids) {
+    final el = web.document.getElementById(id);
+    if (el is web.HTMLElement) {
+      fallback ??= el;
+      if (el.offsetParent != null) {
+        el.focus();
+        return;
+      }
+    }
+  }
+  fallback?.focus();
+}
+
+/// Updates a textarea's value and its `.grow-wrap` container's `data-replicated-value`.
+void setTextareaValueById(String id, String value) {
+  final el = web.document.getElementById(id);
+  if (el is web.HTMLTextAreaElement) {
+    el.value = value;
+    final parent = el.parentElement;
+    if (parent != null) {
+      parent.setAttribute('data-replicated-value', value);
+    }
+  }
+}
+
+/// Inserts [snippet] (or wraps the current selection with [wrapPrefix]/[wrapSuffix])
+/// at the cursor position of the textarea with [textareaId], updating `.grow-wrap`
+/// and returning the resulting text value.
+String insertTextAtCursor(
+  String textareaId,
+  String currentFallback,
+  String snippet, {
+  String? wrapPrefix,
+  String? wrapSuffix,
+  bool ensureNewlineBefore = false,
+}) {
+  final el = web.document.getElementById(textareaId);
+  if (el is web.HTMLTextAreaElement) {
+    final current = el.value;
+    final int len = current.length;
+    final int start = el.selectionStart.clamp(0, len);
+    final int end = el.selectionEnd.clamp(start, len);
+    final String selected = current.substring(start, end);
+
+    final String inserted;
+    final int nextSelStart;
+    final int nextSelEnd;
+
+    if (wrapPrefix != null && wrapSuffix != null) {
+      final inner = selected.isNotEmpty ? selected : snippet;
+      inserted = '$wrapPrefix$inner$wrapSuffix';
+      if (selected.isEmpty) {
+        nextSelStart = start + wrapPrefix.length;
+        nextSelEnd = nextSelStart + inner.length;
+      } else {
+        nextSelStart = start + inserted.length;
+        nextSelEnd = nextSelStart;
+      }
+    } else {
+      final bool needsLeadingNewline = ensureNewlineBefore &&
+          start > 0 &&
+          current[start - 1] != '\n';
+      inserted = needsLeadingNewline ? '\n$snippet' : snippet;
+      nextSelStart = start + inserted.length;
+      nextSelEnd = nextSelStart;
+    }
+
+    final String nextValue =
+        current.substring(0, start) + inserted + current.substring(end);
+    el.value = nextValue;
+    final parent = el.parentElement;
+    if (parent != null) {
+      parent.setAttribute('data-replicated-value', nextValue);
+    }
+    el.focus();
+    el.setSelectionRange(nextSelStart, nextSelEnd);
+    return nextValue;
+  }
+
+  if (wrapPrefix != null && wrapSuffix != null) {
+    return '$currentFallback$wrapPrefix$snippet$wrapSuffix';
+  }
+  final bool needsLeadingNewline = ensureNewlineBefore &&
+      currentFallback.isNotEmpty &&
+      !currentFallback.endsWith('\n');
+  return needsLeadingNewline
+      ? '$currentFallback\n$snippet'
+      : '$currentFallback$snippet';
+}
+

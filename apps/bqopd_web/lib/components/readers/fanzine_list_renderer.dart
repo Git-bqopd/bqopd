@@ -36,6 +36,7 @@ class FanzineListRenderer extends StatefulComponent {
   final AuthBloc? authBloc;
   final bool isEditingMode;
   final ToolScope? activeScope;
+  final void Function(String newImageId, int afterPageIndex)? onNewPageInserted;
 
   const FanzineListRenderer({
     required this.fanzineId,
@@ -64,6 +65,7 @@ class FanzineListRenderer extends StatefulComponent {
     this.authBloc,
     this.isEditingMode = false,
     this.activeScope,
+    this.onNewPageInserted,
     super.key,
   });
 
@@ -166,6 +168,7 @@ class _FanzineListRendererState extends State<FanzineListRenderer> {
                     authBloc: component.authBloc,
                     isEditingMode: component.isEditingMode,
                     activeScope: component.activeScope,
+                    onNewPageInserted: component.onNewPageInserted,
                   )
                 ],
               )

@@ -212,29 +212,31 @@ class PublisherCompiler {
     if (fileUrl == null || listUrl == null || gridUrl == null) {
       final resultJson = await renderPublisherPage(compiledText);
       final decoded = jsonDecode(resultJson);
-      final String origBase64 = decoded['original'];
-      final String listBase64 = decoded['list'];
-      final String gridBase64 = decoded['grid'];
-      final origBytes = base64Decode(origBase64);
-      final listBytes = base64Decode(listBase64);
-      final gridBytes = base64Decode(gridBase64);
-      final String baseDir = 'uploads/$uid/folio_assets/$fanzineId/$imageId';
+      final String origBase64 = (decoded['original'] ?? '').toString();
+      final String listBase64 = (decoded['list'] ?? '').toString();
+      final String gridBase64 = (decoded['grid'] ?? '').toString();
+      if (origBase64.isNotEmpty && listBase64.isNotEmpty && gridBase64.isNotEmpty) {
+        final origBytes = base64Decode(origBase64);
+        final listBytes = base64Decode(listBase64);
+        final gridBytes = base64Decode(gridBase64);
+        final String baseDir = 'uploads/$uid/folio_assets/$fanzineId/$imageId';
 
-      final urls = await Future.wait([
-        stUpload('$baseDir/original.webp', origBytes, 'image/webp'),
-        stUpload('$baseDir/list.webp', listBytes, 'image/webp'),
-        stUpload('$baseDir/grid.webp', gridBytes, 'image/webp'),
-      ]);
+        final urls = await Future.wait([
+          stUpload('$baseDir/original.webp', origBytes, 'image/webp'),
+          stUpload('$baseDir/list.webp', listBytes, 'image/webp'),
+          stUpload('$baseDir/grid.webp', gridBytes, 'image/webp'),
+        ]);
 
-      final cb = DateTime.now().millisecondsSinceEpoch;
-      fileUrl = '${urls[0]}&cb=$cb';
-      listUrl = '${urls[1]}&cb=$cb';
-      gridUrl = '${urls[2]}&cb=$cb';
+        final cb = DateTime.now().millisecondsSinceEpoch;
+        fileUrl = '${urls[0]}&cb=$cb';
+        listUrl = '${urls[1]}&cb=$cb';
+        gridUrl = '${urls[2]}&cb=$cb';
+      }
     }
 
-    updates['fileUrl'] = fileUrl;
-    updates['listUrl'] = listUrl;
-    updates['gridUrl'] = gridUrl;
+    if (fileUrl != null) updates['fileUrl'] = fileUrl;
+    if (listUrl != null) updates['listUrl'] = listUrl;
+    if (gridUrl != null) updates['gridUrl'] = gridUrl;
     updates['text'] = compiledText;
     updates['text_corrected'] = compiledText;
     updates['text_linked'] = compiledText;
@@ -242,9 +244,9 @@ class PublisherCompiler {
 
     // Persist pre-rendered HTML into Firestore images collection document
     await fsUpdateDoc('images/$imageId', jsonEncode({
-      'fileUrl': fileUrl,
-      'listUrl': listUrl,
-      'gridUrl': gridUrl,
+      if (fileUrl != null) 'fileUrl': fileUrl,
+      if (listUrl != null) 'listUrl': listUrl,
+      if (gridUrl != null) 'gridUrl': gridUrl,
       'text': compiledText,
       'text_corrected': compiledText,
       'text_linked': compiledText,

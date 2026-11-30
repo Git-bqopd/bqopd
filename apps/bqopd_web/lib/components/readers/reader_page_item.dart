@@ -13,7 +13,6 @@ import '../panels/indicia_panel.dart';
 import '../panels/credits_panel.dart';
 import '../panels/youtube_panel.dart';
 import '../panels/analytics_panel.dart';
-import '../panels/publisher_text_panel.dart';
 import '../panels/terminal_panel.dart';
 import '../panels/share_panel.dart';
 
@@ -48,6 +47,7 @@ class ReaderPageItem extends StatelessComponent {
   final void Function(BonusRowType type, int pageIndex)? onTogglePanel;
   final void Function(int pageIndex)? onPageImageTap;
   final void Function(int pageIndex)? onPageViewed;
+  final void Function(String newImageId, int afterPageIndex)? onNewPageInserted;
 
   const ReaderPageItem({
     required this.fanzineId,
@@ -76,6 +76,7 @@ class ReaderPageItem extends StatelessComponent {
     this.onTogglePanel,
     this.onPageImageTap,
     this.onPageViewed,
+    this.onNewPageInserted,
     super.key,
   });
 
@@ -215,6 +216,10 @@ class ReaderPageItem extends StatelessComponent {
               authState: authState,
               authBloc: authBloc,
               isEditingMode: isEditingMode,
+              allPages: allPages,
+              onNewPageInserted: onNewPageInserted != null
+                  ? (newImageId) => onNewPageInserted!(newImageId, pageIndex)
+                  : null,
             ),
             if (activeGlobalPanel != null &&
                 activeGlobalPanel != BonusRowType.settings)
@@ -265,10 +270,16 @@ class ReaderPageItem extends StatelessComponent {
         break;
       case BonusRowType.editText:
       case BonusRowType.linkedText:
+      case BonusRowType.newPage:
         title = "";
         inner = EditTextRowPanel(
           imageId: imageId,
           fanzineId: fanzineId,
+          pageNumber: (pageData['pageNumber'] as num?)?.toInt() ?? (pageIndex + 1),
+          allPages: allPages,
+          onNewPageInserted: onNewPageInserted != null
+              ? (newId) => onNewPageInserted!(newId, pageIndex)
+              : null,
         );
         break;
       case BonusRowType.entities:
@@ -295,13 +306,6 @@ class ReaderPageItem extends StatelessComponent {
       case BonusRowType.analyticsDashboard:
         title = "Analytics Dashboard";
         inner = AnalyticsRowPanel(imageId: imageId);
-        break;
-      case BonusRowType.newPage:
-        title = "New Page Text Editor";
-        inner = PublisherTextRowPanel(
-          imageId: imageId,
-          fanzineId: fanzineId,
-        );
         break;
       case BonusRowType.terminal:
         title = "Combat Terminal";

@@ -11,7 +11,6 @@ import '../panels/indicia_panel.dart';
 import '../panels/credits_panel.dart';
 import '../panels/youtube_panel.dart';
 import '../panels/analytics_panel.dart';
-import '../panels/publisher_text_panel.dart';
 import '../panels/publisher_panel.dart';
 import '../panels/terminal_panel.dart';
 import '../panels/terminal_admin_panel.dart';
@@ -42,6 +41,7 @@ class PanelColumnRenderer extends StatelessComponent {
   final void Function(int pageIndex)? onPageCardTap;
   final Map<String, bool>? socialButtonVisibility;
   final void Function(String toolId)? onToggleSocialButtonVisibility;
+  final void Function(String newImageId, int afterPageIndex)? onNewPageInserted;
 
   const PanelColumnRenderer({
     required this.fanzineId,
@@ -62,6 +62,7 @@ class PanelColumnRenderer extends StatelessComponent {
     this.onPageCardTap,
     this.socialButtonVisibility,
     this.onToggleSocialButtonVisibility,
+    this.onNewPageInserted,
     super.key,
   });
 
@@ -83,7 +84,7 @@ class PanelColumnRenderer extends StatelessComponent {
     if (activePanel == BonusRowType.entities) title = "";
     if (activePanel == BonusRowType.tags) title = "Hashtags & Community Tags";
     if (activePanel == BonusRowType.settings) title = "Toolbar Settings";
-    if (activePanel == BonusRowType.newPage) title = "New Page Layout Editor";
+    if (activePanel == BonusRowType.newPage) title = "";
     if (activePanel == BonusRowType.terminal) title = "Combat Terminal";
     if (activePanel == BonusRowType.terminalAdmin) title = "Terminal Game Admin";
     if (activePanel == BonusRowType.publisher) title = "Publisher";
@@ -204,7 +205,16 @@ class PanelColumnRenderer extends StatelessComponent {
         );
       case BonusRowType.editText:
       case BonusRowType.linkedText:
-        return EditTextColumnPanel(imageId: imageId, fanzineId: fanzineId);
+      case BonusRowType.newPage:
+        return EditTextColumnPanel(
+          imageId: imageId,
+          fanzineId: fanzineId,
+          pageNumber: (pageData['pageNumber'] as num?)?.toInt(),
+          allPages: pages,
+          onNewPageInserted: onNewPageInserted != null
+              ? (newId) => onNewPageInserted!(newId, pageIndex)
+              : null,
+        );
       case BonusRowType.entities:
         return EntitiesColumnPanel(
           imageId: imageId,
@@ -223,8 +233,6 @@ class PanelColumnRenderer extends StatelessComponent {
         );
       case BonusRowType.credits:
         return CreditsColumnPanel(imageId: imageId);
-      case BonusRowType.newPage:
-        return PublisherTextColumnPanel(imageId: imageId, fanzineId: fanzineId);
       default:
         return div([Component.text('Panel type not implemented in column view.')]);
     }

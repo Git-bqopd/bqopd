@@ -313,16 +313,12 @@ class _CuratorUploadTabState extends State<CuratorUploadTab> {
     component.bloc.add(AddPageRequested('generating_template...'));
     final IFanzineRepository repo = createFanzineRepository();
     final int afterPageNum = component.pages.isNotEmpty ? component.pages.length : 0;
-    final initialText = """
-# THE PUBLISHER
+    const initialText = """# THE PUBLISHER
 ## New Custom Page Created
 Start typing directly inside the text editor panel below to generate columns of printable markdown text.
 
-{{IMAGE}}
-
 * Enter bullet lists with an asterisk
-* Customize headers with # or ##
-""";
+* Customize headers with # or ##""";
     repo.insertPublisherPage(component.fanzine.id, afterPageNum, initialText, component.pages).then((_) {
       component.bloc.add(LoadFanzineRequested(component.fanzine.id));
     }).catchError((e) {

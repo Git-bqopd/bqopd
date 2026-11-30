@@ -118,3 +118,33 @@ void Function()? listenStickyHeaderScroll({
   required String headerId,
   required void Function(bool isScrolled) onScroll,
 }) => null;
+
+/// Server VM stub for focusing an element by ID.
+void focusElementById(String id) {}
+
+/// Server VM stub for focusing the first visible element in [ids].
+void focusFirstVisibleElementByIds(List<String> ids) {}
+
+/// Server VM stub for setting a textarea's value by ID.
+void setTextareaValueById(String id, String value) {}
+
+/// Server VM stub for inserting text at a textarea cursor.
+String insertTextAtCursor(
+  String textareaId,
+  String currentFallback,
+  String snippet, {
+  String? wrapPrefix,
+  String? wrapSuffix,
+  bool ensureNewlineBefore = false,
+}) {
+  if (wrapPrefix != null && wrapSuffix != null) {
+    return '$currentFallback$wrapPrefix$snippet$wrapSuffix';
+  }
+  final bool needsLeadingNewline = ensureNewlineBefore &&
+      currentFallback.isNotEmpty &&
+      !currentFallback.endsWith('\n');
+  return needsLeadingNewline
+      ? '$currentFallback\n$snippet'
+      : '$currentFallback$snippet';
+}
+

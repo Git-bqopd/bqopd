@@ -82,6 +82,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
 
   BonusRowType? _activeGlobalPanel;
   int? _lastFullyInFrameIndex;
+  String? _pendingNewPageImageId;
   bool _isProgrammaticScrolling = false;
   Timer? _programmaticScrollTimer;
   int _activeScrollSource = 0; // 1: Col 1, 2: Col 2, 3: Col 3
@@ -161,6 +162,24 @@ class _FanzineLayoutState extends State<FanzineLayout> {
         _startLiveImageStatsListener();
         if (oldComponent.frefFanzineId != component.frefFanzineId) {
           _recordInitialViewState();
+        }
+      }
+      if (_pendingNewPageImageId != null) {
+        final int actualIdx = component.pages.indexWhere(
+          (p) => (p['imageId'] ?? '').toString() == _pendingNewPageImageId,
+        );
+        if (actualIdx != -1) {
+          final String targetImgId = _pendingNewPageImageId!;
+          _pendingNewPageImageId = null;
+          Future.microtask(() {
+            if (mounted) {
+              _focusEditTextOnPage(
+                actualIdx,
+                focusTextarea: true,
+                targetImageId: targetImgId,
+              );
+            }
+          });
         }
       }
     }
@@ -502,6 +521,80 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     });
   }
 
+  void _handleNewPageInserted(String newImageId, int afterPageIndex) {
+    if (newImageId.isEmpty) return;
+    final int existingIdx = component.pages.indexWhere(
+      (p) => (p['imageId'] ?? '').toString() == newImageId,
+    );
+    if (existingIdx != -1) {
+      _focusEditTextOnPage(
+        existingIdx,
+        focusTextarea: true,
+        targetImageId: newImageId,
+      );
+    } else {
+      final int expectedIdx =
+          (afterPageIndex + 1).clamp(0, component.pages.length);
+      setState(() {
+        _pendingNewPageImageId = newImageId;
+        _activeGlobalPanel = BonusRowType.editText;
+        _listTargetIndex = expectedIdx + 1;
+        _panelTargetIndex = expectedIdx + 1;
+      });
+    }
+  }
+
+  void _focusEditTextOnPage(
+    int pageIndex, {
+    bool focusTextarea = false,
+    String? targetImageId,
+  }) {
+    final int listIndex = pageIndex + 1;
+    _lastFullyInFrameIndex = listIndex;
+    final totalItems = component.pages.length + 1;
+
+    _isProgrammaticScrolling = true;
+    _activeScrollSource = 2;
+    _programmaticScrollTimer?.cancel();
+    _programmaticScrollTimer = Timer(const Duration(milliseconds: 650), () {
+      _isProgrammaticScrolling = false;
+      _activeScrollSource = 0;
+    });
+
+    setState(() {
+      _activeGlobalPanel = BonusRowType.editText;
+      _listTargetIndex = listIndex;
+      _panelTargetIndex = listIndex;
+    });
+
+    Future.microtask(() {
+      _syncColumn1(listIndex, totalItems);
+    });
+
+    Future.delayed(const Duration(milliseconds: 60), () {
+      if (!mounted) return;
+      scrollToElement('reader-page-$pageIndex', block: 'center', smooth: true);
+      scrollElementToTopOfContainer(
+        'panel-column-scroll-area',
+        'panel-page-$pageIndex',
+        smooth: true,
+        offset: 16.0,
+      );
+      if (focusTextarea) {
+        final String imgId = targetImageId ??
+            (pageIndex >= 0 && pageIndex < component.pages.length
+                ? (component.pages[pageIndex]['imageId'] ?? '').toString()
+                : '');
+        if (imgId.isNotEmpty) {
+          focusFirstVisibleElementByIds([
+            'edit-text-textarea-$imgId',
+            'edit-text-row-textarea-$imgId',
+          ]);
+        }
+      }
+    });
+  }
+
   void _cancelProgrammaticScroll() {
     if (_isProgrammaticScrolling) {
       _programmaticScrollTimer?.cancel();
@@ -767,6 +860,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
                 authBloc: component.authBloc,
                 isEditingMode: component.isEditingMode,
                 activeScope: component.activeScope,
+                onNewPageInserted: _handleNewPageInserted,
               )
             ],
           ),
@@ -797,6 +891,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
                 onPageCardTap: _focusPageAcrossColumns,
                 socialButtonVisibility: _socialButtonVisibility,
                 onToggleSocialButtonVisibility: _toggleSocialButtonVisibility,
+                onNewPageInserted: _handleNewPageInserted,
                 onClose: () => setState(() => _activeGlobalPanel = null),
               )
             ],
