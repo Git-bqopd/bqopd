@@ -19,12 +19,14 @@ class UploadTab extends StatefulComponent {
   final List<FanzinePage> pages;
   final FanzineEditorBloc bloc;
   final bool isUploading;
+  final VoidCallback? onOpenManuscriptEditor;
 
   const UploadTab({
     required this.fanzine,
     required this.pages,
     required this.bloc,
     required this.isUploading,
+    this.onOpenManuscriptEditor,
     super.key,
   });
 
@@ -569,9 +571,15 @@ Start typing directly inside the text editor panel below to generate columns of 
                     if (_isUploading) 'disabled': 'true'
                   },
                   events: {
-                    'click': (e) => setState(
+                    'click': (e) {
+                      if (component.onOpenManuscriptEditor != null) {
+                        component.onOpenManuscriptEditor!();
+                      } else {
+                        setState(
                           () => _showManuscriptEditor = !_showManuscriptEditor,
-                        ),
+                        );
+                      }
+                    },
                   }
               ),
               button(

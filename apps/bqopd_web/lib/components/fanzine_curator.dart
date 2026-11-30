@@ -32,6 +32,7 @@ class FanzineCurator extends StatefulComponent {
   final AuthBloc? authBloc;
   final bool? twoPage;
   final void Function(bool)? onTwoPageChanged;
+  final VoidCallback? onOpenManuscriptEditor;
 
   const FanzineCurator({
     required this.frefFanzineId,
@@ -44,6 +45,7 @@ class FanzineCurator extends StatefulComponent {
     this.authBloc,
     this.twoPage,
     this.onTwoPageChanged,
+    this.onOpenManuscriptEditor,
     super.key,
   });
 
@@ -161,7 +163,13 @@ class _FanzineCuratorState extends State<FanzineCurator> {
               if (_activeTab == 1)
                 CuratorOrderTab(fanzine: fanzine, pages: pages, bloc: _bloc),
               if (_activeTab == 2)
-                CuratorUploadTab(fanzine: fanzine, pages: pages, bloc: _bloc, isUploading: isProcessing),
+                CuratorUploadTab(
+                  fanzine: fanzine,
+                  pages: pages,
+                  bloc: _bloc,
+                  isUploading: isProcessing,
+                  onOpenManuscriptEditor: component.onOpenManuscriptEditor,
+                ),
               if (_activeTab == 3)
                 EditorOcrEntitiesTab(frefFanzineId: _frefFrefFanzineIdSafe, fanzine: fanzine, pages: pages, bloc: _bloc),
             ],

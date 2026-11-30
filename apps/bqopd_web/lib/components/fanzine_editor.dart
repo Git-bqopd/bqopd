@@ -20,6 +20,7 @@ class FanzineEditor extends StatefulComponent {
   final AuthBloc? authBloc;
   final bool? twoPage;
   final void Function(bool)? onTwoPageChanged;
+  final VoidCallback? onOpenManuscriptEditor;
 
   const FanzineEditor({
     required this.frefFanzineId,
@@ -32,6 +33,7 @@ class FanzineEditor extends StatefulComponent {
     this.authBloc,
     this.twoPage,
     this.onTwoPageChanged,
+    this.onOpenManuscriptEditor,
     super.key,
   });
 
@@ -151,7 +153,13 @@ class _FanzineEditorState extends State<FanzineEditor> {
               if (_activeTab == 1)
                 OrderTab(fanzine: fanzine, pages: pages, bloc: _bloc),
               if (_activeTab == 2)
-                UploadTab(fanzine: fanzine, pages: pages, bloc: _bloc, isUploading: isProcessing),
+                UploadTab(
+                  fanzine: fanzine,
+                  pages: pages,
+                  bloc: _bloc,
+                  isUploading: isProcessing,
+                  onOpenManuscriptEditor: component.onOpenManuscriptEditor,
+                ),
             ],
             classes: 'flex-col p-4',
           ),

@@ -593,13 +593,31 @@ void focusFirstVisibleElementByIds(List<String> ids) {
   fallback?.focus();
 }
 
-/// Updates a textarea's value and its `.grow-wrap` container's `data-replicated-value`.
+/// Reads the live value of a textarea element by ID, or returns null if absent.
+String? getTextareaValueById(String id) {
+  final el = web.document.getElementById(id);
+  if (el is web.HTMLTextAreaElement) {
+    return el.value;
+  }
+  return null;
+}
+
+/// Returns the current cursor `selectionStart` offset for a textarea by ID (0 if unavailable).
+int getTextareaSelectionStart(String id) {
+  final el = web.document.getElementById(id);
+  if (el is web.HTMLTextAreaElement) {
+    return el.selectionStart.clamp(0, el.value.length);
+  }
+  return 0;
+}
+
+/// Updates a textarea's value and its `.grow-wrap` container's `data-replicated-value` if present.
 void setTextareaValueById(String id, String value) {
   final el = web.document.getElementById(id);
   if (el is web.HTMLTextAreaElement) {
     el.value = value;
     final parent = el.parentElement;
-    if (parent != null) {
+    if (parent != null && parent.classList.contains('grow-wrap')) {
       parent.setAttribute('data-replicated-value', value);
     }
   }
@@ -607,7 +625,7 @@ void setTextareaValueById(String id, String value) {
 
 /// Inserts [snippet] (or wraps the current selection with [wrapPrefix]/[wrapSuffix])
 /// at the cursor position of the textarea with [textareaId], updating `.grow-wrap`
-/// and returning the resulting text value.
+/// only when applicable and returning the resulting text value.
 String insertTextAtCursor(
   String textareaId,
   String currentFallback,
@@ -651,7 +669,7 @@ String insertTextAtCursor(
         current.substring(0, start) + inserted + current.substring(end);
     el.value = nextValue;
     final parent = el.parentElement;
-    if (parent != null) {
+    if (parent != null && parent.classList.contains('grow-wrap')) {
       parent.setAttribute('data-replicated-value', nextValue);
     }
     el.focus();

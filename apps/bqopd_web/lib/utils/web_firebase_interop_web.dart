@@ -1088,6 +1088,31 @@ Future<String> renderPublisherPage(String text) async {
   return '{}';
 }
 
+@JS('renderSheetPreviewToCanvas')
+external JSPromise? _renderSheetPreviewToCanvas(
+  JSString canvasId,
+  JSString sheetJson,
+);
+
+/// Renders a single [PageLayoutSheet] JSON payload onto the `<canvas>` with [canvasId]
+/// strictly in memory (zero WebP encoding, zero Storage uploads).
+Future<void> renderSheetPreviewToCanvas(
+  String canvasId,
+  String sheetJson,
+) async {
+  try {
+    final promise = _renderSheetPreviewToCanvas(
+      canvasId.toJS,
+      sheetJson.toJS,
+    );
+    if (promise != null) {
+      await promise.toDart;
+    }
+  } catch (e) {
+    print('[renderSheetPreviewToCanvas Error] $e');
+  }
+}
+
 @JS('getCurrentUserId')
 external JSString? _getCurrentUserId();
 String? getCurrentUserId() => _getCurrentUserId()?.toDart;

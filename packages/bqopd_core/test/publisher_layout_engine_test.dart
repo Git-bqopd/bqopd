@@ -594,5 +594,92 @@ Final page four text in the multi-page folio manuscript.
         equals(beforeList.pages[3].computeSheetHash()),
       );
     });
+
+    test('includeHtml: false skips HTML baking while keeping identical commands and sheetHash', () {
+      const markdown = '''
+# FIRST PAGE
+
+Hello [[Maureen Hanley|user:uid_1]] on page one.
+
+{{PAGE_BREAK}}
+
+# SECOND PAGE
+
+Second page prose with [[Camp Douglas|address:Camp Douglas, WI]].
+''';
+
+      final full = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'folio_fast_preview',
+        rawMarkdown: markdown,
+        includeHtml: true,
+      );
+      final fast = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'folio_fast_preview',
+        rawMarkdown: markdown,
+        includeHtml: false,
+      );
+
+      expect(fast.pageCount, equals(full.pageCount));
+      for (int i = 0; i < full.pageCount; i++) {
+        expect(fast.pages[i].commands, equals(full.pages[i].commands));
+        expect(
+          fast.pages[i].computeSheetHash(),
+          equals(full.pages[i].computeSheetHash()),
+        );
+        expect(fast.pages[i].extractedTextHtml, isEmpty);
+        expect(full.pages[i].extractedTextHtml, isNotEmpty);
+      }
+    });
+
+    test('resolveSheetIndexForCursor maps source offsets to the exact manuscript sheet', () {
+      const markdown = '''# PAGE ONE
+
+Opening paragraph on sheet one.
+
+{{PAGE_BREAK}}
+
+# PAGE TWO
+
+Middle paragraph on sheet two.
+
+{{PAGE_BREAK}}
+
+# PAGE THREE
+
+Closing paragraph on sheet three.''';
+
+      final dl = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'folio_cursor_map',
+        rawMarkdown: markdown,
+        includeHtml: false,
+      );
+
+      expect(dl.pageCount, equals(3));
+
+      final p1Offset = markdown.indexOf('Opening paragraph');
+      final p2Offset = markdown.indexOf('Middle paragraph');
+      final p3Offset = markdown.indexOf('Closing paragraph');
+
+      expect(
+        PublisherLayoutEngine.resolveSheetIndexForCursor(dl, 0),
+        equals(0),
+      );
+      expect(
+        PublisherLayoutEngine.resolveSheetIndexForCursor(dl, p1Offset),
+        equals(0),
+      );
+      expect(
+        PublisherLayoutEngine.resolveSheetIndexForCursor(dl, p2Offset),
+        equals(1),
+      );
+      expect(
+        PublisherLayoutEngine.resolveSheetIndexForCursor(dl, p3Offset),
+        equals(2),
+      );
+      expect(
+        PublisherLayoutEngine.resolveSheetIndexForCursor(dl, markdown.length),
+        equals(2),
+      );
+    });
   });
 }

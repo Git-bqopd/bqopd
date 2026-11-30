@@ -31,6 +31,8 @@ class LayoutBlock {
   final double? width;
   final double? height;
   final double? aspectRatio;
+  final int? sourceStartOffset;
+  final int? sourceEndOffset;
 
   const LayoutBlock({
     required this.type,
@@ -42,6 +44,8 @@ class LayoutBlock {
     this.width,
     this.height,
     this.aspectRatio,
+    this.sourceStartOffset,
+    this.sourceEndOffset,
   });
 }
 
@@ -198,6 +202,8 @@ class PublisherLayoutEngine {
   static List<LayoutBlock> parseMarkdownToBlocks(String rawText) {
     final List<LayoutBlock> blocks = [];
     String currentParagraph = '';
+    int? paragraphStartOffset;
+    int? paragraphEndOffset;
 
     final imageRegex = RegExp(r'^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$', caseSensitive: false);
     final templateRegex = RegExp(r'^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$', caseSensitive: false);
@@ -209,6 +215,11 @@ class PublisherLayoutEngine {
 
     void commitParagraph() {
       final pText = currentParagraph.trim();
+      final int? startOff = paragraphStartOffset;
+      final int? endOff = paragraphEndOffset;
+      currentParagraph = '';
+      paragraphStartOffset = null;
+      paragraphEndOffset = null;
       if (pText.isEmpty) return;
 
       final mImg = imageRegex.firstMatch(pText);
@@ -231,6 +242,8 @@ class PublisherLayoutEngine {
           width: dims['width'],
           height: dims['height'],
           aspectRatio: dims['aspectRatio'],
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       } else if (mTmpl != null) {
         final tNum = int.tryParse(mTmpl.group(1) ?? '1') ?? 1;
@@ -258,66 +271,97 @@ class PublisherLayoutEngine {
           width: dims['width'],
           height: dims['height'],
           aspectRatio: dims['aspectRatio'],
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
         blocks.add(const LayoutBlock(type: LayoutBlockType.columnBreak));
       } else if (mCb != null ||
           pText.toLowerCase() == 'column-break' ||
           pText.toLowerCase() == 'column_break') {
-        blocks.add(const LayoutBlock(type: LayoutBlockType.columnBreak));
+        blocks.add(LayoutBlock(
+          type: LayoutBlockType.columnBreak,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
+        ));
       } else if (mPb != null ||
           pText.toLowerCase() == 'page-break' ||
           pText.toLowerCase() == 'page_break') {
-        blocks.add(const LayoutBlock(type: LayoutBlockType.pageBreak));
+        blocks.add(LayoutBlock(
+          type: LayoutBlockType.pageBreak,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
+        ));
       } else if (mNg != null) {
-        blocks.add(const LayoutBlock(type: LayoutBlockType.noGap));
+        blocks.add(LayoutBlock(
+          type: LayoutBlockType.noGap,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
+        ));
       } else if (hrRegex.hasMatch(pText)) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.horizontalRule,
           raw: pText,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('#### ')) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.h4,
           content: pText.substring(5).trim(),
           raw: pText,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('### ')) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.h3,
           content: pText.substring(4).trim(),
           raw: pText,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('## ')) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.h2,
           content: pText.substring(3).trim(),
           raw: pText,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('# ')) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.h1,
           content: pText.substring(2).trim(),
           raw: pText,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('* ') || pText.startsWith('- ')) {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.bullet,
           content: pText.substring(2).trim(),
           raw: pText,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       } else {
         blocks.add(LayoutBlock(
           type: LayoutBlockType.text,
           content: pText,
           raw: pText,
+          sourceStartOffset: startOff,
+          sourceEndOffset: endOff,
         ));
       }
-
-      currentParagraph = '';
     }
 
     final lines = rawText.split('\n');
+    int lineCursor = 0;
     for (final line in lines) {
+      final int lineStart = lineCursor;
+      final int lineEnd = lineCursor + line.length;
+      lineCursor = lineEnd + 1;
+
       final cleanLine = line.trim();
       if (cleanLine.isEmpty) {
         commitParagraph();
@@ -332,12 +376,17 @@ class PublisherLayoutEngine {
           hrRegex.hasMatch(cleanLine)) {
         commitParagraph();
         currentParagraph = cleanLine;
+        paragraphStartOffset = lineStart;
+        paragraphEndOffset = lineEnd;
         commitParagraph();
       } else {
         if (currentParagraph.isNotEmpty) {
           currentParagraph += ' $cleanLine';
+          paragraphEndOffset = lineEnd;
         } else {
           currentParagraph = cleanLine;
+          paragraphStartOffset = lineStart;
+          paragraphEndOffset = lineEnd;
         }
       }
     }
@@ -354,8 +403,28 @@ class PublisherLayoutEngine {
       fanzineId: 'measure',
       rawMarkdown: rawMarkdown,
       includeChrome: false,
+      includeHtml: false,
     );
     return displayList.pageCount;
+  }
+
+  /// Resolves the 0-based manuscript sheet index in [displayList] that contains
+  /// [cursorOffset] in the raw markdown source string.
+  static int resolveSheetIndexForCursor(
+    PageDisplayList displayList,
+    int cursorOffset,
+  ) {
+    if (displayList.pages.isEmpty) return 0;
+    if (cursorOffset <= 0) return 0;
+
+    for (int i = 0; i < displayList.pages.length; i++) {
+      final meta = displayList.pages[i].metadata;
+      final int? endOff = (meta['sourceEndOffset'] as num?)?.toInt();
+      if (endOff != null && cursorOffset <= endOff) {
+        return i;
+      }
+    }
+    return displayList.pages.length - 1;
   }
 
   /// Typesets continuous [rawMarkdown] across 2000x3200 3-column physical sheets.
@@ -367,6 +436,7 @@ class PublisherLayoutEngine {
     String templateId = 'basic_text',
     int startPageNumber = 1,
     bool includeChrome = true,
+    bool includeHtml = true,
     Map<String, dynamic> metadata = const {},
     Map<String, String>? userHandles,
     Map<String, String>? userNames,
@@ -393,20 +463,37 @@ class PublisherLayoutEngine {
     double currentY = kGridTop;
     final List<String> currentPageTextParts = [];
     int pageSequenceIndex = 0;
+    int? currentPageStartOffset;
+    int? currentPageEndOffset;
+
+    void trackSourceSpan(int? startOff, int? endOff) {
+      if (startOff != null) {
+        currentPageStartOffset = currentPageStartOffset == null
+            ? startOff
+            : math.min(currentPageStartOffset!, startOff);
+      }
+      if (endOff != null) {
+        currentPageEndOffset = currentPageEndOffset == null
+            ? endOff
+            : math.max(currentPageEndOffset!, endOff);
+      }
+    }
 
     void finalizeCurrentPage() {
       final pageNum = startPageNumber + pageSequenceIndex;
       final pageExtractedText = currentPageTextParts.join('\n\n').trim();
 
-      // Pre-bake static HTML per page using TextHtmlRenderer
-      final pageExtractedTextHtml = TextHtmlRenderer.renderToHtml(
-        pageExtractedText,
-        userHandles: userHandles,
-        userNames: userNames,
-        addressMap: addressMap,
-        userHandleResolver: userHandleResolver,
-        addressResolver: addressResolver,
-      );
+      // Pre-bake static HTML per page using TextHtmlRenderer (skipped during fast preview/diff passes)
+      final pageExtractedTextHtml = includeHtml
+          ? TextHtmlRenderer.renderToHtml(
+              pageExtractedText,
+              userHandles: userHandles,
+              userNames: userNames,
+              addressMap: addressMap,
+              userHandleResolver: userHandleResolver,
+              addressResolver: addressResolver,
+            )
+          : '';
 
       resultPages.add(PageLayoutSheet(
         pageNumber: pageNum,
@@ -419,6 +506,10 @@ class PublisherLayoutEngine {
           'columnCount': 3,
           'baselineRowHeight': kRowHeight,
           'rowsPerColumn': 63,
+          if (currentPageStartOffset != null)
+            'sourceStartOffset': currentPageStartOffset,
+          if (currentPageEndOffset != null)
+            'sourceEndOffset': currentPageEndOffset,
         },
       ));
 
@@ -429,6 +520,8 @@ class PublisherLayoutEngine {
       colIndex = 0;
       currentY = kGridTop;
       currentPageTextParts.clear();
+      currentPageStartOffset = null;
+      currentPageEndOffset = null;
     }
 
     void advanceToNextColumn() {
@@ -473,6 +566,7 @@ class PublisherLayoutEngine {
         if (currentY + kRowHeight > kMaxY) {
           advanceToNextColumn();
         }
+        trackSourceSpan(block.sourceStartOffset, block.sourceEndOffset);
         final double x = kColumnsX[colIndex];
         final double ruleY = currentY + (kRowHeight / 2.0);
         activeCommands.add(DrawRuleCommand(
@@ -502,6 +596,7 @@ class PublisherLayoutEngine {
         if (currentY + totalImageBlockHeight > kMaxY) {
           advanceToNextColumn();
         }
+        trackSourceSpan(block.sourceStartOffset, block.sourceEndOffset);
 
         final double x = kColumnsX[colIndex];
         // Bottom-align image flush against the bottom grid line of its displaced rows
@@ -632,6 +727,7 @@ class PublisherLayoutEngine {
           currentY = linesToDraw.isNotEmpty ? captionY + kRowHeight : captionY;
         }
 
+        trackSourceSpan(block.sourceStartOffset, block.sourceEndOffset);
         currentPageTextParts.add('{{TEMPLATE_1: $targetUrl | $caption}}');
         continue;
       }
@@ -697,10 +793,36 @@ class PublisherLayoutEngine {
             if (partialText.isNotEmpty) {
               currentPageTextParts.add(partialText);
             }
+            if (block.sourceStartOffset != null && block.sourceEndOffset != null) {
+              final int spanLen = block.sourceEndOffset! - block.sourceStartOffset!;
+              final double ratio = linesToDraw.isNotEmpty
+                  ? (i / linesToDraw.length).clamp(0.0, 1.0)
+                  : 1.0;
+              final int splitOffset =
+                  block.sourceStartOffset! + (spanLen * ratio).round();
+              currentPageStartOffset ??= block.sourceStartOffset;
+              currentPageEndOffset = splitOffset;
+            }
             currentParagraphRenderedLines.clear();
             didSplitAcrossPage = true;
           }
           advanceToNextColumn();
+        }
+
+        if (i == 0 && !didSplitAcrossPage) {
+          if (block.sourceStartOffset != null) {
+            currentPageStartOffset ??= block.sourceStartOffset;
+          }
+        } else if (didSplitAcrossPage &&
+            currentPageStartOffset == null &&
+            block.sourceStartOffset != null &&
+            block.sourceEndOffset != null) {
+          final int spanLen = block.sourceEndOffset! - block.sourceStartOffset!;
+          final double ratio = linesToDraw.isNotEmpty
+              ? (i / linesToDraw.length).clamp(0.0, 1.0)
+              : 0.0;
+          currentPageStartOffset =
+              block.sourceStartOffset! + (spanLen * ratio).round();
         }
 
         final double x = kColumnsX[colIndex];
@@ -781,9 +903,11 @@ class PublisherLayoutEngine {
           if (remainingText.isNotEmpty) {
             currentPageTextParts.add(remainingText);
           }
+          trackSourceSpan(null, block.sourceEndOffset);
         }
       } else if (block.content.trim().isNotEmpty) {
         currentPageTextParts.add(_formatBlockMarkdown(block.type, block.content));
+        trackSourceSpan(block.sourceStartOffset, block.sourceEndOffset);
       }
     }
 

@@ -9,6 +9,7 @@ import 'fanzine_curator.dart';
 import 'readers/fanzine_grid_renderer.dart';
 import 'readers/fanzine_list_renderer.dart';
 import 'readers/panel_column_renderer.dart';
+import 'panels/manuscript_preview_state.dart';
 import '../repositories/repositories.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/web_utils.dart';
@@ -81,6 +82,9 @@ class _FanzineLayoutState extends State<FanzineLayout> {
   int _panelTargetIndex = 0;
 
   BonusRowType? _activeGlobalPanel;
+  ActiveManuscriptPreview? _activeManuscriptPreview;
+  bool _preferManuscriptEditText = false;
+  bool _autoFocusManuscript = false;
   int? _lastFullyInFrameIndex;
   String? _pendingNewPageImageId;
   bool _isProgrammaticScrolling = false;
@@ -447,7 +451,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
       Future.microtask(() {
         centerElementInContainer(
           'panel-column-scroll-area',
-          'panel-page-${index - 1}',
+          _resolveColumn3CardId(index - 1),
           smooth: true,
         );
       });
@@ -457,11 +461,19 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     index == 0 ? 'fanzine-header' : 'reader-page-${index - 1}';
     scrollToElement(targetId, block: 'center', smooth: true);
 
-    if (_viewMode != FanzineViewMode.single || _listTargetIndex != index) {
+    if (_viewMode != FanzineViewMode.single ||
+        _listTargetIndex != index ||
+        _panelTargetIndex != index) {
       setState(() {
         _listTargetIndex = index;
         _panelTargetIndex = index;
         _viewMode = FanzineViewMode.single;
+        if (_activeManuscriptPreview != null &&
+            index > 0 &&
+            index - 1 < component.pages.length &&
+            component.pages[index - 1]['flowSource'] != 'manuscript') {
+          _activeManuscriptPreview = null;
+        }
       });
     }
   }
@@ -473,16 +485,111 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     });
   }
 
+  String _resolveColumn3CardId(int pageIndex) {
+    if ((_activeGlobalPanel == BonusRowType.editText ||
+            _activeGlobalPanel == BonusRowType.linkedText ||
+            _activeGlobalPanel == BonusRowType.newPage) &&
+        pageIndex >= 0 &&
+        pageIndex < component.pages.length) {
+      final page = component.pages[pageIndex];
+      if (page['flowSource'] == 'manuscript') {
+        final imageId = (page['imageId'] ?? '').toString();
+        final stats = imageId.isNotEmpty ? _liveImageStats[imageId] : null;
+        final rawOrigin =
+            (page['originFolioId'] ?? stats?['originFolioId'] ?? '')
+                .toString()
+                .trim();
+        final resolvedFolioId =
+            rawOrigin.isNotEmpty ? rawOrigin : component.frefFanzineId;
+        return 'panel-folio-$resolvedFolioId';
+      }
+    }
+    return 'panel-page-$pageIndex';
+  }
+
+  void _handleOpenManuscriptEditor() {
+    int firstManuscriptIdx = component.pages.indexWhere(
+      (p) => p['flowSource'] == 'manuscript',
+    );
+    final int nextTarget =
+        firstManuscriptIdx != -1 ? firstManuscriptIdx + 1 : _panelTargetIndex;
+
+    setState(() {
+      _viewMode = FanzineViewMode.single;
+      _preferManuscriptEditText = true;
+      _autoFocusManuscript = true;
+      _activeGlobalPanel = BonusRowType.editText;
+      if (nextTarget > 0) {
+        _listTargetIndex = nextTarget;
+        _panelTargetIndex = nextTarget;
+      }
+    });
+
+    Future.delayed(const Duration(milliseconds: 80), () {
+      if (!mounted) return;
+      final String folioId = component.frefFanzineId;
+      scrollElementToTopOfContainer(
+        'panel-column-scroll-area',
+        'panel-folio-$folioId',
+        smooth: true,
+        offset: 16.0,
+      );
+      focusFirstVisibleElementByIds([
+        'manuscript-editor-col-textarea-grp_0_$folioId',
+        'manuscript-editor-col-textarea-$folioId',
+      ]);
+    });
+  }
+
+  void _handlePreviewManuscriptSheet(ActiveManuscriptPreview preview) {
+    setState(() {
+      _activeManuscriptPreview = preview;
+      if (preview.targetPageIndex != null) {
+        final int listIndex = preview.targetPageIndex! + 1;
+        _listTargetIndex = listIndex;
+        _panelTargetIndex = listIndex;
+        _lastFullyInFrameIndex = listIndex;
+      }
+    });
+
+    Future.microtask(() {
+      if (!mounted) return;
+      if (preview.targetPageIndex != null) {
+        scrollToElement(
+          'reader-page-${preview.targetPageIndex}',
+          block: 'center',
+          smooth: true,
+        );
+        _syncColumn1(preview.targetPageIndex! + 1, component.pages.length + 1);
+      } else {
+        scrollToElement(
+          'reader-draft-preview',
+          block: 'center',
+          smooth: true,
+        );
+      }
+    });
+  }
+
+  void _clearManuscriptPreview() {
+    if (_activeManuscriptPreview != null) {
+      setState(() => _activeManuscriptPreview = null);
+    }
+  }
+
   void _handleTogglePanel(BonusRowType type, int pageIndex) {
     final int listIndex = pageIndex + 1;
     final bool isSamePanelAndTarget =
-    (_activeGlobalPanel == type && _panelTargetIndex == listIndex);
+        (_activeGlobalPanel == type && _panelTargetIndex == listIndex);
 
     _recordPageView(pageIndex, ViewType.list);
 
     if (isSamePanelAndTarget) {
       setState(() {
         _activeGlobalPanel = null;
+        _activeManuscriptPreview = null;
+        _preferManuscriptEditText = false;
+        _autoFocusManuscript = false;
       });
       return;
     }
@@ -500,6 +607,11 @@ class _FanzineLayoutState extends State<FanzineLayout> {
 
     setState(() {
       _activeGlobalPanel = type;
+      _autoFocusManuscript = false;
+      if (type != BonusRowType.editText &&
+          type != BonusRowType.manuscriptEditor) {
+        _activeManuscriptPreview = null;
+      }
       _listTargetIndex = listIndex;
       _panelTargetIndex = listIndex;
     });
@@ -514,7 +626,7 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     Future.microtask(() {
       scrollElementToTopOfContainer(
         'panel-column-scroll-area',
-        'panel-page-$pageIndex',
+        _resolveColumn3CardId(pageIndex),
         smooth: true,
         offset: 16.0,
       );
@@ -648,11 +760,17 @@ class _FanzineLayoutState extends State<FanzineLayout> {
     setState(() {
       _listTargetIndex = listIndex;
       _panelTargetIndex = listIndex;
+      if (_activeManuscriptPreview != null &&
+          pageIndex >= 0 &&
+          pageIndex < component.pages.length &&
+          component.pages[pageIndex]['flowSource'] != 'manuscript') {
+        _activeManuscriptPreview = null;
+      }
     });
 
     centerElementInContainer(
       'panel-column-scroll-area',
-      'panel-page-$pageIndex',
+      _resolveColumn3CardId(pageIndex),
       smooth: true,
     );
 
@@ -736,6 +854,38 @@ class _FanzineLayoutState extends State<FanzineLayout> {
         authBloc: activeListHeader.authBloc,
         isColumn1Open: isColumn1Open,
         showBottomBar: true,
+        key: activeListHeader.key,
+      );
+    } else if (activeListHeader is FanzineEditor) {
+      activeListHeader = FanzineEditor(
+        frefFanzineId: activeListHeader.frefFanzineId,
+        shortCode: activeListHeader.shortCode,
+        fanzineData: activeListHeader.fanzineData,
+        creatorProfiles: activeListHeader.creatorProfiles,
+        imageStats: activeListHeader.imageStats,
+        pageStructure: activeListHeader.pageStructure,
+        authState: activeListHeader.authState,
+        authBloc: activeListHeader.authBloc,
+        twoPage: activeListHeader.twoPage,
+        onTwoPageChanged: activeListHeader.onTwoPageChanged,
+        onOpenManuscriptEditor:
+            activeListHeader.onOpenManuscriptEditor ?? _handleOpenManuscriptEditor,
+        key: activeListHeader.key,
+      );
+    } else if (activeListHeader is FanzineCurator) {
+      activeListHeader = FanzineCurator(
+        frefFanzineId: activeListHeader.frefFanzineId,
+        shortCode: activeListHeader.shortCode,
+        fanzineData: activeListHeader.fanzineData,
+        creatorProfiles: activeListHeader.creatorProfiles,
+        imageStats: activeListHeader.imageStats,
+        pageStructure: activeListHeader.pageStructure,
+        authState: activeListHeader.authState,
+        authBloc: activeListHeader.authBloc,
+        twoPage: activeListHeader.twoPage,
+        onTwoPageChanged: activeListHeader.onTwoPageChanged,
+        onOpenManuscriptEditor:
+            activeListHeader.onOpenManuscriptEditor ?? _handleOpenManuscriptEditor,
         key: activeListHeader.key,
       );
     }
@@ -861,6 +1011,8 @@ class _FanzineLayoutState extends State<FanzineLayout> {
                 isEditingMode: component.isEditingMode,
                 activeScope: component.activeScope,
                 onNewPageInserted: _handleNewPageInserted,
+                activeManuscriptPreview: _activeManuscriptPreview,
+                onCloseManuscriptPreview: _clearManuscriptPreview,
               )
             ],
           ),
@@ -892,7 +1044,17 @@ class _FanzineLayoutState extends State<FanzineLayout> {
                 socialButtonVisibility: _socialButtonVisibility,
                 onToggleSocialButtonVisibility: _toggleSocialButtonVisibility,
                 onNewPageInserted: _handleNewPageInserted,
-                onClose: () => setState(() => _activeGlobalPanel = null),
+                activeManuscriptPreview: _activeManuscriptPreview,
+                onPreviewManuscriptSheet: _handlePreviewManuscriptSheet,
+                onClearManuscriptPreview: _clearManuscriptPreview,
+                preferManuscriptEditText: _preferManuscriptEditText,
+                autoFocusManuscript: _autoFocusManuscript,
+                onClose: () => setState(() {
+                  _activeGlobalPanel = null;
+                  _activeManuscriptPreview = null;
+                  _preferManuscriptEditText = false;
+                  _autoFocusManuscript = false;
+                }),
               )
             ],
           )
