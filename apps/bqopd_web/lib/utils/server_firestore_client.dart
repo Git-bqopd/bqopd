@@ -494,7 +494,42 @@ class ServerFirestoreClient {
     return profiles;
   }
 
+  static final RegExp _staticOrProbeExtensionRe = RegExp(
+    r'\.(?:ico|png|jpe?g|gif|webp|svg|bmp|tiff?|txt|xml|json|js|mjs|css|map|html?|php|asp|aspx|jsp|cgi|env|ini|conf|log|sql|bak|old|swp|yml|yaml|toml|lock|md|woff2?|ttf|otf|eot|pdf|zip|gz|tar|rar|glb)$',
+    caseSensitive: false,
+  );
+
+  static const Set<String> _knownProbeSlugs = {
+    'wp-login',
+    'wp-admin',
+    'xmlrpc',
+    'phpmyadmin',
+    'adminer',
+    'apple-touch-icon-precomposed',
+  };
+
+  /// Returns `true` when [rawCode] looks like a browser asset miss (e.g.
+  /// `favicon.ico`, `robots.txt`) or automated scanner probe (`.env`,
+  /// `wp-login.php`), so [resolveFullPayload] can short-circuit before
+  /// issuing Firestore REST or JS SDK queries.
+  static bool isStaticAssetOrProbe(String rawCode) {
+    final String clean;
+    try {
+      clean = Uri.decodeComponent(rawCode).trim();
+    } catch (_) {
+      return true;
+    }
+    if (clean.isEmpty) return true;
+    if (clean.startsWith('.')) return true;
+    if (_staticOrProbeExtensionRe.hasMatch(clean)) return true;
+    if (_knownProbeSlugs.contains(clean.toLowerCase())) return true;
+    return false;
+  }
+
   static Future<Map<String, dynamic>> resolveFullPayload(String code) async {
+    if (isStaticAssetOrProbe(code)) {
+      return {'status': "Link '$code' not found."};
+    }
     print(
         '[PAYLOAD RESOLVER] Beginning payload resolution for path code: "$code"');
     if (kIsWeb) {

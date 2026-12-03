@@ -9,6 +9,11 @@ void main() {
     // Sets <base href="/"> which is required for the Jaspr Router to parse URLs correctly
     base: '/',
     head: [
+      meta(name: 'viewport', content: 'width=device-width, initial-scale=1.0'),
+      link(href: 'favicon.ico', rel: 'icon', attributes: {'type': 'image/x-icon'}),
+      link(href: 'favicon-32x32.png', rel: 'icon', attributes: {'type': 'image/png', 'sizes': '32x32'}),
+      link(href: 'favicon-16x16.png', rel: 'icon', attributes: {'type': 'image/png', 'sizes': '16x16'}),
+      link(href: 'apple-touch-icon.png', rel: 'apple-touch-icon', attributes: {'sizes': '180x180'}),
       link(href: 'styles.css', rel: 'stylesheet'),
       link(href: 'https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200', rel: 'stylesheet'),
       // Google Fonts Preconnect and Stylesheet for Anton and Arimo
