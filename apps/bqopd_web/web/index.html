@@ -30,6 +30,7 @@
 
     <!-- Core Firebase SDK Compat libraries (Storage, Functions & Google Maps Places are lazy-loaded on demand) -->
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
@@ -42,6 +43,11 @@
           storageBucket: "bqopd-9ce06.appspot.com",
           messagingSenderId: "17060476719",
           appId: "1:17060476719:web:9c7e201c50938561e2d3da"
+        };
+        window.bqopdAppCheckConfig = window.bqopdAppCheckConfig || {
+          siteKey: "",
+          provider: "recaptcha_enterprise",
+          isTokenAutoRefreshEnabled: true
         };
         if (!firebase.apps.length) {
           firebase.initializeApp(window.firebaseConfig);

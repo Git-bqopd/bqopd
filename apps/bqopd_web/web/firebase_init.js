@@ -13,6 +13,68 @@ if (!firebase.apps.length) {
   firebase.initializeApp(window.firebaseConfig);
 }
 
+(function initFirebaseAppCheck() {
+  if (typeof window === 'undefined' || typeof firebase === 'undefined') return;
+  if (window.__bqopdAppCheckInitialized) return;
+  var cfg = window.bqopdAppCheckConfig || {};
+  var siteKey = (cfg.siteKey || '').trim();
+  if (!siteKey) return;
+  if (typeof firebase.appCheck !== 'function') return;
+
+  function activateAppCheck() {
+    if (window.__bqopdAppCheckInitialized || !document.body) return;
+    try {
+      var host = (window.location && window.location.hostname) || '';
+      if (host === 'localhost' || host === '127.0.0.1') {
+        var storedDebug = null;
+        try {
+          storedDebug = window.localStorage && window.localStorage.getItem('bqopd_appcheck_debug_token');
+        } catch (_) {}
+        if (storedDebug) {
+          self.FIREBASE_APPCHECK_DEBUG_TOKEN = storedDebug === 'true' ? true : storedDebug;
+        }
+      }
+
+      var providerName = (cfg.provider || 'recaptcha_enterprise').toLowerCase();
+      var autoRefresh = cfg.isTokenAutoRefreshEnabled !== false;
+      var providerOrKey = siteKey;
+      if (
+        providerName === 'recaptcha_enterprise' &&
+        firebase.appCheck.ReCaptchaEnterpriseProvider
+      ) {
+        providerOrKey = new firebase.appCheck.ReCaptchaEnterpriseProvider(siteKey);
+      } else if (
+        providerName === 'recaptcha_v3' &&
+        firebase.appCheck.ReCaptchaV3Provider
+      ) {
+        providerOrKey = new firebase.appCheck.ReCaptchaV3Provider(siteKey);
+      }
+
+      firebase.appCheck().activate(providerOrKey, autoRefresh);
+      window.__bqopdAppCheckInitialized = true;
+    } catch (err) {
+      console.warn('[AppCheck] Activation warning:', err);
+    }
+  }
+
+  function scheduleActivate() {
+    setTimeout(activateAppCheck, 50);
+  }
+
+  // Wait until after DOMContentLoaded (which fires strictly after deferred
+  // `main.dart.js` finishes Jaspr's initial `document.body` hydration cleanup,
+  // preventing Jaspr from deleting App Check's hidden reCAPTCHA container div).
+  if (document.readyState === 'complete') {
+    scheduleActivate();
+  } else if (document.readyState === 'interactive') {
+    scheduleActivate();
+    window.addEventListener('load', activateAppCheck, { once: true });
+  } else {
+    document.addEventListener('DOMContentLoaded', scheduleActivate, { once: true });
+    window.addEventListener('load', activateAppCheck, { once: true });
+  }
+})();
+
 var db = firebase.firestore();
 var storage = (typeof firebase.storage === 'function') ? firebase.storage() : null;
 var functions = (typeof firebase.functions === 'function') ? firebase.functions() : null;

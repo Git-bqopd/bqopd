@@ -1,9 +1,21 @@
+import 'dart:convert';
 import 'package:jaspr/server.dart';
 import 'package:jaspr/dom.dart';
 import 'app.dart';
+import 'utils/server_env.dart';
 
 void main() {
   Jaspr.initializeApp();
+  final String appCheckSiteKey =
+      getServerEnvVar('APP_CHECK_RECAPTCHA_SITE_KEY') ?? '';
+  final String appCheckProvider =
+      getServerEnvVar('APP_CHECK_PROVIDER') ?? 'recaptcha_enterprise';
+  final String appCheckConfigJson = jsonEncode({
+    'siteKey': appCheckSiteKey,
+    'provider': appCheckProvider,
+    'isTokenAutoRefreshEnabled': true,
+  });
+
   runApp(Document(
     title: 'bqopd',
     // Sets <base href="/"> which is required for the Jaspr Router to parse URLs correctly
@@ -34,6 +46,7 @@ void main() {
       '''),
       // Core Firebase SDK Compat libraries (Storage, Functions & Google Maps Places are lazy-loaded on demand)
       script(src: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js'),
+      script(src: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check-compat.js'),
       script(src: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js'),
       script(src: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js'),
       // Initialize Firebase and assign configuration directly to window namespace
@@ -47,6 +60,7 @@ void main() {
             messagingSenderId: "17060476719",
             appId: "1:17060476719:web:9c7e201c50938561e2d3da"
           };
+          window.bqopdAppCheckConfig = $appCheckConfigJson;
           if (!firebase.apps.length) {
             firebase.initializeApp(window.firebaseConfig);
           }
