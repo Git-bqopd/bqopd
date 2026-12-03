@@ -2406,13 +2406,15 @@ class AddressRadiusLetters {
           final listBytes = base64Decode(coverData['list'] as String);
           final gridBytes = base64Decode(coverData['grid'] as String);
 
+          final coverImageId = 'map_cover_${fanzineId}_1';
+          final String coverStoragePrefix =
+              'uploads/$ownerUserId/folio_assets/$fanzineId/$coverImageId';
           final coverUrls = await Future.wait([
-            stUpload('fanzines/$fanzineId/page_1.webp', origBytes, 'image/webp'),
-            stUpload('fanzines/$fanzineId/page_1_list.webp', listBytes, 'image/webp'),
-            stUpload('fanzines/$fanzineId/page_1_grid.webp', gridBytes, 'image/webp'),
+            stUpload('$coverStoragePrefix/original.webp', origBytes, 'image/webp'),
+            stUpload('$coverStoragePrefix/list.webp', listBytes, 'image/webp'),
+            stUpload('$coverStoragePrefix/grid.webp', gridBytes, 'image/webp'),
           ]);
           coverImageUrl = coverUrls[0];
-          final coverImageId = 'map_cover_${fanzineId}_1';
 
           final coverMetadata = {
             'uid': ownerUserId,
