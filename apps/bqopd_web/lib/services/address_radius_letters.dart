@@ -2421,6 +2421,7 @@ class AddressRadiusLetters {
             'uploaderId': ownerUserId,
             'type': 'template',
             'templateId': 'map_cover',
+            'status': 'draft',
             'title': 'Map Cover',
             'isGenerated': true,
             'width': 2000,

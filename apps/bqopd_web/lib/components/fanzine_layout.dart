@@ -354,68 +354,83 @@ class _FanzineLayoutState extends State<FanzineLayout> {
 
     final Set<String> coveredByMainQuery = {};
 
-    // Single batched query covering all images linked to this fanzine
-    _fanzineImagesSub = fsListenQuery(
-      'images',
-      'usedInFanzines',
-      'array-contains',
-      jsonEncode(fzId),
-      '',
-      false,
-          (String jsonStr) {
-        try {
-          final List decoded = jsonDecode(jsonStr) as List;
-          final updated = Map<String, Map<String, dynamic>>.from(_liveImageStats);
-          bool changed = false;
-
-          for (final item in decoded) {
-            if (item is! Map) continue;
-            final String imgId = (item['id'] ?? '').toString();
-            final rawData = item['data'];
-            if (imgId.isEmpty || rawData is! Map) continue;
-
-            coveredByMainQuery.add(imgId);
-            final data = Map<String, dynamic>.from(rawData);
-            final existing = updated[imgId] ?? const <String, dynamic>{};
-            updated[imgId] = {...existing, ...data};
-            changed = true;
-          }
-
-          if (changed && mounted) {
-            setState(() {
-              _liveImageStats = updated;
-            });
-          }
-
-          // Attach fallback listeners only for any page imageIds missing `usedInFanzines`
-          for (final missingId in pageImageIds.difference(coveredByMainQuery)) {
-            if (!_fallbackImageSubs.containsKey(missingId)) {
-              _fallbackImageSubs[missingId] =
-                  fsListenDoc('images/$missingId', (String docStr) {
-                    try {
-                      final doc = jsonDecode(docStr) as Map<String, dynamic>;
-                      if (doc['exists'] == true && mounted) {
-                        final rawData = doc['data'];
-                        if (rawData is Map) {
-                          final data = Map<String, dynamic>.from(rawData);
-                          setState(() {
-                            final next =
+    void attachFallbackListeners() {
+      for (final missingId in pageImageIds.difference(coveredByMainQuery)) {
+        if (!_fallbackImageSubs.containsKey(missingId)) {
+          _fallbackImageSubs[missingId] =
+              fsListenDoc('images/$missingId', (String docStr) {
+                try {
+                  final doc = jsonDecode(docStr) as Map<String, dynamic>;
+                  if (doc['exists'] == true && mounted) {
+                    final rawData = doc['data'];
+                    if (rawData is Map) {
+                      final data = Map<String, dynamic>.from(rawData);
+                      setState(() {
+                        final next =
                             Map<String, Map<String, dynamic>>.from(_liveImageStats);
-                            final existing = next[missingId] ?? const <String, dynamic>{};
-                            next[missingId] = {...existing, ...data};
-                            _liveImageStats = next;
-                          });
-                        }
-                      }
-                    } catch (_) {}
-                  });
-            }
-          }
-        } catch (e) {
-          print('[FanzineLayout] Error parsing live image stats: $e');
+                        final existing = next[missingId] ?? const <String, dynamic>{};
+                        next[missingId] = {...existing, ...data};
+                        _liveImageStats = next;
+                      });
+                    }
+                  }
+                } catch (_) {}
+              });
         }
-      },
-    );
+      }
+    }
+
+    void handleQuerySnapshot(String jsonStr) {
+      try {
+        final List decoded = jsonDecode(jsonStr) as List;
+        final updated = Map<String, Map<String, dynamic>>.from(_liveImageStats);
+        bool changed = false;
+
+        for (final item in decoded) {
+          if (item is! Map) continue;
+          final String imgId = (item['id'] ?? '').toString();
+          final rawData = item['data'];
+          if (imgId.isEmpty || rawData is! Map) continue;
+
+          coveredByMainQuery.add(imgId);
+          final data = Map<String, dynamic>.from(rawData);
+          final existing = updated[imgId] ?? const <String, dynamic>{};
+          updated[imgId] = {...existing, ...data};
+          changed = true;
+        }
+
+        if (changed && mounted) {
+          setState(() {
+            _liveImageStats = updated;
+          });
+        }
+
+        attachFallbackListeners();
+      } catch (e) {
+        print('[FanzineLayout] Error parsing live image stats: $e');
+      }
+    }
+
+    // In public reader mode, scope the `images` query to `status == 'published'`
+    // so Firestore Security Rules permit signed-out guests and non-staff readers.
+    // Falls back cleanly to per-document listeners if the index isn't built yet.
+    if (!component.isEditingMode) {
+      _fanzineImagesSub = fsListenPublishedFanzineImages(
+        fzId,
+        handleQuerySnapshot,
+        onError: (_) => attachFallbackListeners(),
+      );
+    } else {
+      _fanzineImagesSub = fsListenQuery(
+        'images',
+        'usedInFanzines',
+        'array-contains',
+        jsonEncode(fzId),
+        '',
+        false,
+        handleQuerySnapshot,
+      );
+    }
   }
 
   void _stopLiveImageStatsListeners() {

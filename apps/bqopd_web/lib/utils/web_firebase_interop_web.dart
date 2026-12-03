@@ -124,8 +124,7 @@ window.renderMapCoverPage = async (configJson) => {
             zoom: zoom,
             width: 400,
             height: 640,
-            scale: 2,
-            api_key: apiKey
+            scale: 2
         });
         if (fnResult && fnResult.data && fnResult.data.status === 'success' && fnResult.data.data_url) {
             await new Promise((resolve) => {
@@ -1426,6 +1425,25 @@ FirebaseSubscription fsListenDoc(String path, void Function(String) callback) {
   final jsFunc = _fsListenDoc(
     path.toJS,
     ((JSString str) => callback(str.toDart)).toJS,
+  );
+  return WebSubscription(jsFunc);
+}
+
+@JS('fsListenPublishedFanzineImages')
+external JSFunction _fsListenPublishedFanzineImages(
+  JSString fanzineId,
+  JSFunction callback,
+  JSFunction? onError,
+);
+FirebaseSubscription fsListenPublishedFanzineImages(
+  String fanzineId,
+  void Function(String) callback, {
+  void Function(String)? onError,
+}) {
+  final jsFunc = _fsListenPublishedFanzineImages(
+    fanzineId.toJS,
+    ((JSString str) => callback(str.toDart)).toJS,
+    onError == null ? null : ((JSString err) => onError(err.toDart)).toJS,
   );
   return WebSubscription(jsFunc);
 }

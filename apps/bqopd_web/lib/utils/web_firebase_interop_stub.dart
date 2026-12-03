@@ -103,6 +103,13 @@ FirebaseSubscription fsListenQuery(
     ) =>
     StubSubscription();
 
+FirebaseSubscription fsListenPublishedFanzineImages(
+    String fanzineId,
+    void Function(String) dartCallback, {
+    void Function(String)? onError,
+    }) =>
+    StubSubscription();
+
 Future<String> fsQuery(
     String path,
     String field,

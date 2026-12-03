@@ -631,6 +631,29 @@ window.fsListenQuery = function(path, field, op, valueJson, orderBy, desc, dartC
   return unsub;
 };
 
+window.fsListenPublishedFanzineImages = function(fanzineId, dartCallback, onErrorCallback) {
+  let q = db.collection('images')
+    .where('usedInFanzines', 'array-contains', fanzineId)
+    .where('status', '==', 'published');
+  var unsub = q.onSnapshot(
+    function(s) {
+      let docs = s.docs.map(function(d) {
+        return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+      });
+      dartCallback(JSON.stringify(docs));
+    },
+    function(err) {
+      if (typeof onErrorCallback === 'function') {
+        onErrorCallback(err && err.message ? err.message : String(err));
+      } else {
+        console.warn("fsListenPublishedFanzineImages fallback:", err);
+      }
+    }
+  );
+  unsub.callAsFunction = unsub;
+  return unsub;
+};
+
 window.fsUpdateDoc = function(path, dataStr) {
   return db.doc(path).update(parseFirebaseOps(JSON.parse(dataStr))).catch(function(err) {
     console.error("fsUpdateDoc error:", err);
@@ -1853,9 +1876,6 @@ window.renderMapCoverPage = async (configJson) => {
       height: 640,
       scale: 2
     };
-    if (apiKey) {
-      fnPayload.api_key = apiKey;
-    }
     const fns = await window.ensureFirebaseFunctions();
     const fnResult = await fns.httpsCallable('fetch_static_map', { timeout: 60000 })(fnPayload);
     if (fnResult && fnResult.data && fnResult.data.status === 'success' && fnResult.data.data_url) {

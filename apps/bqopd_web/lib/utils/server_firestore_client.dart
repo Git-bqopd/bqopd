@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:jaspr/jaspr.dart';
+import 'server_env.dart';
 import 'web_firebase_interop.dart';
 import 'firebase_mocks.dart';
 import 'unsaved_fanzine_registry.dart';
@@ -11,11 +12,26 @@ import 'unsaved_fanzine_registry.dart';
 class ServerFirestoreClient {
   static const String projectId = 'bqopd-9ce06';
 
-  // Environment-driven Web API key configured via --dart-define or runtime container parameters
-  static const String apiKey = String.fromEnvironment(
+  static const String _compileTimeApiKey = String.fromEnvironment(
     'FIREBASE_WEB_API_KEY',
     defaultValue: 'AIzaSyAKrrl8l8A-3RDzaI04qgp99-vpeMLMR_g',
   );
+
+  /// Resolves the Firestore REST API key for server-side pre-rendering.
+  ///
+  /// Precedence:
+  /// 1. Runtime `SERVER_FIREBASE_API_KEY` env var on Cloud Run (recommended once
+  ///    the public browser key is HTTP-referrer-restricted)
+  /// 2. Runtime `FIREBASE_WEB_API_KEY` env var on Cloud Run
+  /// 3. Compile-time `--dart-define=FIREBASE_WEB_API_KEY=...` or default fallback
+  static String resolveApiKey({String? Function(String name)? envLookup}) {
+    final lookup = envLookup ?? getServerEnvVar;
+    return lookup('SERVER_FIREBASE_API_KEY') ??
+        lookup('FIREBASE_WEB_API_KEY') ??
+        _compileTimeApiKey;
+  }
+
+  static String get apiKey => resolveApiKey();
 
   static const String baseUrl =
       'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents';
