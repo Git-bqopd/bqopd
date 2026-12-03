@@ -31,27 +31,47 @@ class WebUserRepository implements IUserRepository {
 
   /// Merges the private `Users/{uid}` document with the authoritative `roles/{uid}`
   /// Firestore mirror and Firebase Auth custom claims (`tokenClaims`).
+  ///
+  /// Never trusts self-asserted role fields (`admin`, `isAdmin`, `role`, `roles`, etc.)
+  /// stored on `Users/{uid}`—capability roles come exclusively from `roles/{uid}`
+  /// (written only by the `set_user_roles` Admin SDK Cloud Function) or Auth `tokenClaims`.
   static Map<String, dynamic> mergeAccountWithRoles(
     Map<String, dynamic>? userData,
     Map<String, dynamic>? rolesData, [
     Map<String, dynamic>? tokenClaims,
   ]) {
     final merged = <String, dynamic>{...?userData};
-    final rawRoles = List<String>.from(merged['roles'] ?? const <String>[]);
-    final legacyRole = (merged['role'] ?? 'user').toString();
 
-    final effectiveClaims = <String, bool>{};
-    for (final key in _capabilityRoleKeys) {
-      if (rolesData != null && rolesData.containsKey(key)) {
-        effectiveClaims[key] = rolesData[key] == true;
-      } else if (tokenClaims != null && tokenClaims.containsKey(key)) {
-        effectiveClaims[key] = tokenClaims[key] == true;
-      }
+    // Strip any untrusted client-writable role fields from Users/{uid}
+    for (final untrustedKey in const [
+      'admin',
+      'isAdmin',
+      'moderator',
+      'isModerator',
+      'curator',
+      'isCurator',
+      'isCuratorRole',
+      'terminalGM',
+      'isTerminalGM',
+      'Editor',
+      'roles',
+    ]) {
+      merged.remove(untrustedKey);
     }
+    merged['role'] = 'user';
 
-    for (final entry in effectiveClaims.entries) {
-      final key = entry.key;
-      final enabled = entry.value;
+    final rawRoles = <String>[];
+
+    for (final key in _capabilityRoleKeys) {
+      final bool enabled;
+      if (rolesData != null && rolesData.containsKey(key)) {
+        enabled = rolesData[key] == true;
+      } else if (tokenClaims != null) {
+        enabled = tokenClaims[key] == true;
+      } else {
+        enabled = false;
+      }
+
       merged[key] = enabled;
 
       if (key == 'admin') {
@@ -66,16 +86,18 @@ class WebUserRepository implements IUserRepository {
       }
 
       if (enabled) {
-        if (!rawRoles.contains(key)) rawRoles.add(key);
-      } else {
-        rawRoles.remove(key);
-        if (legacyRole == key) {
-          merged['role'] = 'user';
-        }
+        rawRoles.add(key);
       }
     }
 
     merged['roles'] = rawRoles;
+    if (merged['isAdmin'] == true) {
+      merged['role'] = 'admin';
+    } else if (merged['isModerator'] == true) {
+      merged['role'] = 'moderator';
+    } else if (merged['isCuratorRole'] == true) {
+      merged['role'] = 'curator';
+    }
     return merged;
   }
 

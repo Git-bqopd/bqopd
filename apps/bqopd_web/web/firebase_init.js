@@ -192,10 +192,9 @@ window.registerWithFirebase = function(email, password, username) {
       updatedAt: serverNow
     });
 
-    // 2. Lowercase handle lookup document
+    // 2. Lowercase handle lookup document (never store PII like email in public lookup docs)
     batch.set(db.collection('usernames').doc(cleanHandle), {
       uid: user.uid,
-      email: user.email,
       isManaged: false,
       createdAt: serverNow,
       updatedAt: serverNow
@@ -477,11 +476,10 @@ window.claimHandleWithFirebase = function(username, displayName, photoUrl) {
     }
     batch.set(db.collection('Users').doc(user.uid), userPayload, { merge: true });
 
-    // 2. Lowercase handle lookup document
+    // 2. Lowercase handle lookup document (never store PII like email in public lookup docs)
     if (!usernameSnap.exists) {
       batch.set(db.collection('usernames').doc(cleanHandle), {
         uid: user.uid,
-        email: user.email || '',
         isManaged: false,
         createdAt: serverNow,
         updatedAt: serverNow

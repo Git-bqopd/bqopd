@@ -39,7 +39,6 @@ class FirebaseAuthRepository implements IAuthRepository {
       });
       await _db.collection('usernames').doc(username.toLowerCase()).set({
         'uid': cred.user!.uid,
-        'email': email,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     }

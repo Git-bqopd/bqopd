@@ -471,11 +471,24 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
 
     if (!hasAccess && uid != null) {
       try {
-        final profRes = await fsGetDoc('profiles/$uid');
-        final profDoc = jsonDecode(profRes);
-        if (profDoc['exists'] == true) {
-          final pData = profDoc['data'] as Map<String, dynamic>? ?? {};
-          if (pData['isCurator'] == true || pData['isAdmin'] == true) {
+        final claims = await getAuthClaims();
+        if (claims['curator'] == true ||
+            claims['admin'] == true ||
+            claims['moderator'] == true) {
+          hasAccess = true;
+        }
+      } catch (_) {}
+    }
+
+    if (!hasAccess && uid != null) {
+      try {
+        final roleRes = await fsGetDoc('roles/$uid');
+        final roleDoc = jsonDecode(roleRes);
+        if (roleDoc['exists'] == true) {
+          final rData = roleDoc['data'] as Map<String, dynamic>? ?? {};
+          if (rData['curator'] == true ||
+              rData['admin'] == true ||
+              rData['moderator'] == true) {
             hasAccess = true;
           }
         }
@@ -1399,11 +1412,24 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
 
     if (!hasAccess && uid != null) {
       try {
-        final profRes = await fsGetDoc('profiles/$uid');
-        final profDoc = jsonDecode(profRes);
-        if (profDoc['exists'] == true) {
-          final pData = profDoc['data'] as Map<String, dynamic>? ?? {};
-          if (pData['isCurator'] == true || pData['isAdmin'] == true) {
+        final claims = await getAuthClaims();
+        if (claims['curator'] == true ||
+            claims['admin'] == true ||
+            claims['moderator'] == true) {
+          hasAccess = true;
+        }
+      } catch (_) {}
+    }
+
+    if (!hasAccess && uid != null) {
+      try {
+        final roleRes = await fsGetDoc('roles/$uid');
+        final roleDoc = jsonDecode(roleRes);
+        if (roleDoc['exists'] == true) {
+          final rData = roleDoc['data'] as Map<String, dynamic>? ?? {};
+          if (rData['curator'] == true ||
+              rData['admin'] == true ||
+              rData['moderator'] == true) {
             hasAccess = true;
           }
         }
