@@ -36,9 +36,26 @@ class ServerFirestoreClient {
   static const String baseUrl =
       'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents';
 
+  static const Duration requestTimeout = Duration(seconds: 6);
+  static final http.Client _sharedClient = http.Client();
+
+  static bool get verboseLogging =>
+      const bool.fromEnvironment('BQOPD_VERBOSE_LOGS', defaultValue: false) ||
+      (getServerEnvVar('BQOPD_VERBOSE_SSR_LOGS') == 'true');
+
+  static void _logVerbose(String message) {
+    if (verboseLogging) {
+      print(message);
+    }
+  }
+
   /// Generates the standard public API parameter list.
-  static String _getQueryString() {
-    return '?key=$apiKey';
+  static String _getQueryString({Map<String, String>? extraParams}) {
+    final params = <String, String>{
+      if (extraParams != null) ...extraParams,
+      'key': apiKey,
+    };
+    return '?${Uri(queryParameters: params).query}';
   }
 
   static String? parseDateString(dynamic val) {
@@ -166,13 +183,17 @@ class ServerFirestoreClient {
         MapEntry(key, _decodeValue(value as Map<String, dynamic>)));
   }
 
-  static Future<Map<String, dynamic>?> getDocument(String path) async {
+  static Future<Map<String, dynamic>?> getDocument(
+    String path, {
+    http.Client? client,
+  }) async {
     final stopwatch = Stopwatch()..start();
+    final httpClient = client ?? _sharedClient;
     try {
       final url = Uri.parse('$baseUrl/$path${_getQueryString()}');
-      final response = await http.get(url);
+      final response = await httpClient.get(url).timeout(requestTimeout);
       stopwatch.stop();
-      print(
+      _logVerbose(
           '[REST CLIENT] GET /$path - Status: ${response.statusCode} (${stopwatch.elapsedMilliseconds}ms)');
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -180,50 +201,83 @@ class ServerFirestoreClient {
         final decoded = decodeFields(fields);
         decoded['id'] = data['name'].toString().split('/').last;
         return sanitizeFanzineData(decoded);
-      } else {
+      } else if (response.statusCode != 404 && response.statusCode != 403) {
         print(
-            '[REST CLIENT ERROR] GET /$path failed: Status ${response.statusCode}\nBody: ${response.body}');
+            '[REST CLIENT ERROR] GET /$path failed: Status ${response.statusCode}');
+      } else {
+        _logVerbose(
+            '[REST CLIENT] GET /$path returned ${response.statusCode}');
       }
-    } catch (e, stack) {
-      print('[REST CLIENT EXCEPTION] GET /$path - Error: $e\n$stack');
+    } catch (e) {
+      print('[REST CLIENT EXCEPTION] GET /$path - Error: $e');
     }
     return null;
   }
 
-  static Future<List<Map<String, dynamic>>> getCollection(String path) async {
+  static Future<List<Map<String, dynamic>>> getCollection(
+    String path, {
+    int pageSize = 300,
+    int maxPages = 10,
+    http.Client? client,
+  }) async {
     final stopwatch = Stopwatch()..start();
+    final httpClient = client ?? _sharedClient;
+    final List<Map<String, dynamic>> allDocs = [];
+    String? nextPageToken;
+
     try {
-      final url = Uri.parse('$baseUrl/$path${_getQueryString()}');
-      final response = await http.get(url);
-      stopwatch.stop();
-      print(
-          '[REST CLIENT] GET COLLECTION /$path - Status: ${response.statusCode} (${stopwatch.elapsedMilliseconds}ms)');
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        final docs = body['documents'] as List? ?? [];
-        return docs.map((doc) {
-          final data = doc as Map<String, dynamic>;
-          final fields = data['fields'] as Map<String, dynamic>? ?? {};
-          final decoded = decodeFields(fields);
-          decoded['id'] = data['name'].toString().split('/').last;
-          return sanitizeFanzineData(decoded);
-        }).toList();
-      } else {
-        print(
-            '[REST CLIENT ERROR] GET COLLECTION /$path failed: Status ${response.statusCode}\nBody: ${response.body}');
+      for (int pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+        final extraParams = <String, String>{
+          'pageSize': pageSize.toString(),
+          if (nextPageToken != null && nextPageToken.isNotEmpty)
+            'pageToken': nextPageToken,
+        };
+        final url = Uri.parse(
+            '$baseUrl/$path${_getQueryString(extraParams: extraParams)}');
+        final response = await httpClient.get(url).timeout(requestTimeout);
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          final docs = body['documents'] as List? ?? [];
+          for (final doc in docs) {
+            final data = doc as Map<String, dynamic>;
+            final fields = data['fields'] as Map<String, dynamic>? ?? {};
+            final decoded = decodeFields(fields);
+            decoded['id'] = data['name'].toString().split('/').last;
+            allDocs.add(sanitizeFanzineData(decoded));
+          }
+          nextPageToken = body['nextPageToken']?.toString();
+          if (nextPageToken == null || nextPageToken.isEmpty) {
+            break;
+          }
+        } else {
+          if (response.statusCode != 404 && response.statusCode != 403) {
+            print(
+                '[REST CLIENT ERROR] GET COLLECTION /$path failed: Status ${response.statusCode}');
+          } else {
+            _logVerbose(
+                '[REST CLIENT] GET COLLECTION /$path returned ${response.statusCode}');
+          }
+          break;
+        }
       }
-    } catch (e, stack) {
-      print('[REST CLIENT EXCEPTION] GET COLLECTION /$path - Error: $e\n$stack');
+      stopwatch.stop();
+      _logVerbose(
+          '[REST CLIENT] GET COLLECTION /$path - ${allDocs.length} doc(s) (${stopwatch.elapsedMilliseconds}ms)');
+    } catch (e) {
+      print('[REST CLIENT EXCEPTION] GET COLLECTION /$path - Error: $e');
     }
-    return [];
+    return allDocs;
   }
 
   static Future<List<Map<String, dynamic>>> runQuery({
     required String collectionId,
     required String fieldPath,
     required String value,
+    http.Client? client,
   }) async {
     final stopwatch = Stopwatch()..start();
+    final httpClient = client ?? _sharedClient;
     try {
       final url = Uri.parse('$baseUrl:runQuery${_getQueryString()}');
       final body = {
@@ -241,13 +295,15 @@ class ServerFirestoreClient {
           'limit': 1
         }
       };
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(body),
-      );
+      final response = await httpClient
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          .timeout(requestTimeout);
       stopwatch.stop();
-      print(
+      _logVerbose(
           '[REST CLIENT] runQuery on $collectionId ($fieldPath == $value) - Status: ${response.statusCode} (${stopwatch.elapsedMilliseconds}ms)');
       if (response.statusCode == 200) {
         final results = jsonDecode(response.body) as List? ?? [];
@@ -262,13 +318,15 @@ class ServerFirestoreClient {
           }
         }
         return decodedDocs;
-      } else {
+      } else if (response.statusCode != 404 && response.statusCode != 403) {
         print(
-            '[REST CLIENT ERROR] runQuery on $collectionId failed: Status ${response.statusCode}\nBody: ${response.body}');
+            '[REST CLIENT ERROR] runQuery on $collectionId failed: Status ${response.statusCode}');
+      } else {
+        _logVerbose(
+            '[REST CLIENT] runQuery on $collectionId returned ${response.statusCode}');
       }
-    } catch (e, stack) {
-      print(
-          '[REST CLIENT EXCEPTION] runQuery on $collectionId - Error: $e\n$stack');
+    } catch (e) {
+      print('[REST CLIENT EXCEPTION] runQuery on $collectionId - Error: $e');
     }
     return [];
   }
@@ -530,14 +588,14 @@ class ServerFirestoreClient {
     if (isStaticAssetOrProbe(code)) {
       return {'status': "Link '$code' not found."};
     }
-    print(
+    _logVerbose(
         '[PAYLOAD RESOLVER] Beginning payload resolution for path code: "$code"');
     if (kIsWeb) {
-      print(
+      _logVerbose(
           '[PAYLOAD RESOLVER] Context: Client-side browser. Routing to JS SDK channels.');
       return _resolveViaJsSdk(code);
     } else {
-      print(
+      _logVerbose(
           '[PAYLOAD RESOLVER] Context: Server-side container. Routing to REST public endpoints.');
       return _resolveViaRest(code);
     }
@@ -998,7 +1056,7 @@ class ServerFirestoreClient {
         if (usernameDoc != null) {
           payload['targetUserId'] = usernameDoc['uid'];
           payload['status'] = 'user';
-          print(
+          _logVerbose(
               '[RESOLVE REST] Successfully mapped "@$handle" to target User ID: "${usernameDoc['uid']}"');
         } else {
           final profileDocs = await runQuery(
@@ -1009,7 +1067,7 @@ class ServerFirestoreClient {
             payload['targetUserId'] = profileDocs.first['id'];
             payload['status'] = 'user';
             payload['profileData'] = profileDocs.first;
-            print(
+            _logVerbose(
                 '[RESOLVE REST] Query matched "@$handle". Target ID: "${profileDocs.first['id']}"');
           } else {
             final scDoc = await getDocument('shortcodes/$codeUpper');
@@ -1044,7 +1102,7 @@ class ServerFirestoreClient {
                 scPreferredHost.isNotEmpty ? scPreferredHost : contentId;
             payload['status'] = 'fanzine';
           }
-          print(
+          _logVerbose(
               '[RESOLVE REST] Successfully mapped code "$cleanCode" (type: $type) to contentId: "$contentId"');
         } else {
           var fzDocs = await runQuery(
@@ -1060,7 +1118,7 @@ class ServerFirestoreClient {
           if (fzDocs.isNotEmpty) {
             payload['targetFanzineId'] = fzDocs.first['id'];
             payload['status'] = 'fanzine';
-            print(
+            _logVerbose(
                 '[RESOLVE REST] Query matched fanzine shortcode. Target ID: "${fzDocs.first['id']}"');
           } else {
             final List<Map<String, String>> imageFallbackQueries = [
@@ -1080,7 +1138,7 @@ class ServerFirestoreClient {
               if (imgDocs.isNotEmpty) {
                 resolvedImageDoc = imgDocs.first;
                 resolvedImageId = resolvedImageDoc['id']?.toString();
-                print(
+                _logVerbose(
                     '[RESOLVE REST] Query matched image ${q['field']} == "${q['value']}". Image ID: "$resolvedImageId"');
                 break;
               }
@@ -1099,7 +1157,7 @@ class ServerFirestoreClient {
             if (hostFanzineId != null) {
               payload['targetFanzineId'] = hostFanzineId;
               payload['status'] = 'fanzine';
-            } else {
+            } else if (resolvedImageDoc['status'] == 'published') {
               final profiles = await _fetchCreatorProfilesRest(
                   resolvedImageDoc['creators']);
               payload.addAll(
@@ -1110,6 +1168,11 @@ class ServerFirestoreClient {
                   creatorProfiles: profiles,
                 ),
               );
+              return payload;
+            } else {
+              // Defense-in-depth: never embed non-published image metadata in SSR HTML.
+              payload['targetFanzineId'] = 'ugc_$resolvedImageId';
+              payload['status'] = 'fanzine';
               return payload;
             }
           }
@@ -1122,7 +1185,7 @@ class ServerFirestoreClient {
           final profileDoc = await getDocument('profiles/$userId');
           if (profileDoc != null) {
             payload['profileData'] = profileDoc;
-            print(
+            _logVerbose(
                 '[RESOLVE REST] Preloaded public profile metadata for User ID: "$userId"');
           }
         }
@@ -1131,7 +1194,7 @@ class ServerFirestoreClient {
       if (payload['targetFanzineId'] != null &&
           !payload['targetFanzineId'].toString().startsWith('ugc_')) {
         final String fanzineId = payload['targetFanzineId'];
-        print(
+        _logVerbose(
             '[RESOLVE REST] Gathering fanzine data and page matrices for ID: "$fanzineId"');
         final fzDataResults = await Future.wait([
           getDocument('fanzines/$fanzineId'),
@@ -1143,7 +1206,10 @@ class ServerFirestoreClient {
         final List<Map<String, dynamic>> pagesList =
             (fzDataResults[1] as List).cast<Map<String, dynamic>>();
 
-        if (fanzineData != null) {
+        final bool isFanzinePublic = fanzineData != null &&
+            (fanzineData['isLive'] == true || fanzineData['status'] == 'live');
+
+        if (isFanzinePublic) {
           payload['fanzineData'] =
               ServerFirestoreClient.sanitizeFanzineData(fanzineData);
           pagesList.sort((a, b) {
@@ -1211,11 +1277,13 @@ class ServerFirestoreClient {
           await Future.wait(parallelFetches);
           payload['creatorProfiles'] = creatorProfiles;
           payload['imageStats'] = imageStats;
-          print(
+          _logVerbose(
               '[RESOLVE REST] Preloaded Creator and Image Stats payload successfully built!');
-        } else if (resolvedImageId != null &&
+        } else if (fanzineData == null &&
+            resolvedImageId != null &&
             resolvedImageId.isNotEmpty &&
-            resolvedImageDoc != null) {
+            resolvedImageDoc != null &&
+            resolvedImageDoc['status'] == 'published') {
           final profiles =
               await _fetchCreatorProfilesRest(resolvedImageDoc['creators']);
           payload
@@ -1229,8 +1297,9 @@ class ServerFirestoreClient {
               ),
             );
         } else {
-          print(
-              '[RESOLVE REST ERROR] Fanzine metadata was NULL for ID: "$fanzineId"');
+          // Defense-in-depth: never serialize private/draft fanzine metadata or pages in SSR HTML.
+          _logVerbose(
+              '[RESOLVE REST] Skipping SSR preloaded payload for private/unavailable fanzine: "$fanzineId"');
         }
       }
     } catch (e, stack) {
@@ -1239,7 +1308,7 @@ class ServerFirestoreClient {
     }
     if (payload.isEmpty) {
       payload['status'] = "Link '$code' not found.";
-      print(
+      _logVerbose(
           '[RESOLVE REST WARNING] No target entity mapped. Resolving with empty lookup payload.');
     }
     return payload;

@@ -66,14 +66,20 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   UserAccount? _viewerAccount;
   StreamSubscription? _accountSub;
 
+  void _logVerbose(String message) {
+    if (ServerFirestoreClient.verboseLogging) {
+      print(message);
+    }
+  }
+
   @override
   Future<void> preloadState() async {
-    print('[SHORTLINK STATE] preloadState starting on server for code: "${component.code}"');
+    _logVerbose('[SHORTLINK STATE] preloadState starting on server for code: "${component.code}"');
     try {
       final payload = await ServerFirestoreClient.resolveFullPayload(component.code);
       _preloadedJson = jsonEncode(payload);
       if (!kIsWeb) {
-        print('[SHORTLINK STATE] Preloading active on server. Injecting raw HTML state immediately.');
+        _logVerbose('[SHORTLINK STATE] Preloading active on server. Injecting raw HTML state immediately.');
         _applyPayload(payload);
       }
     } catch (e, stack) {
@@ -86,7 +92,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
 
   @override
   void updateState(String value) {
-    print('[SHORTLINK STATE] updateState called on client during hydration phase.');
+    _logVerbose('[SHORTLINK STATE] updateState called on client during hydration phase.');
     _preloadedJson = value;
   }
 
@@ -95,10 +101,10 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     super.initState();
     final data = _preloadedData;
     if (data.isNotEmpty) {
-      print('[SHORTLINK STATE] Successfully read preloaded server state in client. Instantly hydrating widgets.');
+      _logVerbose('[SHORTLINK STATE] Successfully read preloaded server state in client. Instantly hydrating widgets.');
       _applyPayload(data);
     } else if (kIsWeb) {
-      print('[SHORTLINK STATE WARNING] Preloaded server state was completely EMPTY in client. Hydrating fallback resolver.');
+      _logVerbose('[SHORTLINK STATE WARNING] Preloaded server state was completely EMPTY in client. Hydrating fallback resolver.');
       _resolveOnClient();
     }
     _listenToViewerAccount();
@@ -109,7 +115,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     super.didUpdateComponent(oldComponent);
     // Only re-resolve payload if the target code entity changes
     if (oldComponent.code != component.code && kIsWeb) {
-      print('[SHORTLINK STATE] Route code changed from "${oldComponent.code}" to "${component.code}". Re-triggering resolution.');
+      _logVerbose('[SHORTLINK STATE] Route code changed from "${oldComponent.code}" to "${component.code}". Re-triggering resolution.');
       _resolveOnClient();
     }
     if (oldComponent.authState?.user?.uid != component.authState?.user?.uid && kIsWeb) {
@@ -167,7 +173,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
           )
         : {};
     _isResolved = true;
-    print('[SHORTLINK STATE] Payload applied successfully. Mapped Fanzine ID: "$_targetFanzineId" | Page: "$_targetPageNumber" | Mapped User ID: "$_targetUserId"');
+    _logVerbose('[SHORTLINK STATE] Payload applied successfully. Mapped Fanzine ID: "$_targetFanzineId" | Page: "$_targetPageNumber" | Mapped User ID: "$_targetUserId"');
   }
 
   /// Client-side fallback routine if the component loads without a preloaded state chunk.
@@ -349,7 +355,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
 
   @override
   Component build(BuildContext context) {
-    print('[SHORTLINK RENDER] Render loop called. Mapped Fanzine: "$_targetFanzineId" | User: "$_targetUserId" | Status: "$_status"');
+    _logVerbose('[SHORTLINK RENDER] Render loop called. Mapped Fanzine: "$_targetFanzineId" | User: "$_targetUserId" | Status: "$_status"');
     final headComponent = _buildDocumentHead();
 
     if (!_isResolved) {
