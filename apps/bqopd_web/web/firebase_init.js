@@ -1556,7 +1556,14 @@ globalThis.renderPublisherPage = window.renderPublisherPage;
 window.__bqopdPreviewImageCache = window.__bqopdPreviewImageCache || new Map();
 
 window.renderSheetPreviewToCanvas = async (canvasId, sheetJson) => {
-  const canvas = document.getElementById(canvasId);
+  let canvas = document.getElementById(canvasId);
+  if (!canvas || !(canvas instanceof HTMLCanvasElement)) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      canvas = document.getElementById(canvasId);
+      if (canvas && canvas instanceof HTMLCanvasElement) break;
+    }
+  }
   if (!canvas || !(canvas instanceof HTMLCanvasElement)) return;
 
   const sheet = typeof sheetJson === 'string' ? JSON.parse(sheetJson) : sheetJson;
@@ -1576,10 +1583,15 @@ window.renderSheetPreviewToCanvas = async (canvasId, sheetJson) => {
   }
 
   try {
-    if (document.fonts && document.fonts.ready) {
+    if (document.fonts && document.fonts.load) {
       await Promise.race([
-        document.fonts.ready,
-        new Promise((resolve) => setTimeout(resolve, 400)),
+        Promise.all([
+          document.fonts.load('60px "Anton"'),
+          document.fonts.load('40px "Arimo"'),
+          document.fonts.load('italic 30px "Arimo"'),
+          document.fonts.ready,
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
       ]);
     }
   } catch (_) {}
@@ -2138,14 +2150,16 @@ window.geocodeAddress = async (address) => {
   }
   const cleanAddress = address.trim();
 
-  try {
-    const fns = await window.ensureFirebaseFunctions();
-    const result = await fns.httpsCallable('geocode_address', { timeout: 60000 })({ address: cleanAddress });
-    if (result && result.data && result.data.status === 'success') {
-      return JSON.stringify(result.data);
+  if (typeof firebase !== 'undefined' && typeof firebase.auth === 'function' && firebase.auth().currentUser) {
+    try {
+      const fns = await window.ensureFirebaseFunctions();
+      const result = await fns.httpsCallable('geocode_address', { timeout: 60000 })({ address: cleanAddress });
+      if (result && result.data && result.data.status === 'success') {
+        return JSON.stringify(result.data);
+      }
+    } catch (e) {
+      console.warn('[geocodeAddress] Server callable geocode_address failed:', e);
     }
-  } catch (e) {
-    console.warn('[geocodeAddress] Server callable geocode_address failed:', e);
   }
 
   try {

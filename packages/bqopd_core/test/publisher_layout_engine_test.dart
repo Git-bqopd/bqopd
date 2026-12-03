@@ -681,5 +681,71 @@ Closing paragraph on sheet three.''';
         equals(2),
       );
     });
+
+    test('records word-exact mid-paragraph sourceEndOffset and sourceStartOffset on overflow splits', () {
+      // Fill 2 full columns and nearly all of column 3, then add a paragraph that overflows to Page 2
+      final filler = List.generate(
+        180,
+        (i) => 'Line filler word alpha beta gamma delta number $i.',
+      ).join('\n\n');
+      const overflowParagraph =
+          'I had gotten quite used to instant Internet email. I found having to periodically telnet over to locke to check my mail annoying. What I wanted was for my mail to be delivered on snark so that I would be notified when it arrived and could handle it using all my local tools.';
+
+      final markdown = '$filler\n\n$overflowParagraph';
+      final dl = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'folio_exact_split',
+        rawMarkdown: markdown,
+        includeHtml: false,
+      );
+
+      expect(dl.pageCount, greaterThanOrEqualTo(2));
+      final p1End = dl.pages[0].metadata['sourceEndOffset'] as int?;
+      final p2Start = dl.pages[1].metadata['sourceStartOffset'] as int?;
+      expect(p1End, isNotNull);
+      expect(p2Start, isNotNull);
+      expect(p2Start!, greaterThanOrEqualTo(p1End!));
+
+      // Verify Page 1's source slice ends cleanly at a word boundary and Page 2's starts cleanly at the next word
+      final page1Tail = markdown.substring(0, p1End).trimRight();
+      final page2Head = markdown.substring(p2Start).trimLeft();
+      expect(page1Tail.isNotEmpty, isTrue);
+      expect(page2Head.isNotEmpty, isTrue);
+      // The character right before p2Start in markdown must be whitespace or newline (clean word boundary)
+      if (p2Start > 0) {
+        expect(markdown[p2Start - 1].trim().isEmpty, isTrue);
+      }
+    });
+
+    test('wraps 60px Anton H1 heading cleanly inside 608px column width', () {
+      final dl = PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: 'folio_anton_wrap',
+        rawMarkdown: '# The Cathedral and the Bazaar',
+        includeHtml: false,
+      );
+
+      expect(dl.pageCount, equals(1));
+      final textCmds = dl.pages.first.commands
+          .whereType<DrawTextCommand>()
+          .toList();
+      expect(textCmds.length, equals(2));
+      expect(textCmds[0].fontFamily, equals('Anton'));
+      expect(textCmds[0].fontSize, equals(60.0));
+      expect(
+        FontMetrics.measureString(
+          textCmds[0].text,
+          fontFamily: 'Anton',
+          fontSize: 60.0,
+        ),
+        lessThanOrEqualTo(PublisherLayoutEngine.kColumnWidth),
+      );
+      expect(
+        FontMetrics.measureString(
+          textCmds[1].text,
+          fontFamily: 'Anton',
+          fontSize: 60.0,
+        ),
+        lessThanOrEqualTo(PublisherLayoutEngine.kColumnWidth),
+      );
+    });
   });
 }

@@ -1094,6 +1094,171 @@ external JSPromise? _renderSheetPreviewToCanvas(
   JSString sheetJson,
 );
 
+void _ensureRenderSheetPreviewScript() {
+  final jsWin = web.window as JSObject;
+  if (jsWin.has('renderSheetPreviewToCanvas')) {
+    final fn = jsWin['renderSheetPreviewToCanvas'];
+    if (fn != null) return;
+  }
+
+  final script = web.document.createElement('script') as web.HTMLScriptElement;
+  script.id = 'dynamic-render-sheet-preview-polyfill';
+  script.text = r'''
+window.__bqopdPreviewImageCache = window.__bqopdPreviewImageCache || new Map();
+
+window.renderSheetPreviewToCanvas = async (canvasId, sheetJson) => {
+  let canvas = document.getElementById(canvasId);
+  if (!canvas || !(canvas instanceof HTMLCanvasElement)) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      canvas = document.getElementById(canvasId);
+      if (canvas && canvas instanceof HTMLCanvasElement) break;
+    }
+  }
+  if (!canvas || !(canvas instanceof HTMLCanvasElement)) return;
+
+  const sheet = typeof sheetJson === 'string' ? JSON.parse(sheetJson) : sheetJson;
+  if (!sheet) return;
+
+  const nextToken = String((parseInt(canvas.dataset.renderToken || '0', 10) || 0) + 1);
+  canvas.dataset.renderToken = nextToken;
+
+  const sheetWidth = Number(sheet.width) || 2000;
+  const sheetHeight = Number(sheet.height) || 3200;
+  const targetWidth = 1000;
+  const targetHeight = Math.round((targetWidth / sheetWidth) * sheetHeight);
+  if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+  }
+
+  try {
+    if (document.fonts && document.fonts.load) {
+      await Promise.race([
+        Promise.all([
+          document.fonts.load('60px "Anton"'),
+          document.fonts.load('40px "Arimo"'),
+          document.fonts.load('italic 30px "Arimo"'),
+          document.fonts.ready,
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
+  } catch (_) {}
+
+  if (canvas.dataset.renderToken !== nextToken) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const scaleX = targetWidth / sheetWidth;
+  const scaleY = targetHeight / sheetHeight;
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetWidth, targetHeight);
+  ctx.scale(scaleX, scaleY);
+
+  const commands = Array.isArray(sheet.commands) ? sheet.commands : [];
+  function loadPreviewImage(url) {
+    if (!url || typeof url !== 'string' || !url.trim()) return Promise.resolve(null);
+    const cache = window.__bqopdPreviewImageCache;
+    if (cache.has(url)) return Promise.resolve(cache.get(url));
+    return new Promise((resolve) => {
+      const img = new Image();
+      let settled = false;
+      const done = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (res) {
+          if (cache.size > 40) cache.delete(cache.keys().next().value);
+          cache.set(url, res);
+        }
+        resolve(res);
+      };
+      const timer = setTimeout(() => done(null), 3500);
+      if (url.startsWith('http://') || url.startsWith('https://')) img.crossOrigin = 'anonymous';
+      img.onload = () => done(img);
+      img.onerror = () => done(null);
+      img.src = url;
+    });
+  }
+
+  const imageUrls = Array.from(new Set(commands.filter((c) => c && c.type === 'image' && c.url).map((c) => String(c.url))));
+  const loadedImages = new Map();
+  if (imageUrls.length > 0) {
+    const results = await Promise.all(imageUrls.map((u) => loadPreviewImage(u)));
+    imageUrls.forEach((u, idx) => { if (results[idx]) loadedImages.set(u, results[idx]); });
+  }
+  if (canvas.dataset.renderToken !== nextToken) { ctx.restore(); return; }
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetWidth, targetHeight);
+  ctx.restore();
+
+  for (const cmd of commands) {
+    if (!cmd || !cmd.type) continue;
+    if (cmd.type === 'rect') {
+      const x = Number(cmd.x) || 0, y = Number(cmd.y) || 0, w = Number(cmd.width) || 0, h = Number(cmd.height) || 0;
+      if (cmd.fillColor) { ctx.fillStyle = cmd.fillColor; ctx.fillRect(x, y, w, h); }
+      if (cmd.borderColor && Number(cmd.borderWidth) > 0) {
+        const bw = Number(cmd.borderWidth);
+        ctx.strokeStyle = cmd.borderColor;
+        ctx.lineWidth = bw;
+        ctx.strokeRect(x + bw / 2, y + bw / 2, w - bw, h - bw);
+      }
+    } else if (cmd.type === 'rule') {
+      ctx.beginPath();
+      ctx.strokeStyle = cmd.strokeColor || '#000000';
+      ctx.lineWidth = Number(cmd.strokeWidth) || 3;
+      ctx.moveTo(Number(cmd.x1) || 0, Number(cmd.y1) || 0);
+      ctx.lineTo(Number(cmd.x2) || 0, Number(cmd.y2) || 0);
+      ctx.stroke();
+    } else if (cmd.type === 'image') {
+      const x = Number(cmd.x) || 0, y = Number(cmd.y) || 0, w = Number(cmd.width) || 0, h = Number(cmd.height) || 0;
+      const img = loadedImages.get(String(cmd.url || ''));
+      if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        const imgAspect = img.naturalWidth / img.naturalHeight;
+        const boxAspect = w > 0 && h > 0 ? w / h : imgAspect;
+        let drawW = w, drawH = h, drawX = x, drawY = y;
+        if (cmd.fit === 'contain') {
+          if (imgAspect > boxAspect) { drawH = w / imgAspect; drawY = y + (h - drawH); }
+          else { drawW = h * imgAspect; drawX = x + (w - drawW) / 2; }
+        }
+        ctx.drawImage(img, drawX, drawY, drawW, drawH);
+      } else {
+        ctx.fillStyle = '#f1f5f9'; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
+      }
+    } else if (cmd.type === 'text') {
+      const text = String(cmd.text || '');
+      const x = Number(cmd.x) || 0, y = Number(cmd.y) || 0, fontSize = Number(cmd.fontSize) || 40;
+      const fontFamily = cmd.fontFamily || 'Arimo';
+      ctx.font = `${cmd.isItalic === true ? 'italic ' : ''}${cmd.isBold === true ? 'bold ' : ''}${fontSize}px "${fontFamily}", Arimo, sans-serif`;
+      ctx.fillStyle = cmd.color || '#1a1a1a';
+      const baselineY = y + fontSize;
+      if (cmd.textAlign === 'justify') {
+        const words = text.split(' ').filter((w) => w.length > 0);
+        if (words.length > 1) {
+          let wordsWidth = 0;
+          for (const word of words) wordsWidth += ctx.measureText(word).width;
+          const ws = Math.max(0, (608 - wordsWidth) / (words.length - 1));
+          let cursorX = x;
+          for (const word of words) { ctx.fillText(word, cursorX, baselineY); cursorX += ctx.measureText(word).width + ws; }
+        } else { ctx.fillText(text, x, baselineY); }
+      } else { ctx.fillText(text, x, baselineY); }
+    }
+  }
+  ctx.restore();
+};
+globalThis.renderSheetPreviewToCanvas = window.renderSheetPreviewToCanvas;
+''';
+  web.document.head?.appendChild(script);
+}
+
 /// Renders a single [PageLayoutSheet] JSON payload onto the `<canvas>` with [canvasId]
 /// strictly in memory (zero WebP encoding, zero Storage uploads).
 Future<void> renderSheetPreviewToCanvas(
@@ -1101,6 +1266,7 @@ Future<void> renderSheetPreviewToCanvas(
   String sheetJson,
 ) async {
   try {
+    _ensureRenderSheetPreviewScript();
     final promise = _renderSheetPreviewToCanvas(
       canvasId.toJS,
       sheetJson.toJS,
@@ -1501,16 +1667,19 @@ Future<String?> geocodeAddress(String address) async {
   if (cleanAddress.isEmpty) return null;
 
   // 1. Primary: Route through server-side verified Cloud Function with Firestore caching
-  try {
-    final res = await fnCall('geocode_address', jsonEncode({'address': cleanAddress}));
-    if (res.isNotEmpty && res != 'null') {
-      final decoded = jsonDecode(res);
-      if (decoded is Map && decoded['status'] == 'success') {
-        return res;
+  // Only invoke when signed in (the server callable requires Firebase Auth).
+  if (getCurrentUserId() != null) {
+    try {
+      final res = await fnCall('geocode_address', jsonEncode({'address': cleanAddress}));
+      if (res.isNotEmpty && res != 'null') {
+        final decoded = jsonDecode(res);
+        if (decoded is Map && decoded['status'] == 'success') {
+          return res;
+        }
       }
+    } catch (e) {
+      print('[geocodeAddress Server Callable] $e. Falling back to client-side geocoding.');
     }
-  } catch (e) {
-    print('[geocodeAddress Server Callable] $e. Falling back to client-side geocoding.');
   }
 
   // 2. Fallback: Query local JS window.geocodeAddress if Cloud Function is offline

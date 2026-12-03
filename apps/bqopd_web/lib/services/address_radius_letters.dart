@@ -2364,7 +2364,9 @@ class AddressRadiusLetters {
       };
 
       final String coverText = 'Map Cover: $folioTitle\nCenter: $formattedCenter\nLetters: ${mapLettersPayload.length}';
-      final String coverHtml = '<div class="map-cover-text"><h1 style="font-family: \'Anton\', sans-serif; font-size: 26px; text-transform: uppercase; margin-bottom: 8px;">$folioTitle</h1><p style="font-family: \'Arimo\', sans-serif; font-size: 14px; color: #475569; margin: 0 0 16px 0;"><strong>Center:</strong> $formattedCenter</p><p style="font-family: \'Arimo\', sans-serif; font-size: 13px; color: #64748b; margin: 0;"><strong>Archival Radius:</strong> ${mapLettersPayload.length} historical letters found radiating from this location.</p></div>';
+      final String escapedCoverTitle = htmlEscape.convert(folioTitle);
+      final String escapedCenter = htmlEscape.convert(formattedCenter);
+      final String coverHtml = '<div class="map-cover-text"><h1 style="font-family: \'Anton\', sans-serif; font-size: 26px; text-transform: uppercase; margin-bottom: 8px;">$escapedCoverTitle</h1><p style="font-family: \'Arimo\', sans-serif; font-size: 14px; color: #475569; margin: 0 0 16px 0;"><strong>Center:</strong> $escapedCenter</p><p style="font-family: \'Arimo\', sans-serif; font-size: 13px; color: #64748b; margin: 0;"><strong>Archival Radius:</strong> ${mapLettersPayload.length} historical letters found radiating from this location.</p></div>';
 
       // 5.A: Primary Server-Side Cloud Function Map Cover Compilation
       try {

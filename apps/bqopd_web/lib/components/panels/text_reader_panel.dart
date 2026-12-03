@@ -151,12 +151,17 @@ class _TextReaderRowPanelState extends State<TextReaderRowPanel> {
   bool _loading = true;
   Map<String, Map<String, dynamic>> _loadedProfiles = {};
 
+  String? _sanitizeHtml(String? raw) {
+    final cleaned = HtmlSanitizer.sanitize(raw).trim();
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
   @override
   void initState() {
     super.initState();
     // 1. Instant check: If pre-baked HTML was already provided, mount it immediately!
     if (component.preloadedHtml != null && component.preloadedHtml!.trim().isNotEmpty) {
-      _html = component.preloadedHtml!.trim();
+      _html = _sanitizeHtml(component.preloadedHtml);
       _loading = false;
     } else if (component.preloadedText != null && component.preloadedText!.trim().isNotEmpty) {
       _content = component.preloadedText!.trim();
@@ -176,7 +181,7 @@ class _TextReaderRowPanelState extends State<TextReaderRowPanel> {
         oldComponent.preloadedHtml != component.preloadedHtml ||
         oldComponent.preloadedText != component.preloadedText) {
       if (component.preloadedHtml != null && component.preloadedHtml!.trim().isNotEmpty) {
-        _html = component.preloadedHtml!.trim();
+        _html = _sanitizeHtml(component.preloadedHtml);
         _loading = false;
       } else if (component.preloadedText != null && component.preloadedText!.trim().isNotEmpty) {
         _content = component.preloadedText!.trim();
@@ -209,9 +214,10 @@ class _TextReaderRowPanelState extends State<TextReaderRowPanel> {
 
         // Inspect pre-baked HTML directly on the image document
         final String? textHtml = (data['text_html'] ?? data['textHtml'])?.toString();
-        if (textHtml != null && textHtml.trim().isNotEmpty) {
+        final String? safeTextHtml = _sanitizeHtml(textHtml);
+        if (safeTextHtml != null) {
           setState(() {
-            _html = textHtml.trim();
+            _html = safeTextHtml;
             _loading = false;
           });
           return;
@@ -233,9 +239,9 @@ class _TextReaderRowPanelState extends State<TextReaderRowPanel> {
         );
 
         // Pre-bake with TextHtmlRenderer if available
-        final baked = TextHtmlRenderer.renderToHtml(fullyResolvedText);
+        final baked = _sanitizeHtml(TextHtmlRenderer.renderToHtml(fullyResolvedText));
         setState(() {
-          _html = baked.isNotEmpty ? baked : null;
+          _html = baked;
           _content = fullyResolvedText;
           _loading = false;
         });
@@ -443,12 +449,17 @@ class _TextReaderColumnPanelState extends State<TextReaderColumnPanel> {
   bool _loading = true;
   Map<String, Map<String, dynamic>> _loadedProfiles = {};
 
+  String? _sanitizeHtml(String? raw) {
+    final cleaned = HtmlSanitizer.sanitize(raw).trim();
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
   @override
   void initState() {
     super.initState();
     // 1. Instant check: If pre-baked HTML was already provided, mount it immediately!
     if (component.preloadedHtml != null && component.preloadedHtml!.trim().isNotEmpty) {
-      _html = component.preloadedHtml!.trim();
+      _html = _sanitizeHtml(component.preloadedHtml);
       _loading = false;
     } else if (component.preloadedText != null && component.preloadedText!.trim().isNotEmpty) {
       _content = component.preloadedText!.trim();
@@ -468,7 +479,7 @@ class _TextReaderColumnPanelState extends State<TextReaderColumnPanel> {
         oldComponent.preloadedHtml != component.preloadedHtml ||
         oldComponent.preloadedText != component.preloadedText) {
       if (component.preloadedHtml != null && component.preloadedHtml!.trim().isNotEmpty) {
-        _html = component.preloadedHtml!.trim();
+        _html = _sanitizeHtml(component.preloadedHtml);
         _loading = false;
       } else if (component.preloadedText != null && component.preloadedText!.trim().isNotEmpty) {
         _content = component.preloadedText!.trim();
@@ -501,9 +512,10 @@ class _TextReaderColumnPanelState extends State<TextReaderColumnPanel> {
 
         // Inspect pre-baked HTML directly on the image document
         final String? textHtml = (data['text_html'] ?? data['textHtml'])?.toString();
-        if (textHtml != null && textHtml.trim().isNotEmpty) {
+        final String? safeTextHtml = _sanitizeHtml(textHtml);
+        if (safeTextHtml != null) {
           setState(() {
-            _html = textHtml.trim();
+            _html = safeTextHtml;
             _loading = false;
           });
           return;
@@ -524,9 +536,9 @@ class _TextReaderColumnPanelState extends State<TextReaderColumnPanel> {
           resolvedText,
         );
 
-        final baked = TextHtmlRenderer.renderToHtml(fullyResolvedText);
+        final baked = _sanitizeHtml(TextHtmlRenderer.renderToHtml(fullyResolvedText));
         setState(() {
-          _html = baked.isNotEmpty ? baked : null;
+          _html = baked;
           _content = fullyResolvedText;
           _loading = false;
         });

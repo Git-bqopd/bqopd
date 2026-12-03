@@ -266,6 +266,8 @@ class FanzineEditorBloc extends Bloc<FanzineEditorEvent, FanzineEditorState> {
   Future<void> _onUpdateMetadata(
       UpdateFanzineMetadata event, Emitter<FanzineEditorState> emit) async {
     if (state is! FanzineEditorLoaded) return;
+    final current = state as FanzineEditorLoaded;
+    emit(current.copyWith(isProcessing: true));
     try {
       final Map<String, dynamic> data = {
         'title': event.title.trim(),
@@ -296,6 +298,9 @@ class FanzineEditorBloc extends Bloc<FanzineEditorEvent, FanzineEditorState> {
         data['collections'] = event.collections!;
       }
       await _repository.updateFanzine(fanzineId, data);
+      if (state is FanzineEditorLoaded) {
+        emit((state as FanzineEditorLoaded).copyWith(isProcessing: false));
+      }
     } catch (e) {
       emit(FanzineEditorFailure(e.toString()));
     }

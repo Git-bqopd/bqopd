@@ -534,6 +534,8 @@ class ServerFirestoreClient {
           'isSoftPublished': fz.isSoftPublished,
           'series': fz.series,
           'publishedDate': fz.publishedDate,
+          'hasManuscript': fz.hasManuscript,
+          'manuscriptSheetCount': fz.manuscriptSheetCount,
         });
         final pgs = UnsavedFanzineRegistry.pages[fz.id] ?? [];
         payload['pages'] = pgs
@@ -551,6 +553,13 @@ class ServerFirestoreClient {
                   'width': p.width,
                   'height': p.height,
                   'is5x8': p.is5x8 ?? true,
+                  if (p.text != null) 'text': p.text,
+                  if (p.textHtml != null) 'textHtml': p.textHtml,
+                  if (p.textHtml != null) 'text_html': p.textHtml,
+                  if (p.flowSource != null) 'flowSource': p.flowSource,
+                  if (p.sheetHash != null) 'sheetHash': p.sheetHash,
+                  if (p.manuscriptSheetIndex != null)
+                    'manuscriptSheetIndex': p.manuscriptSheetIndex,
                 })
             .toList();
         payload['creatorProfiles'] = <String, Map<String, dynamic>>{};
@@ -631,17 +640,83 @@ class ServerFirestoreClient {
           }
         }
 
-        // Fallback queries on `fanzines.shortCode` and `images.shortCode` / `images.originShortCode`
+        // Fallback queries on `fanzines.shortCode` / owner's drafts and `images.shortCode`
         if (payload.isEmpty &&
             (resolvedImageId == null || resolvedImageId.isEmpty)) {
-          var fzRes = await fsQuery(
-              'fanzines', 'shortCode', '==', jsonEncode(cleanCode), '');
-          List fzDocs = jsonDecode(fzRes);
-          if (fzDocs.isEmpty && cleanCode != codeUpper) {
-            fzRes = await fsQuery(
-                'fanzines', 'shortCode', '==', jsonEncode(codeUpper), '');
+          List fzDocs = [];
+          try {
+            var fzRes = await fsQuery(
+                'fanzines', 'shortCode', '==', jsonEncode(cleanCode), '');
             fzDocs = jsonDecode(fzRes);
+            if (fzDocs.isEmpty && cleanCode != codeUpper) {
+              fzRes = await fsQuery(
+                  'fanzines', 'shortCode', '==', jsonEncode(codeUpper), '');
+              fzDocs = jsonDecode(fzRes);
+            }
+            if (fzDocs.isEmpty) {
+              fzRes = await fsQuery(
+                  'fanzines', 'shortCodeKey', '==', jsonEncode(codeUpper), '');
+              fzDocs = jsonDecode(fzRes);
+            }
+          } catch (_) {
+            fzDocs = [];
           }
+
+          // Owner-scoped fallback for private drafts whose `shortcodes/{CODE}` doc was missing
+          if (fzDocs.isEmpty) {
+            final currentUid = getCurrentUserId();
+            if (currentUid != null && currentUid.isNotEmpty) {
+              try {
+                final ownRes = await fsQuery(
+                  'fanzines',
+                  'ownerId',
+                  '==',
+                  jsonEncode(currentUid),
+                  '',
+                );
+                final List ownDocs = jsonDecode(ownRes);
+                for (final doc in ownDocs) {
+                  final id = (doc['id'] ?? '').toString();
+                  final d = doc['data'] as Map<String, dynamic>? ?? {};
+                  final sc = (d['shortCode'] ?? '').toString().trim();
+                  final scKey = (d['shortCodeKey'] ?? '').toString().trim();
+                  if (id == cleanCode ||
+                      sc.toUpperCase() == codeUpper ||
+                      scKey.toUpperCase() == codeUpper) {
+                    fzDocs = [doc];
+                    // Self-heal missing shortcode registration for this owner's folio
+                    if (sc.isNotEmpty) {
+                      fsSetDoc(
+                        'shortcodes/${sc.toUpperCase()}',
+                        jsonEncode({
+                          'type': 'fanzine',
+                          'contentId': id,
+                          'displayCode': sc,
+                          'createdAt': WebFieldValue.serverTimestamp(),
+                        }),
+                        true,
+                      ).catchError((_) {});
+                    }
+                    break;
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+
+          // Direct fanzine document ID fallback
+          if (fzDocs.isEmpty) {
+            try {
+              final directRes = await fsGetDoc('fanzines/$cleanCode');
+              final directDoc = jsonDecode(directRes) as Map<String, dynamic>;
+              if (directDoc['exists'] == true) {
+                fzDocs = [
+                  {'id': cleanCode, 'data': directDoc['data']}
+                ];
+              }
+            } catch (_) {}
+          }
+
           if (fzDocs.isNotEmpty) {
             final firstDoc = fzDocs.first;
             payload['targetFanzineId'] = firstDoc['id'];
@@ -656,24 +731,26 @@ class ServerFirestoreClient {
                 {'field': 'originShortCode', 'value': codeUpper},
             ];
             for (final q in imageFallbackQueries) {
-              final imgQueryRes = await fsQuery(
-                'images',
-                q['field']!,
-                '==',
-                jsonEncode(q['value']),
-                '',
-              );
-              final List imgDocs = jsonDecode(imgQueryRes);
-              if (imgDocs.isNotEmpty) {
-                final firstImg = imgDocs.first as Map<String, dynamic>;
-                resolvedImageId = firstImg['id']?.toString();
-                if (firstImg['data'] is Map) {
-                  resolvedImageDoc = restoreTimestamps(
-                    Map<String, dynamic>.from(firstImg['data'] as Map),
-                  );
+              try {
+                final imgQueryRes = await fsQuery(
+                  'images',
+                  q['field']!,
+                  '==',
+                  jsonEncode(q['value']),
+                  '',
+                );
+                final List imgDocs = jsonDecode(imgQueryRes);
+                if (imgDocs.isNotEmpty) {
+                  final firstImg = imgDocs.first as Map<String, dynamic>;
+                  resolvedImageId = firstImg['id']?.toString();
+                  if (firstImg['data'] is Map) {
+                    resolvedImageDoc = restoreTimestamps(
+                      Map<String, dynamic>.from(firstImg['data'] as Map),
+                    );
+                  }
+                  break;
                 }
-                break;
-              }
+              } catch (_) {}
             }
           }
         }

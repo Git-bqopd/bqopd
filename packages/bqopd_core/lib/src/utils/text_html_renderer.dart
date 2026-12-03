@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'html_sanitizer.dart';
 
 /// A pure Dart utility for pre-rendering archival Markdown and Wikilinks
 /// into deterministic, production-ready static HTML.
@@ -95,11 +96,12 @@ class TextHtmlRenderer {
         final rawArg = imageMatch.group(1)?.trim() ?? '';
         final parts = rawArg.split('|');
         final url = parts[0].trim();
+        final safeSrc = HtmlSanitizer.sanitizeImageSrc(url);
 
-        if (url.isNotEmpty) {
+        if (safeSrc != null && safeSrc.isNotEmpty) {
           buffer.writeln(
             '<figure class="reader-image-figure" style="margin: 16px 0; text-align: center;">'
-                '<img src="${_escapeAttr(url)}" alt="Archival Plate" style="max-width: 100%; height: auto; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); display: inline-block;" loading="lazy" />'
+                '<img src="${_escapeAttr(safeSrc)}" alt="Archival Plate" style="max-width: 100%; height: auto; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); display: inline-block;" loading="lazy" />'
                 '</figure>',
           );
         }
@@ -380,7 +382,11 @@ class TextHtmlRenderer {
   /// Renders standard markdown links `[label](url)` as HTML `<a>` tags.
   static String _renderStandardLink(String label, String url) {
     final escapedLabel = htmlEscape.convert(label);
-    final escapedUrl = _escapeAttr(url);
+    final safeUrl = HtmlSanitizer.sanitizeHref(url);
+    if (safeUrl == null) {
+      return escapedLabel;
+    }
+    final escapedUrl = _escapeAttr(safeUrl);
 
     return '<a href="$escapedUrl" target="_blank" rel="noopener noreferrer" class="reader-external-link" '
         'style="color: #6750A4; text-decoration: underline; font-weight: 500;">'
@@ -476,9 +482,10 @@ class TextHtmlRenderer {
     final buffer = StringBuffer();
     buffer.writeln('<figure class="reader-template-figure" style="margin: 18px 0; text-align: center;">');
 
-    if (imageUrl.isNotEmpty) {
+    final safeSrc = HtmlSanitizer.sanitizeImageSrc(imageUrl);
+    if (safeSrc != null && safeSrc.isNotEmpty) {
       buffer.writeln(
-        '  <img src="${_escapeAttr(imageUrl)}" alt="Template $templateNum Illustration" '
+        '  <img src="${_escapeAttr(safeSrc)}" alt="Template $templateNum Illustration" '
             'style="max-width: 100%; height: auto; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); display: inline-block;" loading="lazy" />',
       );
     }
@@ -573,8 +580,13 @@ class TextHtmlRenderer {
     return null;
   }
 
-  static String _escapeAttr(String url) {
-    return url.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+  static String _escapeAttr(String value) {
+    return value
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
   }
 
   static List<_InlineToken> _tokenizeInline(String text) {

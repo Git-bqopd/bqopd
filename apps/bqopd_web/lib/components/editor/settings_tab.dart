@@ -28,6 +28,7 @@ class _SettingsTabState extends State<SettingsTab> {
   String _volume = '';
   String _issue = '';
   String _wholeNumber = '';
+  bool _pendingNavigateOnSave = false;
 
   @override
   void initState() {
@@ -40,6 +41,14 @@ class _SettingsTabState extends State<SettingsTab> {
     super.didUpdateComponent(oldComponent);
     if (oldComponent.fanzine != component.fanzine) {
       _syncLocalFields();
+    }
+    if (_pendingNavigateOnSave && oldComponent.isSaving && !component.isSaving) {
+      _pendingNavigateOnSave = false;
+      Future.microtask(() {
+        if (mounted) {
+          Router.of(context).push('/profile');
+        }
+      });
     }
   }
 
@@ -64,6 +73,7 @@ class _SettingsTabState extends State<SettingsTab> {
       firstPageImage = firstPage.gridUrl ?? firstPage.imageUrl;
     }
 
+    _pendingNavigateOnSave = true;
     component.bloc.add(UpdateFanzineMetadata(
       _title,
       _volume,
@@ -71,12 +81,6 @@ class _SettingsTabState extends State<SettingsTab> {
       _wholeNumber,
       gridCoverImage: firstPageImage,
     ));
-
-    Future.delayed(const Duration(milliseconds: 150), () {
-      if (mounted) {
-        Router.of(context).push('/profile');
-      }
-    });
   }
 
   @override

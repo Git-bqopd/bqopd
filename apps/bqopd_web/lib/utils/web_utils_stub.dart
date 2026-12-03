@@ -154,3 +154,18 @@ String insertTextAtCursor(
       : '$currentFallback$snippet';
 }
 
+/// Server VM stub for rendering alternating page bands and dashed page-break
+/// boundaries behind a manuscript textarea.
+void renderManuscriptPageBreakBackdrop(
+  String textareaId,
+  String backdropId,
+  List<int> pageStartOffsets,
+) {}
+
+/// Server VM stub for dimming the page-break backdrop while the user edits.
+void dimManuscriptPageBreakBackdrop(String backdropId) {}
+
+/// Server VM stub for clearing the page-break backdrop.
+void clearManuscriptPageBreakBackdrop(String backdropId) {}
+
+

@@ -315,66 +315,99 @@ class WebFanzineRepository implements IFanzineRepository {
 
         await fsSetDoc('fanzines/$fanzineId', jsonEncode(fzDataToSave), true);
 
-        if (draftManuscript != null) {
-          await fsSetDoc(
-            'fanzines/$fanzineId/manuscript/main',
-            jsonEncode({
-              ...draftManuscript.toMap(),
-              'updatedAt': WebFieldValue.serverTimestamp(),
-            }),
-            true,
-          );
-        }
-
-        if (updatedFz.shortCode != null) {
+        // Register shortcode IMMEDIATELY after creating fanzine doc so the folio is always openable
+        if (updatedFz.shortCode != null && updatedFz.shortCode!.trim().isNotEmpty) {
           final scData = {
             'type': 'fanzine',
             'contentId': fanzineId,
             'displayCode': updatedFz.shortCode,
             'createdAt': WebFieldValue.serverTimestamp(),
           };
-          await fsSetDoc('shortcodes/${updatedFz.shortCode!.toUpperCase()}',
-              jsonEncode(scData), true);
+          try {
+            await fsSetDoc(
+              'shortcodes/${updatedFz.shortCode!.toUpperCase()}',
+              jsonEncode(scData),
+              true,
+            );
+          } catch (e) {
+            print('[WebFanzineRepository] Shortcode registration warning for ${updatedFz.shortCode}: $e');
+          }
         }
 
-        for (var p in pages) {
-          final pageData = {
-            'imageId': p.imageId,
-            'imageUrl': p.imageUrl,
-            'gridUrl': p.gridUrl,
-            'listUrl': p.listUrl,
-            'pageNumber': p.pageNumber,
-            'status': p.status,
-            'spreadPosition': p.spreadPosition,
-            'sidePreference': p.sidePreference,
-            'templateId': p.templateId,
-            'width': p.width,
-            'height': p.height,
-            'is5x8': p.is5x8,
-            if (p.text != null) 'text': p.text,
-            if (p.textHtml != null) 'text_html': p.textHtml,
-            if (p.flowSource != null) 'flowSource': p.flowSource,
-            if (p.sheetHash != null) 'sheetHash': p.sheetHash,
-            if (p.manuscriptSheetIndex != null)
-              'manuscriptSheetIndex': p.manuscriptSheetIndex,
-            'createdAt': WebFieldValue.serverTimestamp(),
-          };
-          await fsSetDoc(
-              'fanzines/$fanzineId/pages/${p.id}', jsonEncode(pageData), true);
+        // Persist all folio pages in parallel so 24-page folios commit quickly
+        if (pages.isNotEmpty) {
+          await Future.wait(
+            pages.map((p) async {
+              final pageData = {
+                'imageId': p.imageId,
+                'imageUrl': p.imageUrl,
+                'gridUrl': p.gridUrl,
+                'listUrl': p.listUrl,
+                'pageNumber': p.pageNumber,
+                'status': p.status,
+                'spreadPosition': p.spreadPosition,
+                'sidePreference': p.sidePreference,
+                'templateId': p.templateId,
+                'width': p.width,
+                'height': p.height,
+                'is5x8': p.is5x8,
+                if (p.text != null) 'text': p.text,
+                if (p.textHtml != null) 'text_html': p.textHtml,
+                if (p.flowSource != null) 'flowSource': p.flowSource,
+                if (p.sheetHash != null) 'sheetHash': p.sheetHash,
+                if (p.manuscriptSheetIndex != null)
+                  'manuscriptSheetIndex': p.manuscriptSheetIndex,
+                'createdAt': WebFieldValue.serverTimestamp(),
+              };
+              try {
+                await fsSetDoc(
+                  'fanzines/$fanzineId/pages/${p.id}',
+                  jsonEncode(pageData),
+                  true,
+                );
+              } catch (e) {
+                print('[WebFanzineRepository] Failed to save page ${p.id}: $e');
+              }
+            }),
+          );
         }
 
-        await _syncFanzineImageStatuses(
-          fanzineId: fanzineId,
-          isLive: updatedFz.isLive,
-          knownPages: pages,
-        );
+        // Persist draft manuscript subdocument (isolated so a rules mismatch never blocks folio commit)
+        if (draftManuscript != null) {
+          try {
+            await fsSetDoc(
+              'fanzines/$fanzineId/manuscript/main',
+              jsonEncode({
+                ...draftManuscript.toMap(),
+                'updatedAt': WebFieldValue.serverTimestamp(),
+              }),
+              true,
+            );
+          } catch (e) {
+            print('[WebFanzineRepository] Manuscript subdoc write failed (ensure firestore.rules deployed): $e');
+          }
+        }
 
-        await _stampOriginMetadata(
-          fanzineId: fanzineId,
-          shortCode: updatedFz.shortCode,
-          title: updatedFz.title,
-          knownPages: pages,
-        );
+        try {
+          await _syncFanzineImageStatuses(
+            fanzineId: fanzineId,
+            isLive: updatedFz.isLive,
+            knownPages: pages,
+          );
+        } catch (e) {
+          print('[WebFanzineRepository] Image status sync warning: $e');
+        }
+
+        try {
+          await _stampOriginMetadata(
+            fanzineId: fanzineId,
+            shortCode: updatedFz.shortCode,
+            title: updatedFz.title,
+            knownPages: pages,
+          );
+        } catch (e) {
+          print('[WebFanzineRepository] Origin metadata stamp warning: $e');
+        }
 
         UnsavedFanzineRegistry.remove(fanzineId);
         UnsavedFanzineRegistry.getOrCreateFanzineController(fanzineId).add(updatedFz);

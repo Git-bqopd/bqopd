@@ -4,18 +4,22 @@ Provides server-side verified address geocoding with Firestore caching,
 fast spatial nearest-neighbor letter queries over pre-indexed coordinates,
 Google Maps rasterization, baseline-grid multi-column typography layout
 compilation with open-source Google Fonts (Arimo & Anton variable fonts),
-deterministic Page Display List command execution, font diagnostic inspection,
-and direct multi-scale WebP Storage uploads.
+deterministic Page Display List command execution, and direct multi-scale
+WebP Storage uploads.
 """
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import html
+from html.parser import HTMLParser
 from io import BytesIO
+import ipaddress
 import json
 import math
 import os
 import random
 import re
+import socket
 import string
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,10 +41,16 @@ set_global_options(max_instances=10)
 MAPS_API_KEY = SecretParam("MAPS_API_KEY")
 
 
-def get_maps_api_key(override_key: Optional[str] = None) -> str:
-  """Resolves the Google Maps API key from override, SecretParam, or environment."""
-  if override_key and override_key.strip():
-    return override_key.strip()
+_SECRET_KEY_RE = re.compile(r"([?&]key=)[^&\s'\"]+", re.IGNORECASE)
+
+
+def _redact_secrets(text: Any) -> str:
+  """Redacts API key query parameters from strings before logging or returning."""
+  return _SECRET_KEY_RE.sub(r"\1REDACTED", str(text or ""))
+
+
+def get_maps_api_key() -> str:
+  """Resolves the Google Maps API key exclusively from SecretParam or server env."""
   try:
     if MAPS_API_KEY.value:
       return MAPS_API_KEY.value
@@ -332,7 +342,11 @@ def resolve_or_cache_geocode(
     )
 
   resolved: Optional[Dict[str, Any]] = None
-  active_key = get_maps_api_key(api_key)
+  active_key = (
+      api_key.strip()
+      if isinstance(api_key, str) and api_key.strip()
+      else get_maps_api_key()
+  )
 
   # 2. Query Google Geocoding API server-side
   if active_key:
@@ -390,7 +404,7 @@ def resolve_or_cache_geocode(
     except Exception as e:
       print(
           f"[resolve_or_cache_geocode] Google Geocoding API failed for"
-          f" '{clean_loc}': {e}"
+          f" '{clean_loc}': {_redact_secrets(e)}"
       )
 
   # 3. Fallback to Nominatim if Google Geocoding was unavailable
@@ -468,7 +482,6 @@ def geocode_location_http(location_str: str) -> Optional[Dict[str, Any]]:
 
 
 _font_cache: Dict[Tuple[str, int, bool, bool], ImageFont.ImageFont] = {}
-_font_resolved_sources: Dict[Tuple[str, int, bool, bool], str] = {}
 
 
 def get_font_path_candidates(
@@ -548,7 +561,6 @@ def get_font(
 
   candidates = get_font_path_candidates(font_family, bold=bold, italic=italic)
   font_obj: Optional[ImageFont.ImageFont] = None
-  resolved_path: str = "fallback_default"
 
   for path in candidates:
     if os.path.exists(path):
@@ -563,7 +575,6 @@ def get_font(
               font_obj.set_variation_by_name("Bold" if bold else "Regular")
           except Exception:
             pass
-        resolved_path = path
         break
       except Exception:
         continue
@@ -571,13 +582,10 @@ def get_font(
   if font_obj is None:
     try:
       font_obj = ImageFont.truetype("DejaVuSans.ttf", size=size)
-      resolved_path = "system_dejavu_name"
     except Exception:
       font_obj = ImageFont.load_default()
-      resolved_path = "pillow_internal_default"
 
   _font_cache[cache_key] = font_obj
-  _font_resolved_sources[cache_key] = resolved_path
   return font_obj
 
 
@@ -686,23 +694,130 @@ def init_page_canvas() -> Tuple[Image.Image, ImageDraw.ImageDraw]:
   return canvas, ctx
 
 
-def download_remote_image(url: str, timeout: int = 6) -> Optional[Image.Image]:
-  """Downloads and decodes an image URL into a Pillow Image."""
-  if not url or not url.strip().startswith("http"):
+MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MB cap
+ALLOWED_REMOTE_IMAGE_HOSTS = frozenset({
+    "firebasestorage.googleapis.com",
+    "storage.googleapis.com",
+    "bqopd-9ce06.appspot.com",
+    "bqopd-9ce06.firebasestorage.app",
+    "lh3.googleusercontent.com",
+    "bqopd.com",
+    "www.bqopd.com",
+})
+MAPS_STATIC_HOSTS = frozenset({"maps.googleapis.com"})
+
+
+def _is_public_ip(ip_str: str) -> bool:
+  """Returns True only for globally routable unicast IP addresses."""
+  try:
+    addr = ipaddress.ip_address(ip_str)
+  except ValueError:
+    return False
+  return (
+      addr.is_global
+      and not addr.is_private
+      and not addr.is_loopback
+      and not addr.is_link_local
+      and not addr.is_multicast
+      and not addr.is_reserved
+      and not addr.is_unspecified
+  )
+
+
+def _validate_remote_image_url(url: str, *, allow_maps: bool = False) -> str:
+  """Validates that an outbound image URL is HTTPS, on an allowlisted host, and public IP."""
+  if not isinstance(url, str):
+    raise ValueError("Image URL must be a string.")
+  cleaned = url.strip()
+  if not cleaned:
+    raise ValueError("Image URL is empty.")
+
+  parsed = urllib.parse.urlparse(cleaned)
+  if parsed.scheme.lower() != "https":
+    raise ValueError("Only HTTPS image URLs are allowed.")
+  if parsed.username or parsed.password:
+    raise ValueError("Credentials in image URLs are not allowed.")
+  if parsed.port not in (None, 443):
+    raise ValueError("Non-standard ports in image URLs are not allowed.")
+
+  hostname = (parsed.hostname or "").lower().rstrip(".")
+  allowed_hosts = (
+      ALLOWED_REMOTE_IMAGE_HOSTS | MAPS_STATIC_HOSTS
+      if allow_maps
+      else ALLOWED_REMOTE_IMAGE_HOSTS
+  )
+  if hostname not in allowed_hosts:
+    raise ValueError(f"Host '{hostname}' is not in the allowed image host list.")
+
+  try:
+    addr_infos = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+  except socket.gaierror as e:
+    raise ValueError(f"DNS resolution failed for '{hostname}': {e}") from e
+
+  if not addr_infos:
+    raise ValueError(f"No IP addresses resolved for '{hostname}'.")
+
+  for info in addr_infos:
+    ip_str = info[4][0]
+    if not _is_public_ip(ip_str):
+      raise ValueError(f"Resolved IP for '{hostname}' is not publicly routable.")
+
+  return cleaned
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+  """Re-validates every HTTP redirect target against SSRF allowlist and IP rules."""
+
+  def __init__(self, *, allow_maps: bool = False):
+    super().__init__()
+    self._allow_maps = allow_maps
+
+  def redirect_request(self, req, fp, code, msg, headers, newurl):
+    target_url = urllib.parse.urljoin(req.full_url, newurl)
+    _validate_remote_image_url(target_url, allow_maps=self._allow_maps)
+    return super().redirect_request(req, fp, code, msg, headers, target_url)
+
+
+def download_remote_image(
+    url: str,
+    timeout: int = 6,
+    *,
+    allow_maps: bool = False,
+    max_bytes: int = MAX_REMOTE_IMAGE_BYTES,
+) -> Optional[Image.Image]:
+  """Downloads and decodes an allowlisted HTTPS image URL into a Pillow Image."""
+  if not url or not isinstance(url, str):
     return None
   try:
+    safe_url = _validate_remote_image_url(url, allow_maps=allow_maps)
+    opener = urllib.request.build_opener(
+        _SafeRedirectHandler(allow_maps=allow_maps)
+    )
     req = urllib.request.Request(
-        url.strip(),
+        safe_url,
         headers={"User-Agent": "bqopd-server-publisher/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-      data = resp.read()
+    with opener.open(req, timeout=timeout) as resp:
+      content_length = resp.headers.get("Content-Length")
+      if content_length and content_length.isdigit():
+        if int(content_length) > max_bytes:
+          raise ValueError(
+              f"Remote image exceeds max allowed size ({max_bytes} bytes)."
+          )
+      data = resp.read(max_bytes + 1)
+      if len(data) > max_bytes:
+        raise ValueError(
+            f"Remote image exceeds max allowed size ({max_bytes} bytes)."
+        )
       img = Image.open(BytesIO(data))
       if img.mode in ("RGBA", "P"):
         img = img.convert("RGB")
       return img
   except Exception as e:
-    print(f"[download_remote_image] Could not fetch '{url}': {e}")
+    print(
+        f"[download_remote_image] Could not fetch '{_redact_secrets(url)}':"
+        f" {_redact_secrets(e)}"
+    )
     return None
 
 
@@ -816,6 +931,178 @@ def upload_three_webp_scales(
   return orig_url, list_url, grid_url
 
 
+_ALLOWED_HTML_TAGS = frozenset({
+    "div", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+    "span", "strong", "b", "em", "i", "del", "s", "u",
+    "code", "pre", "blockquote", "ul", "ol", "li",
+    "hr", "br", "a", "figure", "figcaption", "img",
+    "table", "thead", "tbody", "tr", "th", "td",
+})
+_DROP_CONTENT_HTML_TAGS = frozenset({
+    "script", "style", "iframe", "frame", "frameset", "object",
+    "embed", "applet", "svg", "math", "template", "noscript",
+    "textarea", "title", "xmp", "select", "option",
+})
+_VOID_HTML_TAGS = frozenset({"br", "hr", "img"})
+_GLOBAL_ALLOWED_HTML_ATTRS = frozenset({"class", "style", "title", "dir", "lang"})
+_TAG_ALLOWED_HTML_ATTRS = {
+    "a": frozenset({"href", "target", "rel"}),
+    "img": frozenset({"src", "alt", "width", "height", "loading"}),
+}
+_DANGEROUS_CSS_RE = re.compile(
+    r"(?:expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:|url\s*\(|@import|-moz-binding|behavior\s*:|\\)",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_reader_url(raw_url: str, *, allow_mailto: bool = False) -> Optional[str]:
+  decoded = html.unescape(raw_url or "").strip()
+  if not decoded:
+    return None
+  normalized = re.sub(r"[\x00-\x20\x7f]+", "", decoded)
+  if not normalized or normalized.startswith("//"):
+    return None
+  if normalized.startswith("/"):
+    return decoded
+  if allow_mailto and normalized.startswith("#"):
+    return decoded
+  scheme_match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", normalized)
+  if not scheme_match:
+    return decoded
+  scheme = scheme_match.group(1).lower()
+  allowed = {"http", "https", "mailto"} if allow_mailto else {"http", "https"}
+  return decoded if scheme in allowed else None
+
+
+def _sanitize_reader_style(raw_style: str) -> str:
+  safe_decls: List[str] = []
+  for decl in (raw_style or "").split(";"):
+    decl = decl.strip()
+    if ":" not in decl:
+      continue
+    prop, val = decl.split(":", 1)
+    prop = prop.strip().lower()
+    val = val.strip()
+    if not re.match(r"^[a-z-]+$", prop):
+      continue
+    if _DANGEROUS_CSS_RE.search(val):
+      continue
+    if prop == "position" and ("fixed" in val.lower() or "sticky" in val.lower()):
+      continue
+    safe_decls.append(f"{prop}: {val}")
+  return "; ".join(safe_decls)
+
+
+class _ReaderHtmlSanitizer(HTMLParser):
+  """Allowlist HTML sanitizer for server-stored `text_html`."""
+
+  def __init__(self) -> None:
+    super().__init__(convert_charrefs=False)
+    self._out: List[str] = []
+    self._drop_tag: Optional[str] = None
+
+  def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+    t = tag.lower()
+    if self._drop_tag is not None:
+      return
+    if t in _DROP_CONTENT_HTML_TAGS:
+      self._drop_tag = t
+      return
+    if t not in _ALLOWED_HTML_TAGS:
+      return
+    self._out.append(self._format_tag(t, attrs, self_closing=t in _VOID_HTML_TAGS))
+
+  def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+    t = tag.lower()
+    if self._drop_tag is not None or t in _DROP_CONTENT_HTML_TAGS or t not in _ALLOWED_HTML_TAGS:
+      return
+    self._out.append(self._format_tag(t, attrs, self_closing=True))
+
+  def handle_endtag(self, tag: str) -> None:
+    t = tag.lower()
+    if self._drop_tag is not None:
+      if t == self._drop_tag:
+        self._drop_tag = None
+      return
+    if t in _ALLOWED_HTML_TAGS and t not in _VOID_HTML_TAGS:
+      self._out.append(f"</{t}>")
+
+  def handle_data(self, data: str) -> None:
+    if self._drop_tag is None:
+      self._out.append(html.escape(data, quote=False))
+
+  def handle_entityref(self, name: str) -> None:
+    if self._drop_tag is None:
+      self._out.append(f"&{name};")
+
+  def handle_charref(self, name: str) -> None:
+    if self._drop_tag is None:
+      self._out.append(f"&#{name};")
+
+  def _format_tag(
+      self,
+      tag: str,
+      attrs: List[Tuple[str, Optional[str]]],
+      *,
+      self_closing: bool,
+  ) -> str:
+    allowed = _GLOBAL_ALLOWED_HTML_ATTRS | _TAG_ALLOWED_HTML_ATTRS.get(tag, frozenset())
+    safe_attrs: Dict[str, str] = {}
+    for raw_k, raw_v in attrs:
+      k = (raw_k or "").lower()
+      if not k or k.startswith("on") or k not in allowed or k in safe_attrs:
+        continue
+      v = html.unescape(raw_v or "")
+      if k == "class":
+        cleaned = re.sub(r"[^a-zA-Z0-9_\-\s]", "", v).strip()
+        if cleaned:
+          safe_attrs["class"] = cleaned
+      elif k == "style":
+        cleaned = _sanitize_reader_style(v)
+        if cleaned:
+          safe_attrs["style"] = cleaned
+      elif k == "href":
+        safe_url = _is_safe_reader_url(raw_v or "", allow_mailto=True)
+        if safe_url is not None:
+          safe_attrs["href"] = safe_url
+      elif k == "src":
+        safe_url = _is_safe_reader_url(raw_v or "", allow_mailto=False)
+        if safe_url is not None:
+          safe_attrs["src"] = safe_url
+      elif k == "target":
+        if v.strip().lower() in ("_blank", "_self"):
+          safe_attrs["target"] = v.strip().lower()
+      elif k == "loading":
+        if v.strip().lower() in ("lazy", "eager"):
+          safe_attrs["loading"] = v.strip().lower()
+      elif k in ("width", "height"):
+        if re.match(r"^\d{1,4}(px|%)?$", v.strip()):
+          safe_attrs[k] = v.strip()
+      else:
+        safe_attrs[k] = v
+
+    if tag == "a" and safe_attrs.get("target") == "_blank":
+      safe_attrs["rel"] = "noopener noreferrer"
+
+    attrs_str = "".join(
+        f' {k}="{html.escape(v, quote=True)}"' for k, v in safe_attrs.items()
+    )
+    return f"<{tag}{attrs_str} />" if self_closing else f"<{tag}{attrs_str}>"
+
+  def get_html(self) -> str:
+    return "".join(self._out)
+
+
+def sanitize_reader_html(raw_html: str) -> str:
+  """Sanitizes pre-baked reader HTML against an allowlist of safe tags/attrs."""
+  if not raw_html or not isinstance(raw_html, str):
+    return ""
+  parser = _ReaderHtmlSanitizer()
+  parser.feed(raw_html)
+  parser.close()
+  return parser.get_html()
+
+
 def rasterize_display_sheet(sheet: Dict[str, Any]) -> Tuple[Image.Image, str, str]:
   """Executes pre-calculated DrawCommands on a 2000x3200 canvas without making layout decisions.
 
@@ -830,10 +1117,12 @@ def rasterize_display_sheet(sheet: Dict[str, Any]) -> Tuple[Image.Image, str, st
 
   commands = sheet.get("commands", [])
   extracted_text = str(sheet.get("extractedText", "") or "")
-  extracted_text_html = str(
-      sheet.get("extractedTextHtml", "")
-      or sheet.get("extracted_text_html", "")
-      or ""
+  extracted_text_html = sanitize_reader_html(
+      str(
+          sheet.get("extractedTextHtml", "")
+          or sheet.get("extracted_text_html", "")
+          or ""
+      )
   )
 
   for cmd in commands:
@@ -1442,59 +1731,160 @@ def render_publisher_pages_internal(
 
 
 # ---------------------------------------------------------------------------
-# Cloud Functions Callables: Diagnostics, Geocoding, Search, and Map Cover
+# Callable Authentication & Authorization Helpers
 # ---------------------------------------------------------------------------
 
+ALLOWED_ROLES = {"admin", "moderator", "curator", "terminalGM"}
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
 
-@https_fn.on_call()
-def check_server_fonts(req: https_fn.CallableRequest) -> Dict[str, Any]:
-  """Diagnostic callable to inspect font availability and test-render on server."""
-  fonts_dir_exists = os.path.exists(FONTS_DIR)
-  bundled_files = os.listdir(FONTS_DIR) if fonts_dir_exists else []
 
-  system_paths = [
-      "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-      "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-      "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
-      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
-  ]
-  system_found = [p for p in system_paths if os.path.exists(p)]
-
-  tests = {}
-  for family, sz, bold, italic, name in [
-      ("Anton", 60, False, False, "Anton_60"),
-      ("Anton", 46, False, False, "Anton_46"),
-      ("Anton", 40, False, False, "Anton_40"),
-      ("Arimo", 40, False, False, "Arimo_40"),
-      ("Arimo", 30, False, True, "Arimo_30_Italic"),
-  ]:
-    f_obj = get_font(family, sz, bold=bold, italic=italic)
-    source = _font_resolved_sources.get(
-        (family.lower(), sz, bold, italic), "unknown"
+def _require_auth(req: https_fn.CallableRequest) -> Tuple[str, Dict[str, Any]]:
+  """Requires a signed-in, non-anonymous Firebase Auth caller."""
+  if not req.auth or not getattr(req.auth, "uid", None):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
+        message="Authentication required.",
     )
-    width = measure_text_width("THE FANTASY FAN 1934", f_obj)
-    tests[name] = {
-        "source": source,
-        "is_bundled": source.startswith(FONTS_DIR),
-        "width_sample": width,
-        "is_default_fallback": source == "pillow_internal_default",
-    }
+  token = req.auth.token if isinstance(req.auth.token, dict) else {}
+  firebase_info = token.get("firebase")
+  if isinstance(firebase_info, dict) and firebase_info.get("sign_in_provider") == "anonymous":
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
+        message="A registered account is required for this action.",
+    )
+  return str(req.auth.uid), token
 
-  return {
-      "status": "success",
-      "fonts_dir": FONTS_DIR,
-      "fonts_dir_exists": fonts_dir_exists,
-      "bundled_fonts_found": bundled_files,
-      "system_fonts_found": system_found,
-      "test_render": tests,
-  }
+
+def _is_staff_claims(token: Dict[str, Any]) -> bool:
+  """Returns True when the caller holds admin, moderator, or curator custom claims."""
+  return bool(
+      token.get("admin") or token.get("moderator") or token.get("curator")
+  )
+
+
+def _validate_safe_id(value: Any, field_name: str) -> str:
+  """Validates Firestore/Storage document identifiers against path traversal."""
+  if not isinstance(value, str):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message=f"'{field_name}' must be a non-empty string.",
+    )
+  cleaned = value.strip()
+  if not cleaned or ".." in cleaned or not _SAFE_ID_RE.match(cleaned):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message=f"'{field_name}' contains invalid characters.",
+    )
+  return cleaned
+
+
+def _resolve_effective_owner_uid(
+    caller_uid: str,
+    caller_token: Dict[str, Any],
+    requested_owner_uid: Any,
+) -> str:
+  """Uses the caller's UID for standard users; allows staff to specify an owner UID."""
+  if _is_staff_claims(caller_token) and isinstance(requested_owner_uid, str):
+    candidate = requested_owner_uid.strip()
+    if candidate:
+      return _validate_safe_id(candidate, "ownerUserId")
+  return caller_uid
+
+
+def _status_from_fanzine_data(fz_data: Optional[Dict[str, Any]]) -> str:
+  """Returns 'published' if the parent fanzine is live, else 'draft'."""
+  if fz_data and (
+      fz_data.get("isLive") is True or fz_data.get("status") == "live"
+  ):
+    return "published"
+  return "draft"
+
+
+def _verify_fanzine_write_access(
+    db: firestore.Client,
+    fanzine_id: str,
+    caller_uid: str,
+    caller_token: Dict[str, Any],
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+  """Verifies caller can compile/modify pages for `fanzine_id`.
+
+  - If `fanzines/{fanzine_id}` exists: caller must be owner, editor, curator, or staff.
+  - If it does not exist yet (brand-new unsaved draft folio): allowed for the
+    authenticated caller, and returns `(None, False)` so callers cannot hijack
+    unrelated existing images via a fabricated fanzine ID.
+  """
+  fz_doc = db.collection("fanzines").document(fanzine_id).get()
+  if not fz_doc.exists:
+    return None, False
+
+  fz_data = fz_doc.to_dict() or {}
+  if _is_staff_claims(caller_token):
+    return fz_data, True
+
+  editors = fz_data.get("editors") or []
+  curators = fz_data.get("curators") or []
+  is_authorized = (
+      fz_data.get("ownerId") == caller_uid
+      or fz_data.get("editorId") == caller_uid
+      or (isinstance(editors, list) and caller_uid in editors)
+      or (isinstance(curators, list) and caller_uid in curators)
+  )
+  if not is_authorized:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+        message="You do not have permission to modify this fanzine.",
+    )
+  return fz_data, True
+
+
+def _verify_image_write_access(
+    db: firestore.Client,
+    image_id: str,
+    fanzine_id: str,
+    caller_uid: str,
+    caller_token: Dict[str, Any],
+    fanzine_exists_and_authorized: bool,
+) -> bool:
+  """Verifies caller can write/overwrite `images/{image_id}` and returns whether it exists."""
+  img_doc = db.collection("images").document(image_id).get()
+  if not img_doc.exists:
+    return False
+
+  if _is_staff_claims(caller_token):
+    return True
+
+  img_data = img_doc.to_dict() or {}
+  is_uploader = (
+      img_data.get("uid") == caller_uid
+      or img_data.get("uploaderId") == caller_uid
+  )
+  if is_uploader:
+    return True
+
+  used_in = img_data.get("usedInFanzines") or []
+  belongs_to_authorized_fanzine = fanzine_exists_and_authorized and (
+      img_data.get("folioContext") == fanzine_id
+      or (isinstance(used_in, list) and fanzine_id in used_in)
+  )
+  if belongs_to_authorized_fanzine:
+    return True
+
+  raise https_fn.HttpsError(
+      code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+      message="You do not have permission to modify this page image.",
+  )
+
+
+# ---------------------------------------------------------------------------
+# Cloud Functions Callables: Geocoding, Search, and Map Cover
+# ---------------------------------------------------------------------------
 
 
 @https_fn.on_call(secrets=[MAPS_API_KEY])
 def geocode_address(req: https_fn.CallableRequest) -> Dict[str, Any]:
   """Server-side verified address geocoding with Firestore caching."""
+  _require_auth(req)
+
   data = req.data or {}
   raw_address = data.get("address", "")
   if not isinstance(raw_address, str) or not raw_address.strip():
@@ -1527,6 +1917,8 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
   Uses inscribed-circle boundary checks so rectangular geohash rings never
   exclude closer East-West letters in favor of farther North-South letters.
   """
+  _require_auth(req)
+
   data = req.data or {}
   try:
     target_lat = float(data.get("lat"))
@@ -1669,28 +2061,56 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
 @https_fn.on_call(secrets=[MAPS_API_KEY])
 def fetch_static_map(req: https_fn.CallableRequest) -> Dict[str, Any]:
   """Fetches an official Google Maps Static API image server-side."""
+  _require_auth(req)
+
   data = req.data or {}
   markers = data.get("markers", [])
-  width = int(data.get("width", 400))
-  height = int(data.get("height", 640))
-  scale = int(data.get("scale", 2))
-  api_key = get_maps_api_key(data.get("api_key") or data.get("apiKey"))
+  if not isinstance(markers, list):
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        "'markers' must be a list.",
+    )
+  try:
+    width = max(1, min(int(data.get("width", 400)), 2048))
+    height = max(1, min(int(data.get("height", 640)), 2048))
+    scale = max(1, min(int(data.get("scale", 2)), 2))
+  except (TypeError, ValueError):
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        "'width', 'height', and 'scale' must be valid integers.",
+    )
+
+  api_key = get_maps_api_key()
+  if not api_key:
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+        "Google Maps API key is not configured on the server.",
+    )
 
   query_parts = [
       f"size={width}x{height}",
       f"scale={scale}",
       "maptype=roadmap",
-      f"key={api_key}",
+      f"key={urllib.parse.quote(api_key, safe='')}",
   ]
 
-  for m in markers:
+  for m in markers[:200]:
+    if not isinstance(m, dict):
+      continue
     lat = m.get("lat")
     lng = m.get("lng")
     if lat is not None and lng is not None:
-      is_center = m.get("isCenter", False)
+      try:
+        lat_f = float(lat)
+        lng_f = float(lng)
+      except (TypeError, ValueError):
+        continue
+      if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lng_f <= 180.0):
+        continue
+      is_center = bool(m.get("isCenter", False))
       color = "0xd32f2f" if is_center else "0xea4335"
       size = "mid" if is_center else "small"
-      query_parts.append(f"markers=color:{color}%7Csize:{size}%7C{lat},{lng}")
+      query_parts.append(f"markers=color:{color}%7Csize:{size}%7C{lat_f},{lng_f}")
 
   url = f"https://maps.googleapis.com/maps/api/staticmap?{'&'.join(query_parts)}"
 
@@ -1703,18 +2123,20 @@ def fetch_static_map(req: https_fn.CallableRequest) -> Dict[str, Any]:
         },
     )
     with urllib.request.urlopen(req_obj, timeout=12) as response:
-      raw_bytes = response.read()
+      raw_bytes = response.read(MAX_REMOTE_IMAGE_BYTES + 1)
+      if len(raw_bytes) > MAX_REMOTE_IMAGE_BYTES:
+        raise ValueError("Static map response exceeded maximum size.")
       b64_str = base64.b64encode(raw_bytes).decode("utf-8")
       return {
           "status": "success",
           "data_url": f"data:image/png;base64,{b64_str}",
       }
   except Exception as e:
-    print(f"[fetch_static_map error]: {e}")
+    safe_err = _redact_secrets(e)
+    print(f"[fetch_static_map error]: {safe_err}")
     return {
         "status": "error",
-        "message": str(e),
-        "fallback_url": url,
+        "message": "Failed to fetch static map image.",
     }
 
 
@@ -1732,25 +2154,24 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
   streams them to Cloud Storage with 2 vCPUs and 2048MB RAM, and registers Firestore records
   with pre-rendered static HTML (`text_html`).
   """
+  caller_uid, caller_token = _require_auth(req)
+
   data = req.data or {}
-  fanzine_id = data.get("fanzineId")
+  fanzine_id = _validate_safe_id(data.get("fanzineId"), "fanzineId")
   full_text = data.get("fullText", "")
   display_list_raw = data.get("displayList")
-  owner_user_id = data.get("ownerUserId") or (
-      req.auth.uid if req.auth else "system_web"
+  owner_user_id = _resolve_effective_owner_uid(
+      caller_uid, caller_token, data.get("ownerUserId")
   )
   template_id = data.get("templateId", "basic_text")
   start_page_number = int(data.get("startPageNumber", 1))
 
-  if not fanzine_id:
-    raise https_fn.HttpsError(
-        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-        "A 'fanzineId' parameter is required.",
-    )
-
   db = firestore.client()
   bucket = storage.bucket()
-  image_status = resolve_parent_image_status(db, fanzine_id)
+  fz_data, _ = _verify_fanzine_write_access(
+      db, fanzine_id, caller_uid, caller_token
+  )
+  image_status = _status_from_fanzine_data(fz_data)
 
   # 1. Primary: Use pre-calculated PageDisplayList from Dart layout engine
   pages_and_text: List[Tuple[Image.Image, str, str]] = []
@@ -1871,14 +2292,16 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
   visual/text fields and `sheetHash` without clobbering existing social counters,
   shortcodes, or creation timestamps on `images/{imageId}`.
   """
+  caller_uid, caller_token = _require_auth(req)
+
   data = req.data or {}
-  fanzine_id = data.get("fanzineId")
-  image_id = data.get("imageId")
+  fanzine_id = _validate_safe_id(data.get("fanzineId"), "fanzineId")
+  image_id = _validate_safe_id(data.get("imageId"), "imageId")
   text = data.get("text", "")
   sheet_data = data.get("sheet") or data.get("pageSheet")
   display_list_raw = data.get("displayList")
-  owner_user_id = data.get("ownerUserId") or (
-      req.auth.uid if req.auth else "system_web"
+  owner_user_id = _resolve_effective_owner_uid(
+      caller_uid, caller_token, data.get("ownerUserId")
   )
   template_id = data.get("templateId", "basic_text")
   is_update = bool(data.get("isUpdate", True))
@@ -1887,15 +2310,15 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
   title_param = data.get("title")
   page_number_param = data.get("pageNumber")
 
-  if not fanzine_id or not image_id:
-    raise https_fn.HttpsError(
-        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-        "'fanzineId' and 'imageId' parameters are required.",
-    )
-
   db = firestore.client()
   bucket = storage.bucket()
-  image_status = resolve_parent_image_status(db, fanzine_id)
+  fz_data, fz_exists = _verify_fanzine_write_access(
+      db, fanzine_id, caller_uid, caller_token
+  )
+  doc_exists = _verify_image_write_access(
+      db, image_id, fanzine_id, caller_uid, caller_token, fz_exists
+  )
+  image_status = _status_from_fanzine_data(fz_data)
 
   # 1. Check for structured sheet payload
   page_html = ""
@@ -1947,13 +2370,6 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
   )
 
   doc_ref = db.collection("images").document(image_id)
-  doc_exists = True
-  if not is_update:
-    try:
-      snap = doc_ref.get()
-      doc_exists = snap.exists
-    except Exception:
-      doc_exists = False
 
   image_updates: Dict[str, Any] = {
       "fileUrl": orig_url,
@@ -2027,35 +2443,40 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   Uploads 3 WebP sizes directly to Cloud Storage and registers the image record.
   """
+  caller_uid, caller_token = _require_auth(req)
+
   data = req.data or {}
-  fanzine_id = data.get("fanzineId")
-  owner_user_id = data.get("ownerUserId") or (
-      req.auth.uid if req.auth else "system_web"
+  fanzine_id = _validate_safe_id(data.get("fanzineId"), "fanzineId")
+  owner_user_id = _resolve_effective_owner_uid(
+      caller_uid, caller_token, data.get("ownerUserId")
   )
   center = data.get("center", {})
   letters = data.get("letters", [])
   short_code = data.get("shortCode") or generate_shortcode()
 
-  if not fanzine_id:
-    raise https_fn.HttpsError(
-        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-        "'fanzineId' is required.",
-    )
-
   db = firestore.client()
   bucket = storage.bucket()
-  image_status = resolve_parent_image_status(db, fanzine_id)
-  api_key = get_maps_api_key(data.get("apiKey") or data.get("api_key"))
+  fz_data, fz_exists = _verify_fanzine_write_access(
+      db, fanzine_id, caller_uid, caller_token
+  )
+  cover_image_id = f"map_cover_{fanzine_id}_1"
+  _verify_image_write_access(
+      db, cover_image_id, fanzine_id, caller_uid, caller_token, fz_exists
+  )
+  image_status = _status_from_fanzine_data(fz_data)
+  api_key = get_maps_api_key()
 
   markers_payload: List[Dict[str, Any]] = []
-  if center.get("lat") is not None and center.get("lng") is not None:
+  if isinstance(center, dict) and center.get("lat") is not None and center.get("lng") is not None:
     markers_payload.append({
         "lat": float(center["lat"]),
         "lng": float(center["lng"]),
         "isCenter": True,
     })
 
-  for l in letters:
+  for l in (letters if isinstance(letters, list) else [])[:200]:
+    if not isinstance(l, dict):
+      continue
     lat = l.get("lat")
     lng = l.get("lng")
     if lat is not None and lng is not None:
@@ -2065,24 +2486,28 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
           "isCenter": False,
       })
 
-  query_parts = [
-      "size=640x1024",
-      "scale=2",
-      "maptype=roadmap",
-      f"key={api_key}",
-  ]
-  for m in markers_payload:
-    lat = m["lat"]
-    lng = m["lng"]
-    is_center = m.get("isCenter", False)
-    color = "0xd32f2f" if is_center else "0xea4335"
-    size = "mid" if is_center else "small"
-    query_parts.append(f"markers=color:{color}%7Csize:{size}%7C{lat},{lng}")
+  map_img = None
+  if api_key:
+    query_parts = [
+        "size=640x1024",
+        "scale=2",
+        "maptype=roadmap",
+        f"key={urllib.parse.quote(api_key, safe='')}",
+    ]
+    for m in markers_payload:
+      lat = m["lat"]
+      lng = m["lng"]
+      if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        continue
+      is_center = m.get("isCenter", False)
+      color = "0xd32f2f" if is_center else "0xea4335"
+      size = "mid" if is_center else "small"
+      query_parts.append(f"markers=color:{color}%7Csize:{size}%7C{lat},{lng}")
 
-  static_map_url = (
-      f"https://maps.googleapis.com/maps/api/staticmap?{'&'.join(query_parts)}"
-  )
-  map_img = download_remote_image(static_map_url)
+    static_map_url = (
+        f"https://maps.googleapis.com/maps/api/staticmap?{'&'.join(query_parts)}"
+    )
+    map_img = download_remote_image(static_map_url, allow_maps=True)
 
   # Initialize 2000x3200 plate
   cover_canvas = Image.new(
@@ -2102,7 +2527,6 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
   # Render bottom-left QR code overlay pointing to https://bqopd.com/<short_code>
   draw_cover_qr_overlay(cover_canvas, short_code)
 
-  cover_image_id = f"map_cover_{fanzine_id}_1"
   storage_prefix = f"fanzines/{fanzine_id}"
   orig_url, list_url, grid_url = upload_three_webp_scales(
       canvas=cover_canvas,
@@ -2111,13 +2535,17 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
       token=cover_image_id,
   )
 
-  cover_title = data.get("title") or f"Letters near {center.get('address', '')}"
-  center_addr = center.get("address", "")
+  cover_title = str(
+      data.get("title") or f"Letters near {center.get('address', '')}"
+  )
+  center_addr = str(center.get("address", "") or "")
+  escaped_cover_title = html.escape(cover_title, quote=True)
+  escaped_center_addr = html.escape(center_addr, quote=True)
   cover_text = f"Map Cover: {cover_title}\nCenter: {center_addr}\nLetters: {len(letters)}"
   cover_html = (
       f"<div class=\"map-cover-text\">"
-      f"<h1 style=\"font-family: 'Anton', sans-serif; font-size: 26px; text-transform: uppercase; margin-bottom: 8px;\">{cover_title}</h1>"
-      f"<p style=\"font-family: 'Arimo', sans-serif; font-size: 14px; color: #475569; margin: 0 0 16px 0;\"><strong>Center:</strong> {center_addr}</p>"
+      f"<h1 style=\"font-family: 'Anton', sans-serif; font-size: 26px; text-transform: uppercase; margin-bottom: 8px;\">{escaped_cover_title}</h1>"
+      f"<p style=\"font-family: 'Arimo', sans-serif; font-size: 14px; color: #475569; margin: 0 0 16px 0;\"><strong>Center:</strong> {escaped_center_addr}</p>"
       f"<p style=\"font-family: 'Arimo', sans-serif; font-size: 13px; color: #64748b; margin: 0;\"><strong>Archival Radius:</strong> {len(letters)} historical letters found radiating from this location.</p>"
       f"</div>"
   )
@@ -2172,9 +2600,6 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
   }
 
 
-ALLOWED_ROLES = {"admin", "moderator", "curator", "terminalGM"}
-
-
 @https_fn.on_call()
 def set_user_roles(req: https_fn.CallableRequest) -> Dict[str, Any]:
   """Assigns independent capability roles to a user via Auth Custom Claims.
@@ -2185,13 +2610,7 @@ def set_user_roles(req: https_fn.CallableRequest) -> Dict[str, Any]:
   2. The `roles/{uid}` Firestore document mirror (for Settings UI display)
   3. The append-only `audit_log` collection
   """
-  if not req.auth:
-    raise https_fn.HttpsError(
-        code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
-        message="Authentication required.",
-    )
-
-  caller_token = req.auth.token or {}
+  caller_uid, caller_token = _require_auth(req)
   if not caller_token.get("admin"):
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
@@ -2239,7 +2658,7 @@ def set_user_roles(req: https_fn.CallableRequest) -> Dict[str, Any]:
   # 2. Update roles/{uid} mirror in Firestore
   db = firestore.client()
   roles_mirror_update["updatedAt"] = firestore.SERVER_TIMESTAMP
-  roles_mirror_update["updatedBy"] = req.auth.uid
+  roles_mirror_update["updatedBy"] = caller_uid
   db.collection("roles").document(target_uid).set(
       roles_mirror_update, merge=True
   )
@@ -2247,7 +2666,7 @@ def set_user_roles(req: https_fn.CallableRequest) -> Dict[str, Any]:
   # 3. Write append-only audit log
   db.collection("audit_log").add({
       "action": "set_user_roles",
-      "actor": req.auth.uid,
+      "actor": caller_uid,
       "target": target_uid,
       "roleUpdates": raw_roles,
       "resultingClaims": {k: new_claims.get(k, False) for k in ALLOWED_ROLES},

@@ -596,8 +596,14 @@ void focusFirstVisibleElementByIds(List<String> ids) {
 /// Reads the live value of a textarea element by ID, or returns null if absent.
 String? getTextareaValueById(String id) {
   final el = web.document.getElementById(id);
-  if (el is web.HTMLTextAreaElement) {
-    return el.value;
+  if (el != null) {
+    final jsEl = el as JSObject;
+    if (jsEl.has('value')) {
+      final raw = jsEl['value'];
+      if (raw != null) {
+        return (raw as JSString).toDart;
+      }
+    }
   }
   return null;
 }
@@ -605,8 +611,17 @@ String? getTextareaValueById(String id) {
 /// Returns the current cursor `selectionStart` offset for a textarea by ID (0 if unavailable).
 int getTextareaSelectionStart(String id) {
   final el = web.document.getElementById(id);
-  if (el is web.HTMLTextAreaElement) {
-    return el.selectionStart.clamp(0, el.value.length);
+  if (el != null) {
+    final jsEl = el as JSObject;
+    if (jsEl.has('selectionStart')) {
+      final rawStart = jsEl['selectionStart'];
+      final rawVal = jsEl['value'];
+      if (rawStart != null) {
+        final int start = (rawStart as JSNumber).toDartInt;
+        final int len = rawVal != null ? (rawVal as JSString).toDart.length : start;
+        return start.clamp(0, len);
+      }
+    }
   }
   return 0;
 }
@@ -687,4 +702,332 @@ String insertTextAtCursor(
       ? '$currentFallback\n$snippet'
       : '$currentFallback$snippet';
 }
+
+void _ensurePageBreakBackdropScript() {
+  final jsWin = web.window as JSObject;
+  if (jsWin.has('__bqopdPageBreakBackdropV1')) {
+    return;
+  }
+
+  final script = web.document.createElement('script') as web.HTMLScriptElement;
+  script.id = 'dynamic-manuscript-page-break-backdrop';
+  script.text = r'''
+window.__bqopdPageBreakBackdropV1 = true;
+window.__bqopdBackdropRegistry = window.__bqopdBackdropRegistry || new Map();
+
+window.renderManuscriptPageBreakBackdrop = function(textareaId, backdropId, offsetsJson) {
+  const ta = document.getElementById(textareaId);
+  const backdrop = document.getElementById(backdropId);
+  if (!ta || !backdrop) return;
+
+  let offsets = [];
+  try {
+    offsets = typeof offsetsJson === 'string' ? JSON.parse(offsetsJson) : offsetsJson;
+  } catch (_) {
+    offsets = [];
+  }
+  if (!Array.isArray(offsets)) offsets = [];
+
+  const prev = window.__bqopdBackdropRegistry.get(backdropId);
+  if (prev) {
+    if (prev.scrollHandler && prev.ta) {
+      prev.ta.removeEventListener('scroll', prev.scrollHandler);
+    }
+    if (prev.resizeObserver) {
+      prev.resizeObserver.disconnect();
+    }
+    if (prev.resizeTimer) {
+      clearTimeout(prev.resizeTimer);
+    }
+  }
+
+  function paint() {
+    const liveTa = document.getElementById(textareaId);
+    const liveBackdrop = document.getElementById(backdropId);
+    if (!liveTa || !liveBackdrop) return;
+
+    const text = liveTa.value || '';
+    if (!offsets.length || !text.length) {
+      liveBackdrop.innerHTML = '';
+      liveBackdrop.style.opacity = '1';
+      return;
+    }
+
+    const cs = window.getComputedStyle(liveTa);
+    const width = liveTa.clientWidth;
+    if (width <= 0) return;
+
+    const padLeft = parseFloat(cs.paddingLeft) || 12;
+    const padRight = parseFloat(cs.paddingRight) || 12;
+
+    // Temporary offscreen mirror matching textarea.clientWidth & typography verbatim
+    const mirror = document.createElement('div');
+    mirror.style.position = 'fixed';
+    mirror.style.left = '-99999px';
+    mirror.style.top = '0px';
+    mirror.style.visibility = 'hidden';
+    mirror.style.pointerEvents = 'none';
+    mirror.style.boxSizing = 'border-box';
+    mirror.style.width = width + 'px';
+    mirror.style.fontFamily = cs.fontFamily;
+    mirror.style.fontSize = cs.fontSize;
+    mirror.style.fontWeight = cs.fontWeight;
+    mirror.style.fontStyle = cs.fontStyle;
+    mirror.style.lineHeight = cs.lineHeight;
+    mirror.style.letterSpacing = cs.letterSpacing;
+    mirror.style.wordSpacing = cs.wordSpacing;
+    mirror.style.tabSize = cs.tabSize || '4';
+    mirror.style.paddingTop = cs.paddingTop;
+    mirror.style.paddingRight = cs.paddingRight;
+    mirror.style.paddingBottom = cs.paddingBottom;
+    mirror.style.paddingLeft = cs.paddingLeft;
+    mirror.style.whiteSpace = 'pre-wrap';
+    mirror.style.wordWrap = 'break-word';
+    mirror.style.overflowWrap = 'break-word';
+
+    const textNode = document.createTextNode(text + '\n ');
+    mirror.appendChild(textNode);
+    document.body.appendChild(mirror);
+
+    const mirrorRect = mirror.getBoundingClientRect();
+    const totalHeight = Math.max(mirror.scrollHeight, liveTa.scrollHeight, liveTa.clientHeight);
+
+    const breaks = [];
+    const range = document.createRange();
+
+    for (let i = 0; i < offsets.length; i++) {
+      const rawOff = Number(offsets[i]);
+      if (!Number.isFinite(rawOff)) continue;
+      const clamped = Math.max(0, Math.min(Math.floor(rawOff), text.length));
+
+      let rect = null;
+      try {
+        if (clamped < text.length) {
+          range.setStart(textNode, clamped);
+          range.setEnd(textNode, clamped + 1);
+          const rects = range.getClientRects();
+          for (let r = 0; r < rects.length; r++) {
+            if (rects[r].height > 0) {
+              rect = rects[r];
+              break;
+            }
+          }
+          if (!rect) rect = range.getBoundingClientRect();
+        } else {
+          range.setStart(textNode, text.length);
+          range.setEnd(textNode, text.length);
+          rect = range.getBoundingClientRect();
+        }
+      } catch (_) {}
+
+      if (!rect || rect.height <= 0) continue;
+
+      const relX = rect.left - mirrorRect.left;
+      const lineTop = Math.max(0, rect.top - mirrorRect.top);
+      const lineBottom = Math.max(lineTop + 1, rect.bottom - mirrorRect.top);
+      const isMidLine = relX > padLeft + 3;
+      const splitX = isMidLine ? Math.max(padLeft, Math.min(width - padRight, relX - 2)) : padLeft;
+
+      breaks.push({
+        isMidLine: isMidLine,
+        splitX: splitX,
+        lineTop: lineTop,
+        lineBottom: lineBottom,
+      });
+    }
+
+    // Discard temporary mirror immediately so zero duplicate text remains in DOM
+    document.body.removeChild(mirror);
+
+    if (!breaks.length) {
+      liveBackdrop.innerHTML = '';
+      liveBackdrop.style.opacity = '1';
+      return;
+    }
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(totalHeight));
+    svg.setAttribute('viewBox', `0 0 ${width} ${totalHeight}`);
+    svg.style.display = 'block';
+    svg.style.position = 'absolute';
+    svg.style.top = '0px';
+    svg.style.left = '0px';
+    svg.style.width = width + 'px';
+    svg.style.height = totalHeight + 'px';
+    svg.style.willChange = 'transform';
+    svg.style.transform = `translate3d(0, ${-liveTa.scrollTop}px, 0)`;
+
+    const totalPages = breaks.length + 1;
+
+    // 1. Alternating light-grey (#e5e7eb) full-width bands for Pages 2, 4, 6, ...
+    for (let p = 1; p < totalPages; p += 2) {
+      const bTop = breaks[p - 1];
+      const bBot = p < breaks.length ? breaks[p] : null;
+      const pts = [];
+
+      // Top boundary (left -> right)
+      if (bTop.isMidLine) {
+        pts.push(`M 0 ${bTop.lineBottom.toFixed(1)}`);
+        pts.push(`L ${bTop.splitX.toFixed(1)} ${bTop.lineBottom.toFixed(1)}`);
+        pts.push(`L ${bTop.splitX.toFixed(1)} ${bTop.lineTop.toFixed(1)}`);
+        pts.push(`L ${width} ${bTop.lineTop.toFixed(1)}`);
+      } else {
+        pts.push(`M 0 ${bTop.lineTop.toFixed(1)}`);
+        pts.push(`L ${width} ${bTop.lineTop.toFixed(1)}`);
+      }
+
+      // Bottom boundary (right -> left)
+      if (bBot) {
+        if (bBot.isMidLine) {
+          pts.push(`L ${width} ${bBot.lineTop.toFixed(1)}`);
+          pts.push(`L ${bBot.splitX.toFixed(1)} ${bBot.lineTop.toFixed(1)}`);
+          pts.push(`L ${bBot.splitX.toFixed(1)} ${bBot.lineBottom.toFixed(1)}`);
+          pts.push(`L 0 ${bBot.lineBottom.toFixed(1)}`);
+        } else {
+          pts.push(`L ${width} ${bBot.lineTop.toFixed(1)}`);
+          pts.push(`L 0 ${bBot.lineTop.toFixed(1)}`);
+        }
+      } else {
+        pts.push(`L ${width} ${totalHeight}`);
+        pts.push(`L 0 ${totalHeight}`);
+      }
+      pts.push('Z');
+
+      const fillPath = document.createElementNS(ns, 'path');
+      fillPath.setAttribute('d', pts.join(' '));
+      fillPath.setAttribute('fill', '#e5e7eb');
+      svg.appendChild(fillPath);
+    }
+
+    // 2. Stepped dashed split lines tracing the exact word handoff at each page break
+    const rightEdge = Math.max(padLeft + 10, width - padRight);
+    for (let i = 0; i < breaks.length; i++) {
+      const b = breaks[i];
+      const d = b.isMidLine
+        ? `M ${padLeft.toFixed(1)} ${b.lineBottom.toFixed(1)} L ${b.splitX.toFixed(1)} ${b.lineBottom.toFixed(1)} L ${b.splitX.toFixed(1)} ${b.lineTop.toFixed(1)} L ${rightEdge.toFixed(1)} ${b.lineTop.toFixed(1)}`
+        : `M ${padLeft.toFixed(1)} ${b.lineTop.toFixed(1)} L ${rightEdge.toFixed(1)} ${b.lineTop.toFixed(1)}`;
+
+      const linePath = document.createElementNS(ns, 'path');
+      linePath.setAttribute('d', d);
+      linePath.setAttribute('fill', 'none');
+      linePath.setAttribute('stroke', '#64748b');
+      linePath.setAttribute('stroke-width', '1.25');
+      linePath.setAttribute('stroke-dasharray', '5 4');
+      svg.appendChild(linePath);
+    }
+
+    liveBackdrop.innerHTML = '';
+    liveBackdrop.appendChild(svg);
+    liveBackdrop.style.opacity = '1';
+  }
+
+  paint();
+
+  const scrollHandler = () => {
+    const svgEl = backdrop.firstElementChild;
+    if (svgEl) {
+      svgEl.style.transform = `translate3d(0, ${-ta.scrollTop}px, 0)`;
+    }
+  };
+  ta.addEventListener('scroll', scrollHandler, { passive: true });
+
+  const stateObj = { ta: ta, scrollHandler: scrollHandler, resizeObserver: null, resizeTimer: null };
+  if (typeof ResizeObserver !== 'undefined') {
+    let lastWidth = ta.clientWidth;
+    const ro = new ResizeObserver(() => {
+      const nextW = ta.clientWidth;
+      if (nextW === lastWidth) return;
+      lastWidth = nextW;
+      if (stateObj.resizeTimer) clearTimeout(stateObj.resizeTimer);
+      stateObj.resizeTimer = setTimeout(() => paint(), 120);
+    });
+    ro.observe(ta);
+    stateObj.resizeObserver = ro;
+  }
+
+  window.__bqopdBackdropRegistry.set(backdropId, stateObj);
+};
+
+window.dimManuscriptPageBreakBackdrop = function(backdropId) {
+  const backdrop = document.getElementById(backdropId);
+  if (backdrop && backdrop.firstElementChild && backdrop.style.opacity !== '0.35') {
+    backdrop.style.opacity = '0.35';
+  }
+};
+
+window.clearManuscriptPageBreakBackdrop = function(backdropId) {
+  const prev = window.__bqopdBackdropRegistry && window.__bqopdBackdropRegistry.get(backdropId);
+  if (prev) {
+    if (prev.scrollHandler && prev.ta) {
+      prev.ta.removeEventListener('scroll', prev.scrollHandler);
+    }
+    if (prev.resizeObserver) {
+      prev.resizeObserver.disconnect();
+    }
+    if (prev.resizeTimer) {
+      clearTimeout(prev.resizeTimer);
+    }
+    window.__bqopdBackdropRegistry.delete(backdropId);
+  }
+  const backdrop = document.getElementById(backdropId);
+  if (backdrop) {
+    backdrop.innerHTML = '';
+    backdrop.style.opacity = '1';
+  }
+};
+''';
+  web.document.head?.appendChild(script);
+}
+
+@JS('renderManuscriptPageBreakBackdrop')
+external void _renderManuscriptPageBreakBackdrop(
+  JSString textareaId,
+  JSString backdropId,
+  JSString offsetsJson,
+);
+
+@JS('dimManuscriptPageBreakBackdrop')
+external void _dimManuscriptPageBreakBackdrop(JSString backdropId);
+
+@JS('clearManuscriptPageBreakBackdrop')
+external void _clearManuscriptPageBreakBackdrop(JSString backdropId);
+
+/// Renders full-width alternating light-grey page shading and stepped dashed
+/// page-break split lines behind the transparent flat-text `<textarea>`.
+void renderManuscriptPageBreakBackdrop(
+  String textareaId,
+  String backdropId,
+  List<int> pageStartOffsets,
+) {
+  try {
+    _ensurePageBreakBackdropScript();
+    final jsonArr = '[${pageStartOffsets.join(",")}]';
+    _renderManuscriptPageBreakBackdrop(
+      textareaId.toJS,
+      backdropId.toJS,
+      jsonArr.toJS,
+    );
+  } catch (e) {
+    print('[renderManuscriptPageBreakBackdrop Error] $e');
+  }
+}
+
+/// Softly dims the page-break backdrop while typing (zero reflow/recompilation).
+void dimManuscriptPageBreakBackdrop(String backdropId) {
+  try {
+    _ensurePageBreakBackdropScript();
+    _dimManuscriptPageBreakBackdrop(backdropId.toJS);
+  } catch (_) {}
+}
+
+/// Clears the page-break backdrop SVG and detaches its scroll/resize observers.
+void clearManuscriptPageBreakBackdrop(String backdropId) {
+  try {
+    _ensurePageBreakBackdropScript();
+    _clearManuscriptPageBreakBackdrop(backdropId.toJS);
+  } catch (_) {}
+}
+
 

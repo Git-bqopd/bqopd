@@ -144,10 +144,10 @@ class _FanzineListRendererState extends State<FanzineListRenderer> {
                 [
                   div(
                     classes:
-                        'reader-list-item-card bg-white rounded-lg border shadow-md mb-6 w-full flex-col overflow-hidden',
+                        'reader-list-item-card bg-white mb-6 w-full flex-col overflow-hidden',
                     attributes: const {
                       'style':
-                          'background-color: #ffffff; border: 2px solid #6750A4; border-radius: 8px; box-shadow: 0 4px 16px rgba(103, 80, 164, 0.16); overflow: hidden; margin-bottom: 24px; width: 100%; box-sizing: border-box;'
+                          'background-color: #ffffff; border: none; box-shadow: none; overflow: hidden; margin-bottom: 24px; width: 100%; box-sizing: border-box;'
                     },
                     [
                       div(

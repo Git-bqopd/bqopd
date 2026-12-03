@@ -176,9 +176,29 @@ match /fanzines/{id} {
   allow update: if isFanzineOwner() || isFanzineEditor() || isFanzineCurator() || isStaff();
   allow delete: if isFanzineOwner() || isAdmin();
 
+  function parentFanzine() {
+    return get(/databases/$(database)/documents/fanzines/$(id)).data;
+  }
+  function canEditParentFanzine() {
+    return isSignedIn() && (
+      parentFanzine().ownerId == request.auth.uid ||
+      parentFanzine().get('editorId', '') == request.auth.uid ||
+      request.auth.uid in parentFanzine().get('editors', []) ||
+      (isCurator() && request.auth.uid in parentFanzine().get('curators', [])) ||
+      isStaff()
+    );
+  }
+
   match /pages/{pageId} {
     allow read: if true;
-    allow write: if isFanzineOwner() || isFanzineEditor() || isFanzineCurator() || isStaff();
+    allow write: if canEditParentFanzine();
+  }
+
+  match /manuscript/{docId} {
+    allow read: if parentFanzine().get('isLive', false) == true ||
+                   parentFanzine().get('status', '') == 'live' ||
+                   canEditParentFanzine();
+    allow write: if canEditParentFanzine();
   }
 }
 

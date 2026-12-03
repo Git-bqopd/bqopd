@@ -779,6 +779,8 @@ class PublisherLayoutEngine {
 
       final List<String> currentParagraphRenderedLines = [];
       bool didSplitAcrossPage = false;
+      int paragraphSearchOffset = block.sourceStartOffset ?? 0;
+      int? pendingNextPageStartOffset;
 
       for (int i = 0; i < linesToDraw.length; i++) {
         final line = linesToDraw[i];
@@ -794,14 +796,30 @@ class PublisherLayoutEngine {
               currentPageTextParts.add(partialText);
             }
             if (block.sourceStartOffset != null && block.sourceEndOffset != null) {
-              final int spanLen = block.sourceEndOffset! - block.sourceStartOffset!;
-              final double ratio = linesToDraw.isNotEmpty
-                  ? (i / linesToDraw.length).clamp(0.0, 1.0)
-                  : 1.0;
-              final int splitOffset =
-                  block.sourceStartOffset! + (spanLen * ratio).round();
-              currentPageStartOffset ??= block.sourceStartOffset;
-              currentPageEndOffset = splitOffset;
+              final exact = _findExactParagraphSplitOffset(
+                rawMarkdown: rawMarkdown,
+                blockStart: block.sourceStartOffset!,
+                blockEnd: block.sourceEndOffset!,
+                searchFromOffset: paragraphSearchOffset,
+                renderedLines: currentParagraphRenderedLines,
+              );
+              if (exact != null) {
+                currentPageStartOffset ??= block.sourceStartOffset;
+                currentPageEndOffset = exact.splitEnd;
+                paragraphSearchOffset = exact.nextStart;
+                pendingNextPageStartOffset = exact.nextStart;
+              } else {
+                final int spanLen =
+                    block.sourceEndOffset! - block.sourceStartOffset!;
+                final double ratio = linesToDraw.isNotEmpty
+                    ? (i / linesToDraw.length).clamp(0.0, 1.0)
+                    : 1.0;
+                final int splitOffset =
+                    block.sourceStartOffset! + (spanLen * ratio).round();
+                currentPageStartOffset ??= block.sourceStartOffset;
+                currentPageEndOffset = splitOffset;
+                pendingNextPageStartOffset = splitOffset;
+              }
             }
             currentParagraphRenderedLines.clear();
             didSplitAcrossPage = true;
@@ -813,16 +831,20 @@ class PublisherLayoutEngine {
           if (block.sourceStartOffset != null) {
             currentPageStartOffset ??= block.sourceStartOffset;
           }
-        } else if (didSplitAcrossPage &&
-            currentPageStartOffset == null &&
-            block.sourceStartOffset != null &&
-            block.sourceEndOffset != null) {
-          final int spanLen = block.sourceEndOffset! - block.sourceStartOffset!;
-          final double ratio = linesToDraw.isNotEmpty
-              ? (i / linesToDraw.length).clamp(0.0, 1.0)
-              : 0.0;
-          currentPageStartOffset =
-              block.sourceStartOffset! + (spanLen * ratio).round();
+        } else if (didSplitAcrossPage && currentPageStartOffset == null) {
+          if (pendingNextPageStartOffset != null) {
+            currentPageStartOffset = pendingNextPageStartOffset;
+            pendingNextPageStartOffset = null;
+          } else if (block.sourceStartOffset != null &&
+              block.sourceEndOffset != null) {
+            final int spanLen =
+                block.sourceEndOffset! - block.sourceStartOffset!;
+            final double ratio = linesToDraw.isNotEmpty
+                ? (i / linesToDraw.length).clamp(0.0, 1.0)
+                : 0.0;
+            currentPageStartOffset =
+                block.sourceStartOffset! + (spanLen * ratio).round();
+          }
         }
 
         final double x = kColumnsX[colIndex];
@@ -921,6 +943,52 @@ class PublisherLayoutEngine {
       pages: resultPages,
       metadata: metadata,
     );
+  }
+
+  static ({int splitEnd, int nextStart})? _findExactParagraphSplitOffset({
+    required String rawMarkdown,
+    required int blockStart,
+    required int blockEnd,
+    required int searchFromOffset,
+    required List<String> renderedLines,
+  }) {
+    if (blockStart < 0 ||
+        blockEnd > rawMarkdown.length ||
+        blockStart >= blockEnd) {
+      return null;
+    }
+    final words = renderedLines
+        .join(' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return null;
+
+    int pos = searchFromOffset.clamp(blockStart, blockEnd);
+    for (final word in words) {
+      final idx = rawMarkdown.indexOf(word, pos);
+      if (idx == -1 || idx + word.length > blockEnd) {
+        return null;
+      }
+      pos = idx + word.length;
+      if (pos < blockEnd && rawMarkdown.startsWith('|', pos)) {
+        final closeBracket = rawMarkdown.indexOf(']]', pos);
+        if (closeBracket != -1 && closeBracket + 2 <= blockEnd) {
+          pos = closeBracket + 2;
+        }
+      } else if (pos + 2 <= blockEnd && rawMarkdown.startsWith(']]', pos)) {
+        pos += 2;
+      }
+      if (pos + 2 <= blockEnd && rawMarkdown.startsWith('**', pos)) {
+        pos += 2;
+      }
+    }
+
+    int nextStart = pos;
+    while (nextStart < blockEnd && rawMarkdown[nextStart].trim().isEmpty) {
+      nextStart++;
+    }
+    return (splitEnd: pos, nextStart: nextStart);
   }
 
   static String _formatBlockMarkdown(LayoutBlockType type, String rawContent) {
