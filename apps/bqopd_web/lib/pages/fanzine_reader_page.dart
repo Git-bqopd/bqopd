@@ -513,7 +513,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
     const String defaultTitle = 'bqopd';
     const String defaultDescription =
         'The Fanzine Platform — Upload, Curate, and Share archival works.';
-    const String defaultImage = 'https://bqopd.com/assets/logo200.gif';
+    const String defaultImage = 'https://bqopd.com/assets/og-default.png';
 
     String title = defaultTitle;
     String description = defaultDescription;
@@ -604,8 +604,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
         'og:description': description,
         'og:image': imageUrl,
         'og:url': canonicalUrl,
-        'twitter:card':
-        imageUrl == defaultImage ? 'summary' : 'summary_large_image',
+        'twitter:card': 'summary_large_image',
         'twitter:title': title,
         'twitter:description': description,
         'twitter:image': imageUrl,

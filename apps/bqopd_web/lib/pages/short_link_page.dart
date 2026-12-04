@@ -5,6 +5,7 @@ import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/server_firestore_client.dart';
+import '../utils/server_response.dart';
 import '../utils/unsaved_fanzine_registry.dart';
 import 'fanzine_reader_page.dart';
 import 'profile_page.dart';
@@ -225,11 +226,26 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   /// Builds dynamic `<head>` / OpenGraph / Twitter Card tags for SSR link previews.
   /// Private/draft fanzines fall back to generic `bqopd` metadata so draft titles
   /// and cover art never leak in unfurled links.
-  Component _buildDocumentHead() {
+  Component _buildDocumentHead({bool isNotFound = false}) {
     const String defaultTitle = 'bqopd';
     const String defaultDescription =
         'Those who cannot remember the past are condemned to repeat it: bqopd.';
-    const String defaultImage = 'https://bqopd.com/assets/logo200.gif';
+    const String defaultImage = 'https://bqopd.com/assets/og-default.png';
+
+    if (isNotFound) {
+      return Document.head(
+        title: 'Not Found | bqopd',
+        meta: {
+          'description': defaultDescription,
+          'robots': 'noindex',
+          'og:site_name': 'bqopd',
+          'og:type': 'website',
+          'og:title': 'Page Not Found | bqopd',
+          'og:description': 'The requested zine or profile link could not be found.',
+          'og:image': defaultImage,
+        },
+      );
+    }
 
     String title = defaultTitle;
     String description = defaultDescription;
@@ -342,7 +358,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         'og:description': description,
         'og:image': imageUrl,
         'og:url': canonicalUrl,
-        'twitter:card': imageUrl == defaultImage ? 'summary' : 'summary_large_image',
+        'twitter:card': 'summary_large_image',
         'twitter:title': title,
         'twitter:description': description,
         'twitter:image': imageUrl,
@@ -506,13 +522,71 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       );
     }
 
+    if (!kIsWeb) {
+      setServerStatusCode(context, 404);
+    }
+    final notFoundHead = _buildDocumentHead(isNotFound: true);
+
     return div(
-        classes: 'flex-col items-center justify-center w-full',
-        attributes: const {'style': 'min-height: 100vh;'},
-        [
-          headComponent,
-          p(classes: 'text-lg font-bold', [Component.text(_status)]),
-          a(href: '/', [Component.text('Go Home')])
-        ]);
+      classes: 'flex-col items-center justify-center w-full px-4',
+      attributes: const {
+        'style': 'min-height: 100vh; background-color: #e5e5e5; box-sizing: border-box;'
+      },
+      [
+        notFoundHead,
+        div(
+          classes: 'manila-envelope-flexible rounded-lg p-6 shadow-md',
+          attributes: const {
+            'style': 'max-width: 440px; width: 100%; border-radius: 12px; background-color: #F1B255; padding: 20px; box-sizing: border-box;'
+          },
+          [
+            div(
+              classes: 'white-sticker-flexible bg-white rounded-lg p-6',
+              attributes: const {
+                'style': 'background: white; border-radius: 8px; padding: 28px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px;'
+              },
+              [
+                img(
+                  src: '/assets/logo200.gif',
+                  alt: 'bqopd',
+                  attributes: const {'style': 'width: 72px; height: 72px; object-fit: contain;'},
+                ),
+                h1(
+                  [Component.text('404 — Not Found')],
+                  attributes: const {
+                    'style': "margin: 0; font-family: 'Anton', sans-serif; font-size: 28px; letter-spacing: 0.02em; color: #111;"
+                  },
+                ),
+                p(
+                  [Component.text('We could not find "${component.code}" on bqopd.')],
+                  attributes: const {'style': 'margin: 0; font-size: 13px; line-height: 1.5; color: #4b5563;'},
+                ),
+                div(
+                  attributes: const {
+                    'style': 'display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 6px;'
+                  },
+                  [
+                    a(
+                      [Component.text('Go to Current Issue')],
+                      href: '/',
+                      attributes: const {
+                        'style': 'display: inline-flex; align-items: center; justify-content: center; padding: 9px 20px; border-radius: 999px; background: #111; color: white; font-size: 12px; font-weight: bold; text-decoration: none;'
+                      },
+                    ),
+                    a(
+                      [Component.text('Sign In')],
+                      href: '/login',
+                      attributes: const {
+                        'style': 'display: inline-flex; align-items: center; justify-content: center; padding: 9px 18px; border-radius: 999px; border: 1px solid #d1d5db; background: white; color: #374151; font-size: 12px; font-weight: bold; text-decoration: none;'
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }
