@@ -58,7 +58,8 @@ void main() {
             projectId: "bqopd-9ce06",
             storageBucket: "bqopd-9ce06.appspot.com",
             messagingSenderId: "17060476719",
-            appId: "1:17060476719:web:9c7e201c50938561e2d3da"
+            appId: "1:17060476719:web:9c7e201c50938561e2d3da",
+            measurementId: "G-83CTK9L3NR"
           };
           window.bqopdAppCheckConfig = $appCheckConfigJson;
           if (!firebase.apps.length) {

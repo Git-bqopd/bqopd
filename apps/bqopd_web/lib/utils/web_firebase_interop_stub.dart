@@ -97,6 +97,8 @@ Future<void> changePasswordWithFirebase(
 
 Future<String> deleteMyAccountWithFirebase() async => '{"status":"success"}';
 
+void logAnalyticsEvent(String eventName, {Map<String, dynamic>? params}) {}
+
 Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async => const {};
 
 void onAuthStateChangedListener(void Function(String?, String?) callback) {}

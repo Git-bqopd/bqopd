@@ -5,7 +5,8 @@ if (typeof window.firebaseConfig === 'undefined') {
     projectId: "bqopd-9ce06",
     storageBucket: "bqopd-9ce06.appspot.com",
     messagingSenderId: "17060476719",
-    appId: "1:17060476719:web:9c7e201c50938561e2d3da"
+    appId: "1:17060476719:web:9c7e201c50938561e2d3da",
+    measurementId: "G-83CTK9L3NR"
   };
 }
 
@@ -151,6 +152,169 @@ window.ensureFirebaseFunctions = function() {
     return functions;
   });
 };
+
+var _bqopdAnalyticsPromise = null;
+window.ensureFirebaseAnalytics = function() {
+  if (window.analytics) return Promise.resolve(window.analytics);
+  if (typeof window === 'undefined' || typeof firebase === 'undefined') {
+    return Promise.resolve(null);
+  }
+  var host = (window.location && window.location.hostname) || '';
+  if (host === 'localhost' || host === '127.0.0.1') {
+    return Promise.resolve(null);
+  }
+  if (!window.firebaseConfig || !window.firebaseConfig.measurementId) {
+    return Promise.resolve(null);
+  }
+  if (typeof firebase.analytics === 'function') {
+    try {
+      window.analytics = firebase.analytics();
+      return Promise.resolve(window.analytics);
+    } catch (_) {
+      return Promise.resolve(null);
+    }
+  }
+  if (_bqopdAnalyticsPromise) return _bqopdAnalyticsPromise;
+  _bqopdAnalyticsPromise = _loadExternalScriptOnce(
+    'lazy-firebase-analytics-sdk',
+    'https://www.gstatic.com/firebasejs/10.12.2/firebase-analytics-compat.js'
+  ).then(function() {
+    if (typeof firebase.analytics === 'function') {
+      window.analytics = firebase.analytics();
+      return window.analytics;
+    }
+    return null;
+  }).catch(function() {
+    return null;
+  });
+  return _bqopdAnalyticsPromise;
+};
+
+window.logAnalyticsEvent = function(eventName, paramsJson) {
+  if (!eventName) return;
+  window.ensureFirebaseAnalytics().then(function(ga) {
+    if (!ga || typeof ga.logEvent !== 'function') return;
+    var params = {};
+    if (typeof paramsJson === 'string' && paramsJson.trim()) {
+      try {
+        params = JSON.parse(paramsJson);
+      } catch (_) {}
+    } else if (paramsJson && typeof paramsJson === 'object') {
+      params = paramsJson;
+    }
+    try {
+      ga.logEvent(eventName, params);
+    } catch (_) {}
+  });
+};
+
+(function initObservabilityAndAnalytics() {
+  if (typeof window === 'undefined') return;
+  if (window.__bqopdObservabilityInitialized) return;
+  window.__bqopdObservabilityInitialized = true;
+
+  var host = (window.location && window.location.hostname) || '';
+  var isLocal = (host === 'localhost' || host === '127.0.0.1');
+  var lastTrackedPath = (window.location.pathname || '/') + (window.location.search || '');
+  var navTimer = null;
+
+  function trackCurrentRoute() {
+    if (isLocal) return;
+    if (navTimer) clearTimeout(navTimer);
+    navTimer = setTimeout(function() {
+      var nextPath = (window.location.pathname || '/') + (window.location.search || '');
+      if (nextPath === lastTrackedPath) return;
+      lastTrackedPath = nextPath;
+      window.ensureFirebaseAnalytics().then(function(ga) {
+        if (!ga || typeof ga.logEvent !== 'function') return;
+        try {
+          ga.logEvent('page_view', {
+            page_path: nextPath,
+            page_location: window.location.href,
+            page_title: document.title || 'bqopd'
+          });
+        } catch (_) {}
+      });
+    }, 80);
+  }
+
+  // Lazy-load Firebase Analytics after first render so it never blocks hydration
+  function bootAnalytics() {
+    if (isLocal) return;
+    setTimeout(function() {
+      window.ensureFirebaseAnalytics();
+    }, 150);
+  }
+
+  if (document.readyState === 'complete') {
+    bootAnalytics();
+  } else {
+    window.addEventListener('load', bootAnalytics, { once: true });
+  }
+
+  // Track Jaspr SPA navigations via History API & popstate
+  if (window.history && typeof window.history.pushState === 'function') {
+    var origPush = window.history.pushState;
+    window.history.pushState = function() {
+      var res = origPush.apply(this, arguments);
+      trackCurrentRoute();
+      return res;
+    };
+  }
+  if (window.history && typeof window.history.replaceState === 'function') {
+    var origReplace = window.history.replaceState;
+    window.history.replaceState = function() {
+      var res = origReplace.apply(this, arguments);
+      trackCurrentRoute();
+      return res;
+    };
+  }
+  window.addEventListener('popstate', trackCurrentRoute);
+
+  // Lightweight client-side crash/rejection telemetry (capped at 5 reports/session)
+  var reportedErrors = 0;
+  var seenErrorKeys = {};
+  function reportClientError(kind, rawMessage, source, line, col) {
+    if (isLocal || reportedErrors >= 5) return;
+    var msg = String(rawMessage || '').trim();
+    if (!msg || msg === 'Script error.' || msg.indexOf('ResizeObserver loop') !== -1) {
+      return;
+    }
+    var key = kind + '|' + msg.slice(0, 120);
+    if (seenErrorKeys[key]) return;
+    seenErrorKeys[key] = true;
+    reportedErrors++;
+
+    var description = (kind + ': ' + msg + (source ? (' @ ' + source + ':' + (line || 0) + ':' + (col || 0)) : '')).slice(0, 150);
+    window.ensureFirebaseAnalytics().then(function(ga) {
+      if (!ga || typeof ga.logEvent !== 'function') return;
+      try {
+        ga.logEvent('exception', {
+          description: description,
+          fatal: false
+        });
+      } catch (_) {}
+    });
+  }
+
+  window.addEventListener('error', function(evt) {
+    if (!evt) return;
+    reportClientError(
+      'window_error',
+      evt.message || (evt.error && evt.error.message),
+      evt.filename,
+      evt.lineno,
+      evt.colno
+    );
+  });
+
+  window.addEventListener('unhandledrejection', function(evt) {
+    if (!evt) return;
+    var reason = evt.reason;
+    var msg = (reason && reason.message) ? reason.message : String(reason || '');
+    reportClientError('unhandled_rejection', msg);
+  });
+})();
 
 var _googleMapsPromise = null;
 window.ensureGoogleMapsPlaces = function() {

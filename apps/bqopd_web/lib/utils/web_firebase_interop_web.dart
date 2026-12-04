@@ -1346,6 +1346,15 @@ Future<String> deleteMyAccountWithFirebase() async {
   return (res as JSString).toDart;
 }
 
+@JS('logAnalyticsEvent')
+external void _logAnalyticsEvent(JSString eventName, JSString? paramsJson);
+void logAnalyticsEvent(String eventName, {Map<String, dynamic>? params}) {
+  _logAnalyticsEvent(
+    eventName.toJS,
+    params == null ? null : jsonEncode(params).toJS,
+  );
+}
+
 @JS('getAuthClaims')
 external JSPromise _getAuthClaims(JSBoolean forceRefresh);
 Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async {
