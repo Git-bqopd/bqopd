@@ -525,7 +525,7 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
               events: {
                 'input': (e) => setState(() => _radiusAddress = getInputValue(e)),
                 'keypress': (e) {
-                  if ((e as dynamic).key == 'Enter' && !_radiusLoading) {
+                  if (getEventKey(e) == 'Enter' && !_radiusLoading) {
                     _createRadiusLettersFolio();
                   }
                 },
@@ -539,8 +539,9 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
             label(
               [
                 input(
+                  key: ValueKey('radius-letters-map-cover-$_hasMapCover'),
+                  type: InputType.checkbox,
                   attributes: {
-                    'type': 'checkbox',
                     'id': 'radius-letters-map-cover',
                     if (_hasMapCover) 'checked': 'true',
                     'style': 'width: 18px; height: 18px; cursor: pointer; accent-color: #6750A4; margin: 0;',
@@ -548,7 +549,7 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
                   },
                   events: {
                     'change': (e) {
-                      final checked = (e.target as dynamic).checked == true;
+                      final checked = getInputChecked(e, fallback: !_hasMapCover);
                       setState(() {
                         _hasMapCover = checked;
                         if (_hasMapCover && _pageCount < 2) {
@@ -586,6 +587,7 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
                 classes: 'text-xs font-bold text-gray-600',
                 attributes: const {'style': 'margin-bottom: 6px; display: block; text-align: left;'}),
             select(
+              key: ValueKey('radius-letters-page-count-$_hasMapCover'),
               attributes: {
                 'id': 'radius-letters-page-count',
                 'style':

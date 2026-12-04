@@ -334,6 +334,68 @@ String getInputValue(dynamic event) {
   return '';
 }
 
+/// Client-side implementation of retrieving a checkbox/radio input's checked state
+/// with type-safe `package:web` and `dart:js_interop` inspection.
+bool getInputChecked(dynamic event, {bool fallback = false}) {
+  if (event == null) return fallback;
+
+  // 1. Direct package:web Event checking
+  try {
+    if (event is web.Event) {
+      final target = event.target;
+      if (target is web.HTMLInputElement) {
+        return target.checked;
+      }
+    }
+  } catch (e) {
+    print('[getInputChecked web.Event Error] $e');
+  }
+
+  // 2. dart:js_interop and dart:js_interop_unsafe inspection on JSObjects
+  try {
+    if (event is JSObject && event.has('target')) {
+      final target = event['target'];
+      if (target != null && target is JSObject && target.has('checked')) {
+        final val = target['checked'];
+        if (val != null) {
+          final dartVal = val.dartify();
+          if (dartVal is bool) return dartVal;
+        }
+      }
+    }
+  } catch (e) {
+    print('[getInputChecked js_interop Error] $e');
+  }
+
+  return fallback;
+}
+
+/// Client-side implementation of retrieving a keyboard event's `key` property safely.
+String getEventKey(dynamic event) {
+  if (event == null) return '';
+
+  try {
+    if (event is web.KeyboardEvent) {
+      return event.key;
+    }
+  } catch (e) {
+    print('[getEventKey web.KeyboardEvent Error] $e');
+  }
+
+  try {
+    if (event is JSObject && event.has('key')) {
+      final val = event['key'];
+      if (val != null) {
+        return val.dartify()?.toString() ?? '';
+      }
+    }
+  } catch (e) {
+    print('[getEventKey js_interop Error] $e');
+  }
+
+  return '';
+}
+
 /// Checks the current browser URL path and performs a client-side route replacement
 /// to the vanity url if accessed via the legacy /reader/:fanzineId route.
 void redirectFanzinePath(dynamic context, String shortCode) {

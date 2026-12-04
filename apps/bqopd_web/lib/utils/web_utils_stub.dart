@@ -59,6 +59,16 @@ String getInputValue(dynamic event) {
   return '';
 }
 
+/// Platform-safe stub for retrieving a checkbox/radio input's checked state.
+bool getInputChecked(dynamic event, {bool fallback = false}) {
+  return fallback;
+}
+
+/// Platform-safe stub for retrieving a keyboard event's key name.
+String getEventKey(dynamic event) {
+  return '';
+}
+
 /// Server-side stub for redirecting legacy reader paths.
 void redirectFanzinePath(dynamic context, String shortCode) {
   // No-op on the server
