@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "bqopd-9ce06"
+    "default": "bqopd-9ce06",
+    "production": "bqopd-9ce06"
   }
 }

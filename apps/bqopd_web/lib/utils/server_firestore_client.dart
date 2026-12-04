@@ -10,7 +10,14 @@ import 'unsaved_fanzine_registry.dart';
 /// during server-side pre-rendering, and falls back to the heavily optimized Firebase JS SDK
 /// via interop for client-side routing.
 class ServerFirestoreClient {
-  static const String projectId = 'bqopd-9ce06';
+  static const String _defaultProjectId = 'bqopd-9ce06';
+
+  static String resolveProjectId({String? Function(String name)? envLookup}) {
+    final lookup = envLookup ?? getServerEnvVar;
+    return lookup('FIREBASE_PROJECT_ID') ?? _defaultProjectId;
+  }
+
+  static String get projectId => resolveProjectId();
 
   static const String _compileTimeApiKey = String.fromEnvironment(
     'FIREBASE_WEB_API_KEY',
@@ -33,8 +40,20 @@ class ServerFirestoreClient {
 
   static String get apiKey => resolveApiKey();
 
-  static const String baseUrl =
-      'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents';
+  static String resolveBaseUrl({String? Function(String name)? envLookup}) {
+    final lookup = envLookup ?? getServerEnvVar;
+    final pid = resolveProjectId(envLookup: lookup);
+    final emulatorHost = lookup('FIRESTORE_EMULATOR_HOST');
+    if (emulatorHost != null && emulatorHost.isNotEmpty) {
+      final cleanHost = emulatorHost
+          .replaceFirst(RegExp(r'^https?://'), '')
+          .replaceFirst(RegExp(r'/+$'), '');
+      return 'http://$cleanHost/v1/projects/$pid/databases/(default)/documents';
+    }
+    return 'https://firestore.googleapis.com/v1/projects/$pid/databases/(default)/documents';
+  }
+
+  static String get baseUrl => resolveBaseUrl();
 
   static const Duration requestTimeout = Duration(seconds: 6);
   static final http.Client _sharedClient = http.Client();

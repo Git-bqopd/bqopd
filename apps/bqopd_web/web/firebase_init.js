@@ -82,6 +82,41 @@ var functions = (typeof firebase.functions === 'function') ? firebase.functions(
 if (storage) window.storage = storage;
 if (functions) window.functions = functions;
 
+// Optional opt-in local Firebase Emulator Suite hook for localhost testing:
+// Run `localStorage.setItem('bqopd_use_emulators', 'true')` in DevTools on localhost.
+(function initLocalEmulatorsIfOptedIn() {
+  if (typeof window === 'undefined' || typeof firebase === 'undefined') return;
+  var host = (window.location && window.location.hostname) || '';
+  if (host !== 'localhost' && host !== '127.0.0.1') return;
+  var useEmulators = false;
+  try {
+    useEmulators = window.localStorage && window.localStorage.getItem('bqopd_use_emulators') === 'true';
+  } catch (_) {}
+  if (!useEmulators || window.__bqopdEmulatorsConnected) return;
+  window.__bqopdEmulatorsConnected = true;
+
+  try {
+    if (db && typeof db.useEmulator === 'function') {
+      db.useEmulator('127.0.0.1', 8088);
+    }
+    if (typeof firebase.auth === 'function') {
+      var authInst = firebase.auth();
+      if (authInst && typeof authInst.useEmulator === 'function') {
+        authInst.useEmulator('http://127.0.0.1:9099');
+      }
+    }
+    if (storage && typeof storage.useEmulator === 'function') {
+      storage.useEmulator('127.0.0.1', 9199);
+    }
+    if (functions && typeof functions.useEmulator === 'function') {
+      functions.useEmulator('127.0.0.1', 5001);
+    }
+    console.info('[bqopd] Connected Firebase Web SDK to local Emulator Suite.');
+  } catch (err) {
+    console.warn('[bqopd] Emulator Suite connection warning:', err);
+  }
+})();
+
 var _lazyScriptPromises = {};
 function _loadExternalScriptOnce(id, src) {
   if (_lazyScriptPromises[id]) return _lazyScriptPromises[id];

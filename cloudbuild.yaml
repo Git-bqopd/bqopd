@@ -1,10 +1,15 @@
+substitutions:
+  _SERVICE: bqopd-web
+  _REGION: us-central1
+  _MIN_INSTANCES: '1'
+
 steps:
   # Step 1: Build the container image using our root workspace context
   - name: 'gcr.io/cloud-builders/docker'
     args:
       - 'build'
       - '-t'
-      - 'gcr.io/bqopd-9ce06/bqopd-web:latest'
+      - 'gcr.io/$PROJECT_ID/${_SERVICE}:latest'
       - '-f'
       - 'apps/bqopd_web/Dockerfile'
       - '.'
@@ -13,7 +18,7 @@ steps:
   - name: 'gcr.io/cloud-builders/docker'
     args:
       - 'push'
-      - 'gcr.io/bqopd-9ce06/bqopd-web:latest'
+      - 'gcr.io/$PROJECT_ID/${_SERVICE}:latest'
 
   # Step 3: Deploy the container image to Google Cloud Run with performance optimization flags
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
@@ -21,18 +26,18 @@ steps:
     args:
       - 'run'
       - 'deploy'
-      - 'bqopd-web'
+      - '${_SERVICE}'
       - '--image'
-      - 'gcr.io/bqopd-9ce06/bqopd-web:latest'
+      - 'gcr.io/$PROJECT_ID/${_SERVICE}:latest'
       - '--region'
-      - 'us-central1'
+      - '${_REGION}'
       - '--platform'
       - 'managed'
       - '--allow-unauthenticated'
       # Keep 1 warm instance running 24/7 to guarantee sub-second cold starts
       - '--min-instances'
-      - '1'
+      - '${_MIN_INSTANCES}'
 
 # Automatically push the built image to your Container Registry
 images:
-  - 'gcr.io/bqopd-9ce06/bqopd-web:latest'
+  - 'gcr.io/$PROJECT_ID/${_SERVICE}:latest'
