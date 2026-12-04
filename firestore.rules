@@ -292,16 +292,40 @@ match /fanzines/{id} {
 // ===========================================================================
 // Shortcodes & Usernames — Immutable once registered, Admin can manage
 // ===========================================================================
+function isNotReservedSlug(slug) {
+  return !(slug in [
+    'login', 'register', 'signup', 'signin', 'logout', 'signout',
+    'profile', 'edit-info', 'edit_info', 'reader', 'editor', 'curator',
+    'maker', 'publisher', 'terminal', 'home', 'index', 'search',
+    'explore', 'discover', 'feed', 'upload', 'create', 'settings',
+    'account', 'auth', 'oauth', 'bqopd', 'bqopd2026', 'admin',
+    'administrator', 'root', 'system', 'staff', 'mod', 'moderator',
+    'official', 'verified', 'support', 'help', 'contact', 'about',
+    'faq', 'privacy', 'privacy-policy', 'terms', 'tos', 'dmca',
+    'legal', 'security', 'status', 'api', 'assets', 'static',
+    'public', 'web', 'app', 'www', 'mail', 'email', 'noreply',
+    'postmaster', 'webmaster', 'robots', 'sitemap', 'favicon',
+    'well-known', 'manifest', 'null', 'undefined', 'anonymous',
+    'guest', 'me', 'you', 'everyone', 'all'
+  ]);
+}
+
+function isValidHandle(h) {
+  return h.matches('^[a-z0-9][a-z0-9_-]{1,28}[a-z0-9]$') && isNotReservedSlug(h);
+}
+
 match /shortcodes/{id} {
   allow read: if true;
   allow create: if isSignedIn()
                 && id.matches('^[A-Za-z0-9_-]{1,64}$')
+                && isNotReservedSlug(id.lower())
                 && !exists(/databases/$(database)/documents/shortcodes/$(id))
                 && request.resource.data.get('type', '') in ['user', 'fanzine', 'image']
                 && request.resource.data.get('contentId', '') is string
                 && request.resource.data.contentId.size() > 0
                 && (
-                  (request.resource.data.type == 'user' && (
+                  (request.resource.data.type == 'user' &&
+                    isValidHandle(id.lower()) && (
                     request.resource.data.contentId == request.auth.uid ||
                     (existsAfter(/databases/$(database)/documents/profiles/$(request.resource.data.contentId)) &&
                      request.auth.uid in getAfter(/databases/$(database)/documents/profiles/$(request.resource.data.contentId)).data.get('managers', [])) ||
@@ -329,9 +353,11 @@ match /shortcodes/{id} {
 match /usernames/{handle} {
   allow read: if true;
   allow create: if isSignedIn()
+                && isValidHandle(handle)
                 && !('email' in request.resource.data)
                 && !exists(/databases/$(database)/documents/usernames/$(handle))
-                && !exists(/databases/$(database)/documents/shortcodes/$(handle));
+                && !exists(/databases/$(database)/documents/shortcodes/$(handle))
+                && !exists(/databases/$(database)/documents/shortcodes/$(handle.upper()));
   allow update: if isSignedIn()
                 && !('email' in request.resource.data)
                 && (

@@ -119,6 +119,13 @@ class _EditInfoPageState extends State<EditInfoPage> {
   // Options: 'address' (full), 'city' (city & state), 'state' (state only), 'private' (none)
   String _addressVisibility = 'private';
 
+  // Email verification UI state (own account only)
+  bool _emailVerified = false;
+  bool _sendingVerification = false;
+  bool _refreshingVerification = false;
+  String? _verificationFeedback;
+  bool _verificationFeedbackIsError = false;
+
   StreamSubscription? _profileSub;
   StreamSubscription? _accountSub;
   StreamSubscription? _viewerAccountSub;
@@ -131,6 +138,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
   void initState() {
     super.initState();
     if (kIsWeb) {
+      _emailVerified = isCurrentUserEmailVerified();
       _loadData();
     }
   }
@@ -320,6 +328,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
               ? Map<String, BusinessDayHours>.from(profile.businessHours)
               : createDefaultBusinessHours();
           _isAuthorized = hasPermission;
+          _emailVerified = isSelf ? isCurrentUserEmailVerified() : _emailVerified;
           _loading = false;
         });
 
@@ -375,8 +384,28 @@ class _EditInfoPageState extends State<EditInfoPage> {
     });
 
     try {
-      final finalUsername = _cleanHandle(_username);
+      final finalUsername = HandleValidator.normalize(_username);
       final trimmedDisplayName = _displayName.trim();
+
+      if (finalUsername.isNotEmpty && finalUsername != _initialUsername) {
+        final handleError = HandleValidator.validate(finalUsername);
+        if (handleError != null) {
+          throw Exception(handleError);
+        }
+        final checks = await Future.wait([
+          fsGetDoc('usernames/$finalUsername'),
+          fsGetDoc('shortcodes/${finalUsername.toUpperCase()}'),
+          fsGetDoc('shortcodes/$finalUsername'),
+        ]);
+        final checkDoc = jsonDecode(checks[0]);
+        final upperShort = jsonDecode(checks[1]);
+        final lowerShort = jsonDecode(checks[2]);
+        if ((checkDoc['exists'] == true && checkDoc['data']?['uid'] != uid) ||
+            (upperShort['exists'] == true && upperShort['data']?['contentId'] != uid) ||
+            (lowerShort['exists'] == true && lowerShort['data']?['contentId'] != uid)) {
+          throw Exception('Username @$finalUsername is already taken by another user.');
+        }
+      }
 
       // Build address query for server geocoding
       final geoQueryParts = [
@@ -558,11 +587,6 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
       // 3. Update username and shortcode mappings if handle was changed
       if (finalUsername.isNotEmpty && finalUsername != _initialUsername) {
-        final checkRes = await fsGetDoc('usernames/$finalUsername');
-        final checkDoc = jsonDecode(checkRes);
-        if (checkDoc['exists'] == true && checkDoc['data']['uid'] != uid) {
-          throw Exception('Username @$finalUsername is already taken by another user.');
-        }
         await fsSetDoc('usernames/$finalUsername', jsonEncode({
           'uid': uid,
           'isManaged': _isManaged,
@@ -711,6 +735,10 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         ),
                       ],
                     ),
+                    if (!_isManaged &&
+                        (getCurrentUserId() == _editingUid) &&
+                        (getCurrentUserEmail() ?? '').isNotEmpty)
+                      _buildEmailVerificationCard(),
                     div(classes: 'flex-col gap-3 w-full mb-6', [
                       div([
                         span(
@@ -839,6 +867,10 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         ),
                       ],
                     ),
+                    if (!_isManaged &&
+                        (getCurrentUserId() == _editingUid) &&
+                        (getCurrentUserEmail() ?? '').isNotEmpty)
+                      _buildEmailVerificationCard(),
                     div(classes: 'flex-col gap-3 w-full mb-6', [
                       div(classes: 'flex-row gap-2', attributes: const {'style': 'display: flex; gap: 8px; width: 100%;'}, [
                         div(classes: 'flex-1', [
@@ -1379,6 +1411,142 @@ class _EditInfoPageState extends State<EditInfoPage> {
             },
           },
         ),
+      ],
+    );
+  }
+
+  Future<void> _handleSendVerificationEmail() async {
+    if (_sendingVerification) return;
+    setState(() {
+      _sendingVerification = true;
+      _verificationFeedback = null;
+      _verificationFeedbackIsError = false;
+    });
+    try {
+      final result = await sendEmailVerificationFirebase();
+      if (!mounted) return;
+      if (result == 'already_verified') {
+        setState(() {
+          _emailVerified = true;
+          _sendingVerification = false;
+          _verificationFeedback = 'Your email is already verified.';
+          _verificationFeedbackIsError = false;
+        });
+      } else {
+        setState(() {
+          _sendingVerification = false;
+          _verificationFeedback = 'Verification email sent. Please check your inbox and spam folder.';
+          _verificationFeedbackIsError = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final lower = e.toString().toLowerCase();
+      setState(() {
+        _sendingVerification = false;
+        _verificationFeedbackIsError = true;
+        _verificationFeedback = lower.contains('too-many-requests')
+            ? 'Verification email was sent recently. Please wait a minute before trying again.'
+            : 'Could not send verification email right now.';
+      });
+    }
+  }
+
+  Future<void> _handleRefreshVerificationStatus() async {
+    if (_refreshingVerification) return;
+    setState(() {
+      _refreshingVerification = true;
+      _verificationFeedback = null;
+      _verificationFeedbackIsError = false;
+    });
+    try {
+      final verified = await reloadAndCheckEmailVerified();
+      if (!mounted) return;
+      setState(() {
+        _emailVerified = verified;
+        _refreshingVerification = false;
+        _verificationFeedback = verified
+            ? 'Email verified!'
+            : 'Not verified yet — click the link in your verification email, then refresh.';
+        _verificationFeedbackIsError = !verified;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _refreshingVerification = false;
+        _verificationFeedback = 'Could not refresh verification status.';
+        _verificationFeedbackIsError = true;
+      });
+    }
+  }
+
+  Component _buildEmailVerificationCard() {
+    final email = getCurrentUserEmail() ?? '';
+    return div(
+      attributes: const {
+        'style': 'width: 100%; box-sizing: border-box; padding: 10px 12px; margin-bottom: 12px; '
+            'border-radius: 8px; border: 1px solid #e5e7eb; background: #fafafa; '
+            'display: flex; flex-direction: column; gap: 8px;'
+      },
+      [
+        div(
+          attributes: const {
+            'style': 'display: flex; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;'
+          },
+          [
+            div(
+              attributes: const {'style': 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;'},
+              [
+                span(
+                  [Component.text(email)],
+                  attributes: const {'style': 'font-size: 12px; font-weight: 600; color: #1f2937;'},
+                ),
+                span(
+                  [Component.text(_emailVerified ? 'Verified' : 'Unverified')],
+                  attributes: {
+                    'style': _emailVerified
+                        ? 'font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #dcfce7; color: #166534;'
+                        : 'font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #fef3c7; color: #92400e;',
+                  },
+                ),
+              ],
+            ),
+            if (!_emailVerified)
+              div(
+                attributes: const {'style': 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;'},
+                [
+                  button(
+                    [Component.text(_sendingVerification ? 'sending...' : 'resend verification email')],
+                    attributes: {
+                      'type': 'button',
+                      if (_sendingVerification) 'disabled': 'true',
+                      'style': 'padding: 5px 12px; font-size: 11px; font-weight: 700; border-radius: 999px; '
+                          'border: none; background: #6750A4; color: white; cursor: pointer;',
+                    },
+                    events: {'click': (_) => _handleSendVerificationEmail()},
+                  ),
+                  button(
+                    [Component.text(_refreshingVerification ? 'checking...' : 'refresh status')],
+                    attributes: {
+                      'type': 'button',
+                      if (_refreshingVerification) 'disabled': 'true',
+                      'style': 'padding: 5px 10px; font-size: 11px; font-weight: 600; border-radius: 999px; '
+                          'border: 1px solid #d1d5db; background: white; color: #374151; cursor: pointer;',
+                    },
+                    events: {'click': (_) => _handleRefreshVerificationStatus()},
+                  ),
+                ],
+              ),
+          ],
+        ),
+        if (_verificationFeedback != null)
+          p(
+            [Component.text(_verificationFeedback!)],
+            attributes: {
+              'style': 'margin: 0; font-size: 11px; font-weight: 600; '
+                  'color: ${_verificationFeedbackIsError ? "#b45309" : "#15803d"};',
+            },
+          ),
       ],
     );
   }

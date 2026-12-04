@@ -1286,6 +1286,24 @@ String? getCurrentUserId() => _getCurrentUserId()?.toDart;
 external JSString? _getCurrentUserEmail();
 String? getCurrentUserEmail() => _getCurrentUserEmail()?.toDart;
 
+@JS('isCurrentUserEmailVerified')
+external JSBoolean _isCurrentUserEmailVerified();
+bool isCurrentUserEmailVerified() => _isCurrentUserEmailVerified().toDart;
+
+@JS('reloadAndCheckEmailVerified')
+external JSPromise _reloadAndCheckEmailVerified();
+Future<bool> reloadAndCheckEmailVerified() async {
+  final res = await _reloadAndCheckEmailVerified().toDart;
+  return (res as JSBoolean).toDart;
+}
+
+@JS('sendEmailVerificationFirebase')
+external JSPromise _sendEmailVerificationFirebase();
+Future<String> sendEmailVerificationFirebase() async {
+  final res = await _sendEmailVerificationFirebase().toDart;
+  return (res as JSString).toDart;
+}
+
 @JS('getAuthClaims')
 external JSPromise _getAuthClaims(JSBoolean forceRefresh);
 Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async {

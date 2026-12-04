@@ -80,6 +80,12 @@ String? getCurrentUserId() => null;
 
 String? getCurrentUserEmail() => null;
 
+bool isCurrentUserEmailVerified() => false;
+
+Future<bool> reloadAndCheckEmailVerified() async => false;
+
+Future<String> sendEmailVerificationFirebase() async => '';
+
 Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async => const {};
 
 void onAuthStateChangedListener(void Function(String?, String?) callback) {}

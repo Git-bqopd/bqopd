@@ -201,26 +201,66 @@ window.loginWithFirebase = function(email, password) {
   return firebase.auth().signInWithEmailAndPassword(email, password);
 };
 
+var BQOPD_RESERVED_HANDLES = new Set([
+  'login', 'register', 'signup', 'signin', 'logout', 'signout',
+  'profile', 'edit-info', 'edit_info', 'reader', 'editor', 'curator',
+  'maker', 'publisher', 'terminal', 'home', 'index', 'search',
+  'explore', 'discover', 'feed', 'upload', 'create', 'settings',
+  'account', 'auth', 'oauth', 'bqopd', 'bqopd2026', 'admin',
+  'administrator', 'root', 'system', 'staff', 'mod', 'moderator',
+  'official', 'verified', 'support', 'help', 'contact', 'about',
+  'faq', 'privacy', 'privacy-policy', 'terms', 'tos', 'dmca',
+  'legal', 'security', 'status', 'api', 'assets', 'static',
+  'public', 'web', 'app', 'www', 'mail', 'email', 'noreply',
+  'postmaster', 'webmaster', 'robots', 'sitemap', 'favicon',
+  'well-known', 'manifest', 'null', 'undefined', 'anonymous',
+  'guest', 'me', 'you', 'everyone', 'all'
+]);
+
+function _normalizeBqopdHandle(raw, whitespaceToUnderscore) {
+  var cleaned = (raw || '').trim().toLowerCase().replace(/^@+/, '');
+  if (whitespaceToUnderscore) {
+    cleaned = cleaned.replace(/\s+/g, '_');
+  }
+  return cleaned.replace(/[^a-z0-9_-]/g, '');
+}
+
+function _validateBqopdHandle(raw) {
+  var clean = _normalizeBqopdHandle(raw, false);
+  if (!clean) {
+    return { ok: false, clean: '', error: 'Please enter a valid handle (letters, numbers, hyphens, or underscores).' };
+  }
+  if (clean.length < 3) {
+    return { ok: false, clean: clean, error: 'Handle must be at least 3 characters.' };
+  }
+  if (clean.length > 30) {
+    return { ok: false, clean: clean, error: 'Handle must be 30 characters or fewer.' };
+  }
+  if (!/^[a-z0-9][a-z0-9_-]{1,28}[a-z0-9]$/.test(clean)) {
+    return { ok: false, clean: clean, error: 'Handle must start and end with a letter or number.' };
+  }
+  if (BQOPD_RESERVED_HANDLES.has(clean)) {
+    return { ok: false, clean: clean, error: 'Handle @' + clean + ' is reserved. Please choose another.' };
+  }
+  return { ok: true, clean: clean, error: null };
+}
+
 window.registerWithFirebase = function(email, password, username) {
   var cleanEmail = (email || '').trim();
-  var cleanHandle = (username || '')
-    .trim()
-    .toLowerCase()
-    .replace(/^@+/, '')
-    .replace(/[^a-z0-9_-]/g, '');
-
-  if (!cleanHandle) {
-    return Promise.reject(new Error('Please enter a valid username (letters, numbers, hyphens, or underscores).'));
+  var handleCheck = _validateBqopdHandle(username);
+  if (!handleCheck.ok) {
+    return Promise.reject(new Error(handleCheck.error));
   }
-
+  var cleanHandle = handleCheck.clean;
   var shortcodeKey = cleanHandle.toUpperCase();
 
   // Pre-check handle and shortcode availability before creating the Firebase Auth account
   return Promise.all([
     db.collection('usernames').doc(cleanHandle).get(),
-    db.collection('shortcodes').doc(shortcodeKey).get()
+    db.collection('shortcodes').doc(shortcodeKey).get(),
+    db.collection('shortcodes').doc(cleanHandle).get()
   ]).then(function(snapshots) {
-    if (snapshots[0].exists || snapshots[1].exists) {
+    if (snapshots[0].exists || snapshots[1].exists || snapshots[2].exists) {
       throw new Error('Username @' + cleanHandle + ' is already taken.');
     }
 
@@ -295,7 +335,13 @@ window.registerWithFirebase = function(email, password, username) {
       createdAt: serverNow
     });
 
-    return batch.commit().catch(function(batchErr) {
+    return batch.commit().then(function() {
+      if (user && typeof user.sendEmailVerification === 'function' && !user.emailVerified) {
+        user.sendEmailVerification().catch(function(err) {
+          console.warn('[Auth] Verification email warning:', err);
+        });
+      }
+    }).catch(function(batchErr) {
       // Roll back the newly created Auth user if the atomic Firestore commit fails
       return user.delete().catch(function() {}).then(function() {
         throw batchErr;
@@ -315,16 +361,23 @@ window.sendPasswordResetWithFirebase = function(email) {
 };
 
 function _suggestHandleFromUser(user) {
-  var raw = '';
+  var candidates = [];
   if (user && typeof user.displayName === 'string' && user.displayName.trim()) {
-    raw = user.displayName.trim().replace(/\s+/g, '_');
-  } else if (user && typeof user.email === 'string' && user.email.indexOf('@') !== -1) {
-    raw = user.email.split('@')[0];
+    candidates.push(_normalizeBqopdHandle(user.displayName, true));
   }
-  return raw
-    .toLowerCase()
-    .replace(/^@+/, '')
-    .replace(/[^a-z0-9_-]/g, '');
+  if (user && typeof user.email === 'string' && user.email.indexOf('@') !== -1) {
+    candidates.push(_normalizeBqopdHandle(user.email.split('@')[0], false));
+  }
+  for (var i = 0; i < candidates.length; i++) {
+    var trimmed = candidates[i].replace(/^[_-]+/, '').replace(/[_-]+$/, '');
+    if (trimmed.length > 30) {
+      trimmed = trimmed.slice(0, 30).replace(/[_-]+$/, '');
+    }
+    if (_validateBqopdHandle(trimmed).ok) {
+      return trimmed;
+    }
+  }
+  return '';
 }
 
 function _mapGoogleAuthError(err) {
@@ -462,15 +515,11 @@ window.claimHandleWithFirebase = function(username, displayName, photoUrl) {
     return Promise.reject(new Error('You must be signed in to claim a handle.'));
   }
 
-  var cleanHandle = (username || '')
-    .trim()
-    .toLowerCase()
-    .replace(/^@+/, '')
-    .replace(/[^a-z0-9_-]/g, '');
-
-  if (!cleanHandle) {
-    return Promise.reject(new Error('Please enter a valid handle (letters, numbers, hyphens, or underscores).'));
+  var handleCheck = _validateBqopdHandle(username);
+  if (!handleCheck.ok) {
+    return Promise.reject(new Error(handleCheck.error));
   }
+  var cleanHandle = handleCheck.clean;
 
   var shortcodeKey = cleanHandle.toUpperCase();
 
@@ -597,6 +646,30 @@ window.claimHandleWithFirebase = function(username, displayName, photoUrl) {
 window.logoutFromFirebase = function() { return firebase.auth().signOut(); };
 window.getCurrentUserId = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.uid : null; };
 window.getCurrentUserEmail = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.email : null; };
+window.isCurrentUserEmailVerified = function() {
+  var u = firebase.auth().currentUser;
+  return !!(u && u.emailVerified);
+};
+window.reloadAndCheckEmailVerified = function() {
+  var u = firebase.auth().currentUser;
+  if (!u) return Promise.resolve(false);
+  return u.reload().then(function() {
+    var updated = firebase.auth().currentUser;
+    return !!(updated && updated.emailVerified);
+  });
+};
+window.sendEmailVerificationFirebase = function() {
+  var u = firebase.auth().currentUser;
+  if (!u) {
+    return Promise.reject(new Error('You must be signed in to verify your email.'));
+  }
+  if (u.emailVerified) {
+    return Promise.resolve('already_verified');
+  }
+  return u.sendEmailVerification().then(function() {
+    return 'sent';
+  });
+};
 window.getAuthClaims = function(forceRefresh) {
   var user = firebase.auth().currentUser;
   if (!user) return Promise.resolve('{}');

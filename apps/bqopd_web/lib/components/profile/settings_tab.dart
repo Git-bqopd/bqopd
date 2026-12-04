@@ -420,10 +420,20 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
 
   Future<void> _createManagedProfile() async {
     final String cleanDisplayName = _newManagedDisplayName.trim();
-    final String baseHandle = normalizeHandle(_newManagedUsername);
-    if (cleanDisplayName.isEmpty || baseHandle.isEmpty) {
+    final String baseHandle = HandleValidator.normalize(
+      _newManagedUsername.replaceAll(' ', '-'),
+    );
+    if (cleanDisplayName.isEmpty) {
       setState(() {
         _managedProfileFeedback = "Display Name and Username / Handle are required.";
+        _isManagedProfileError = true;
+      });
+      return;
+    }
+    final String? handleError = HandleValidator.validate(baseHandle);
+    if (handleError != null) {
+      setState(() {
+        _managedProfileFeedback = handleError;
         _isManagedProfileError = true;
       });
       return;
@@ -434,9 +444,17 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       _isManagedProfileError = false;
     });
     try {
-      final checkRes = await fsGetDoc('usernames/$baseHandle');
-      final checkDoc = jsonDecode(checkRes);
-      if (checkDoc['exists'] == true) {
+      final checks = await Future.wait([
+        fsGetDoc('usernames/$baseHandle'),
+        fsGetDoc('shortcodes/${baseHandle.toUpperCase()}'),
+        fsGetDoc('shortcodes/$baseHandle'),
+      ]);
+      final userDoc = jsonDecode(checks[0]);
+      final upperShortDoc = jsonDecode(checks[1]);
+      final lowerShortDoc = jsonDecode(checks[2]);
+      if (userDoc['exists'] == true ||
+          upperShortDoc['exists'] == true ||
+          lowerShortDoc['exists'] == true) {
         throw Exception('Username @$baseHandle is already taken.');
       }
 

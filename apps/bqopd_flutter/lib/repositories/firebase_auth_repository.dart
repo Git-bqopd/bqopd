@@ -25,22 +25,55 @@ class FirebaseAuthRepository implements IAuthRepository {
     required String password,
     required String username,
   }) async {
+    final cleanHandle = HandleValidator.normalize(username);
+    final handleError = HandleValidator.validate(cleanHandle);
+    if (handleError != null) {
+      throw Exception(handleError);
+    }
+
+    final shortcodeKey = cleanHandle.toUpperCase();
+    final checks = await Future.wait([
+      _db.collection('usernames').doc(cleanHandle).get(),
+      _db.collection('shortcodes').doc(shortcodeKey).get(),
+      _db.collection('shortcodes').doc(cleanHandle).get(),
+    ]);
+    if (checks.any((snap) => snap.exists)) {
+      throw Exception('Username @$cleanHandle is already taken.');
+    }
+
     final cred = await _auth.createUserWithEmailAndPassword(email: email, password: password);
     if (cred.user != null) {
-      await _db.collection('Users').doc(cred.user!.uid).set({
+      final batch = _db.batch();
+      batch.set(_db.collection('Users').doc(cred.user!.uid), {
         'uid': cred.user!.uid,
         'email': email,
-        'username': username,
+        'username': cleanHandle,
         'createdAt': FieldValue.serverTimestamp(),
         'Editor': false,
         'bio': '',
         'firstName': '',
         'lastName': '',
       });
-      await _db.collection('usernames').doc(username.toLowerCase()).set({
+      batch.set(_db.collection('usernames').doc(cleanHandle), {
         'uid': cred.user!.uid,
+        'isManaged': false,
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      batch.set(_db.collection('shortcodes').doc(shortcodeKey), {
+        'type': 'user',
+        'contentId': cred.user!.uid,
+        'displayCode': cleanHandle,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      try {
+        await batch.commit();
+      } catch (e) {
+        await cred.user!.delete().catchError((_) {});
+        rethrow;
+      }
+      if (!cred.user!.emailVerified) {
+        await cred.user!.sendEmailVerification().catchError((_) {});
+      }
     }
   }
 
