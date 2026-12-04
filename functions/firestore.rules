@@ -64,17 +64,38 @@ function isValidCounterDelta(field, allowDecrement) {
          (newVal == oldVal + 1 || (allowDecrement && newVal == oldVal - 1 && newVal >= 0));
 }
 
+// Validate optional string field length (null/absent allowed; when present must be string <= maxLen)
+function isValidOptionalString(data, field, maxLen) {
+  return !(field in data) ||
+         data[field] == null ||
+         (data[field] is string && data[field].size() <= maxLen);
+}
+
 // ===========================================================================
 // Users — Private Account System Data (Mailing Address, Email)
 // STRICT PRIVACY: User own-UID ONLY. No staff member (even Admin) can read
 // other users' physical addresses through client SDK queries.
 // ===========================================================================
 match /Users/{userDocId} {
+  function isValidUserPayload(data) {
+    return isValidOptionalString(data, 'bio', 2000) &&
+           isValidOptionalString(data, 'firstName', 100) &&
+           isValidOptionalString(data, 'lastName', 100) &&
+           isValidOptionalString(data, 'street1', 200) &&
+           isValidOptionalString(data, 'street2', 200) &&
+           isValidOptionalString(data, 'city', 120) &&
+           isValidOptionalString(data, 'state', 100) &&
+           isValidOptionalString(data, 'zipCode', 40) &&
+           isValidOptionalString(data, 'country', 100);
+  }
+
   allow read: if isSignedIn() && request.auth.uid == userDocId;
   allow create: if isSignedIn() && request.auth.uid == userDocId &&
-                   (hasNoPrivilegedRoleFields(request.resource.data) || isAdmin());
+                   (hasNoPrivilegedRoleFields(request.resource.data) || isAdmin()) &&
+                   isValidUserPayload(request.resource.data);
   allow update: if isSignedIn() && request.auth.uid == userDocId &&
-                   (doesNotModifyRoleFields() || isAdmin());
+                   (doesNotModifyRoleFields() || isAdmin()) &&
+                   isValidUserPayload(request.resource.data);
   allow delete: if isSignedIn() && request.auth.uid == userDocId;
 
   match /{subpath=**} {
@@ -86,6 +107,16 @@ match /Users/{userDocId} {
 // Profiles — Public Identity & Directory
 // ===========================================================================
 match /profiles/{profileId} {
+  function isValidProfilePayload(data) {
+    return isValidOptionalString(data, 'displayName', 120) &&
+           isValidOptionalString(data, 'bio', 2000) &&
+           isValidOptionalString(data, 'photoUrl', 2048) &&
+           isValidOptionalString(data, 'location', 200) &&
+           isValidOptionalString(data, 'xHandle', 100) &&
+           isValidOptionalString(data, 'instagramHandle', 100) &&
+           isValidOptionalString(data, 'githubHandle', 100);
+  }
+
   // 1. Read: Public identity directory is readable and queryable
   allow read: if true;
 
@@ -95,7 +126,8 @@ match /profiles/{profileId} {
     request.auth.uid == profileId ||
     request.auth.uid in request.resource.data.get('managers', []) ||
     isAdmin()
-  ) && (hasNoPrivilegedRoleFields(request.resource.data) || isAdmin());
+  ) && (hasNoPrivilegedRoleFields(request.resource.data) || isAdmin())
+    && isValidProfilePayload(request.resource.data);
 
   allow update: if isSignedIn() && (
     (
@@ -104,6 +136,7 @@ match /profiles/{profileId} {
         request.auth.uid in resource.data.get('managers', []) ||
         isAdmin()
       ) && (doesNotModifyRoleFields() || isAdmin())
+        && isValidProfilePayload(request.resource.data)
     ) ||
     // Partial Update: Bounded +1/-1 followerCount updates only
     (
@@ -133,14 +166,33 @@ match /profiles/{profileId} {
 // Roles Mirror & Audit Log (Settings Console)
 // ===========================================================================
 match /roles/{userId} {
-  allow read: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
-  // Writes are strictly performed by the set_user_roles Cloud Function (Admin SDK)
+  allow read: if isAdmin() || isModerator() || (isSignedIn() && request.auth.uid == userId);
+  // Writes are strictly performed by Cloud Functions (Admin SDK)
   allow write: if false;
 }
 
 match /audit_log/{logId} {
-  allow read: if isAdmin();
+  allow read: if isAdmin() || isModerator();
   allow write: if false;
+}
+
+// ===========================================================================
+// Moderation Reports Queue (Comments, Images, Profiles, Fanzines)
+// ===========================================================================
+match /reports/{reportId} {
+  allow read, update, delete: if isAdmin() || isModerator();
+  allow create: if isSignedIn()
+                && request.resource.data.get('reporterUid', '') == request.auth.uid
+                && request.resource.data.get('targetType', '') in ['comment', 'image', 'profile', 'fanzine']
+                && request.resource.data.get('targetId', '') is string
+                && request.resource.data.targetId.size() > 0
+                && request.resource.data.targetId.size() <= 256
+                && request.resource.data.get('reason', '') is string
+                && request.resource.data.reason.size() > 0
+                && request.resource.data.reason.size() <= 1000
+                && isValidOptionalString(request.resource.data, 'details', 2000)
+                && isValidOptionalString(request.resource.data, 'targetLabel', 300)
+                && request.resource.data.get('status', 'open') == 'open';
 }
 
 // ===========================================================================
@@ -205,6 +257,13 @@ match /images/{id} {
       );
   }
 
+  function isValidImageStringBounds(data) {
+    return isValidOptionalString(data, 'title', 300) &&
+           isValidOptionalString(data, 'description', 5000) &&
+           isValidOptionalString(data, 'indicia', 5000) &&
+           isValidOptionalString(data, 'text', 100000);
+  }
+
   // Public reads allowed ONLY when status == 'published';
   // pending/draft/approved/ready items remain private to uploader & staff
   allow read: if resource.data.get('status', 'draft') == 'published' ||
@@ -214,12 +273,13 @@ match /images/{id} {
   // Create: Must be signed in and must be the uploader
   allow create: if isSignedIn() &&
                    request.resource.data.get('uploaderId', request.resource.data.get('uid', '')) == request.auth.uid &&
-                   request.resource.data.get('tags', {}) is map;
+                   request.resource.data.get('tags', {}) is map &&
+                   isValidImageStringBounds(request.resource.data);
 
   // Update: Uploader, Staff, bounded single-counter deltas, append-only usedInFanzines
   // on published images, bounded single-key hashtag updates, or guest +1 view counts
   allow update: if (isSignedIn() && (
-    isImageUploader() ||
+    (isImageUploader() && isValidImageStringBounds(request.resource.data)) ||
     isStaff() ||
     isValidUsedInFanzinesAppend() ||
     isValidAuthenticatedImageCounterUpdate() ||
@@ -235,6 +295,14 @@ match /images/{id} {
 // Fanzines (Folios) & Pages Subcollection
 // ===========================================================================
 match /fanzines/{id} {
+  function isValidFanzineStringBounds(data) {
+    return isValidOptionalString(data, 'title', 300) &&
+           isValidOptionalString(data, 'masterIndicia', 10000) &&
+           isValidOptionalString(data, 'volume', 40) &&
+           isValidOptionalString(data, 'issue', 40) &&
+           isValidOptionalString(data, 'wholeNumber', 40);
+  }
+
   function isFanzineOwner() {
     return isSignedIn() && resource.data.ownerId == request.auth.uid;
   }
@@ -255,8 +323,11 @@ match /fanzines/{id} {
                  resource.data.get('status', '') == 'live' ||
                  isFanzineOwner() || isFanzineEditor() || isFanzineCurator() || isStaff();
 
-  allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
-  allow update: if isFanzineOwner() || isFanzineEditor() || isFanzineCurator() || isStaff();
+  allow create: if isSignedIn() &&
+                   request.resource.data.ownerId == request.auth.uid &&
+                   isValidFanzineStringBounds(request.resource.data);
+  allow update: if (isFanzineOwner() || isFanzineEditor() || isFanzineCurator() || isStaff()) &&
+                   isValidFanzineStringBounds(request.resource.data);
   allow delete: if isFanzineOwner() || isAdmin();
 
   function parentFanzine() {
@@ -411,10 +482,29 @@ match /artifacts/{appId}/public/data/game_battles/{battleId} {
 }
 
 match /artifacts/{appId}/public/data/comments/{commentId} {
+  function isValidCommentStringBounds(data) {
+    return data.get('text', '') is string &&
+           data.text.size() > 0 &&
+           data.text.size() <= 5000 &&
+           isValidOptionalString(data, 'displayName', 120) &&
+           isValidOptionalString(data, 'location', 200) &&
+           isValidOptionalString(data, 'historicalDate', 100);
+  }
+
   allow read: if true;
-  allow create: if isSignedIn() && request.resource.data.authorUid == request.auth.uid;
+  allow create: if isSignedIn() &&
+                   request.resource.data.authorUid == request.auth.uid &&
+                   isValidCommentStringBounds(request.resource.data);
   allow update: if isSignedIn() && (
-    resource.data.authorUid == request.auth.uid || isStaff()
+    (
+      (resource.data.authorUid == request.auth.uid || isStaff()) &&
+      (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['text', 'displayName', 'location', 'historicalDate']) ||
+       isValidCommentStringBounds(request.resource.data))
+    ) ||
+    (
+      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likeCount']) &&
+      isValidCounterDelta('likeCount', true)
+    )
   );
   allow delete: if isSignedIn() && (
     resource.data.authorUid == request.auth.uid || isStaff()

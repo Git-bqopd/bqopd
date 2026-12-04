@@ -200,6 +200,13 @@ void renderEntityMap(String containerId, String markersJson) {}
 
 Future<Map<String, dynamic>?> callSetUserRoles(String uid, Map<String, bool> roles) async => null;
 
+Future<Map<String, dynamic>?> callSetUserDisabledStatus(
+  String uid,
+  bool disabled, {
+  String? reason,
+}) async =>
+    null;
+
 class WebFieldValue {
   static Map<String, dynamic> serverTimestamp() => {'__op': 'serverTimestamp'};
   static Map<String, dynamic> increment(num val) => {

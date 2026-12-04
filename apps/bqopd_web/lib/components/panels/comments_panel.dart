@@ -9,6 +9,7 @@ import '../../utils/unsaved_fanzine_registry.dart';
 import '../../repositories/repositories.dart';
 import '../segmented_button.dart';
 import '../fanzine_thumbnail_card.dart';
+import '../modals/report_modal.dart';
 
 const String _base32 = "0123456789bcdefghjkmnpqrstuvwxyz";
 
@@ -351,6 +352,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
   Map<String, dynamic>? _authorGeo; // Stores pulled coordinates
   String _letterText = "";
   String _letterDate = "";
+  bool _showPageReportModal = false;
 
   // Profile lookup & creation state for the letter writer
   bool _profileFound = false;
@@ -862,12 +864,38 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         'display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 12px; border-bottom: 1px solid #f0f0f0; padding-bottom: 8px;'
       },
       [
-        span(
-          [Component.text('COMMENTS')],
-          attributes: const {
-            'style':
-            'font-size: 11px; font-weight: bold; color: #475569; letter-spacing: 0.8px; text-transform: uppercase;'
-          },
+        div(
+          attributes: const {'style': 'display: flex; align-items: center; gap: 8px;'},
+          [
+            span(
+              [Component.text('COMMENTS')],
+              attributes: const {
+                'style':
+                'font-size: 11px; font-weight: bold; color: #475569; letter-spacing: 0.8px; text-transform: uppercase;'
+              },
+            ),
+            if (component.imageId.isNotEmpty)
+              button(
+                [
+                  span([Component.text('flag')], classes: 'material-symbols-outlined', attributes: const {'style': 'font-size: 13px; margin-right: 2px;'}),
+                  Component.text('report page'),
+                ],
+                attributes: const {
+                  'type': 'button',
+                  'title': 'Report this page or image',
+                  'style': 'display: inline-flex; align-items: center; border: none; background: transparent; cursor: pointer; color: #64748b; font-size: 10px; font-weight: 600; padding: 2px 4px;'
+                },
+                events: {
+                  'click': (_) {
+                    if (getCurrentUserId() == null) {
+                      GlobalModalBus.show();
+                      return;
+                    }
+                    setState(() => _showPageReportModal = true);
+                  }
+                },
+              ),
+          ],
         ),
         if (_isCurator)
           SegmentedButton<String>(
@@ -1245,6 +1273,15 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
           _buildCuratorView(comments)
         else
           _buildReaderView(comments, isLoading),
+        if (_showPageReportModal)
+          ReportModal(
+            targetType: 'image',
+            targetId: component.imageId,
+            targetLabel: (_resolvedFanzineTitle ?? '').isNotEmpty
+                ? '${_resolvedFanzineTitle!} (image ${component.imageId})'
+                : 'Image ${component.imageId}',
+            onClose: () => setState(() => _showPageReportModal = false),
+          ),
       ],
     );
   }
@@ -1285,6 +1322,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   String _fanzinePublishedDate = '';
 
   String _newCommentText = "";
+  bool _showPageReportModal = false;
 
   // Curator letters transcriber fields
   String _authorName = "";
@@ -1803,12 +1841,38 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         'display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px;'
       },
       [
-        span(
-          [Component.text('COMMENTS')],
-          attributes: const {
-            'style':
-            'font-size: 11px; font-weight: bold; color: #475569; letter-spacing: 0.8px; text-transform: uppercase;'
-          },
+        div(
+          attributes: const {'style': 'display: flex; align-items: center; gap: 8px;'},
+          [
+            span(
+              [Component.text('COMMENTS')],
+              attributes: const {
+                'style':
+                'font-size: 11px; font-weight: bold; color: #475569; letter-spacing: 0.8px; text-transform: uppercase;'
+              },
+            ),
+            if (component.imageId.isNotEmpty)
+              button(
+                [
+                  span([Component.text('flag')], classes: 'material-symbols-outlined', attributes: const {'style': 'font-size: 13px; margin-right: 2px;'}),
+                  Component.text('report page'),
+                ],
+                attributes: const {
+                  'type': 'button',
+                  'title': 'Report this page or image',
+                  'style': 'display: inline-flex; align-items: center; border: none; background: transparent; cursor: pointer; color: #64748b; font-size: 10px; font-weight: 600; padding: 2px 4px;'
+                },
+                events: {
+                  'click': (_) {
+                    if (getCurrentUserId() == null) {
+                      GlobalModalBus.show();
+                      return;
+                    }
+                    setState(() => _showPageReportModal = true);
+                  }
+                },
+              ),
+          ],
         ),
         if (_isCurator)
           SegmentedButton<String>(
@@ -2186,6 +2250,15 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
           _buildCuratorView(comments)
         else
           _buildReaderView(comments, isLoading),
+        if (_showPageReportModal)
+          ReportModal(
+            targetType: 'image',
+            targetId: component.imageId,
+            targetLabel: (_resolvedFanzineTitle ?? '').isNotEmpty
+                ? '${_resolvedFanzineTitle!} (image ${component.imageId})'
+                : 'Image ${component.imageId}',
+            onClose: () => setState(() => _showPageReportModal = false),
+          ),
       ],
     );
   }
@@ -2216,6 +2289,7 @@ class CommentItem extends StatefulComponent {
 class _CommentItemState extends State<CommentItem> {
   UserProfile? _profile;
   bool _isLiked = false;
+  bool _showReportModal = false;
   StreamSubscription? _likeSub;
 
   // Inline Curator Editing State
@@ -2838,6 +2912,29 @@ class _CommentItemState extends State<CommentItem> {
                     button(
                       [
                         span(
+                          [Component.text('flag')],
+                          classes: 'material-symbols-outlined',
+                          attributes: const {'style': 'font-size: 15px; color: #9ca3af;'},
+                        ),
+                      ],
+                      attributes: const {
+                        'type': 'button',
+                        'title': 'Report comment',
+                        'style': 'border: none; background: transparent; cursor: pointer; padding: 4px; display: inline-flex; align-items: center;'
+                      },
+                      events: {
+                        'click': (e) {
+                          if (getCurrentUserId() == null) {
+                            GlobalModalBus.show();
+                            return;
+                          }
+                          setState(() => _showReportModal = true);
+                        }
+                      },
+                    ),
+                    button(
+                      [
+                        span(
                           [Component.text(likeCount > 0 ? '$likeCount' : '')],
                           classes: 'text-xs font-bold ${_isLiked ? 'text-red-500' : 'text-gray-400'}',
                           attributes: {
@@ -2874,6 +2971,14 @@ class _CommentItemState extends State<CommentItem> {
                 'style': 'margin: 6px 0 0 0; font-size: 13px; color: #1f2937; line-height: 1.5; text-align: left; white-space: pre-wrap; word-break: break-word;'
               },
             ),
+            if (_showReportModal)
+              ReportModal(
+                targetType: 'comment',
+                targetId: (component.data['_id'] ?? '').toString(),
+                targetLabel: '@$username: ${textContent.length > 100 ? "${textContent.substring(0, 97)}..." : textContent}',
+                targetOwnerUid: (component.data['authorUid'] ?? component.data['userId'] ?? '').toString(),
+                onClose: () => setState(() => _showReportModal = false),
+              ),
           ],
           classes: 'flex-1 flex-col',
           attributes: const {

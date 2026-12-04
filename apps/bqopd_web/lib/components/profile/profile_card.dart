@@ -5,6 +5,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_firebase_interop.dart';
 import 'profile_mini_card.dart';
+import '../modals/report_modal.dart';
 import '../../utils/web_utils.dart';
 
 /// Squared presentation profile card with no drop shadows on the envelope and white sticker cards.
@@ -30,6 +31,7 @@ class ProfileCard extends StatefulComponent {
 class _ProfileCardState extends State<ProfileCard> {
   int _socialSubTabIndex = 0; // 0: socials, 1: affiliations, 2: upcoming
   bool _showModal = false;
+  bool _showReportModal = false;
   String _modalTitle = '';
   String _modalCollection = '';
   Map<String, String> _managerUsernames = {};
@@ -319,6 +321,31 @@ class _ProfileCardState extends State<ProfileCard> {
                         classes: 'profile-btn',
                         attributes: const {
                           'style': 'height: 24px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: bold; text-align: center; border: 1px solid #ddd; border-radius: 0px !important; background: white; text-decoration: none;'
+                        },
+                      ),
+                    if (!component.isMe)
+                      button(
+                        [
+                          span(
+                            [Component.text('flag')],
+                            classes: 'material-symbols-outlined',
+                            attributes: const {'style': 'font-size: 13px; margin-right: 2px;'},
+                          ),
+                          Component.text('report'),
+                        ],
+                        attributes: const {
+                          'type': 'button',
+                          'title': 'Report profile',
+                          'style': 'height: 24px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; border: none; background: transparent; color: #6b7280; cursor: pointer;'
+                        },
+                        events: {
+                          'click': (_) {
+                            if (getCurrentUserId() == null) {
+                              GlobalModalBus.show();
+                              return;
+                            }
+                            setState(() => _showReportModal = true);
+                          }
                         },
                       ),
                   ],
@@ -617,6 +644,16 @@ class _ProfileCardState extends State<ProfileCard> {
             collectionName: _modalCollection,
             targetUid: component.profile.uid,
             onClose: () => setState(() => _showModal = false),
+          ),
+        if (_showReportModal)
+          ReportModal(
+            targetType: 'profile',
+            targetId: component.profile.uid,
+            targetLabel: component.profile.username.isNotEmpty
+                ? '@${component.profile.username}'
+                : component.profile.displayName,
+            targetOwnerUid: component.profile.uid,
+            onClose: () => setState(() => _showReportModal = false),
           ),
       ],
     );

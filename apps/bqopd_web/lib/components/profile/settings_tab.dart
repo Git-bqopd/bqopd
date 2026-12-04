@@ -95,7 +95,14 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   String? _permissionFeedback;
   String? _permissionFeedbackUid;
 
+  // Moderation reports state (Admin & Moderator)
+  List<Map<String, dynamic>> _reports = [];
+  bool _loadingReports = false;
+  String? _reportsFeedback;
+
   bool get _isViewerAdmin => component.viewerAccount?.isAdmin ?? false;
+  bool get _isViewerModerator => component.viewerAccount?.isModerator ?? false;
+  bool get _isModOrAdmin => _isViewerAdmin || _isViewerModerator;
 
   @override
   void initState() {
@@ -107,8 +114,12 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
           _listenToManagedProfiles();
           if (_isViewerAdmin) {
             _loadGlobalSettings();
+          }
+          if (_isModOrAdmin) {
             if (_activeSubTab == 2) {
               _loadUsersPage(pageIndex: 0);
+            } else if (_activeSubTab == 5) {
+              _loadReports();
             }
           }
         }
@@ -118,7 +129,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
 
   void _resolveActiveSubTab() {
     final String subName = (component.initialSubTabName ?? '').trim().toLowerCase();
-    if (!_isViewerAdmin) {
+    if (!_isModOrAdmin) {
       if ((subName == 'account' || subName == 'security' || component.initialSubTab == 4) &&
           component.isMe) {
         _activeSubTab = 4;
@@ -131,7 +142,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
     if (subName.isNotEmpty) {
       switch (subName) {
         case 'shortcodes':
-          _activeSubTab = 0;
+          _activeSubTab = _isViewerAdmin ? 0 : 1;
           break;
         case 'managed_profiles':
         case 'managed-profiles':
@@ -139,22 +150,27 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
           _activeSubTab = 1;
           break;
         case 'permissions':
+        case 'users':
           _activeSubTab = 2;
           break;
         case 'social_buttons':
         case 'social-buttons':
         case 'socials':
-          _activeSubTab = 3;
+          _activeSubTab = _isViewerAdmin ? 3 : 1;
           break;
         case 'account':
         case 'security':
           _activeSubTab = component.isMe ? 4 : 1;
           break;
+        case 'reports':
+        case 'moderation':
+          _activeSubTab = 5;
+          break;
         default:
-          _activeSubTab = component.initialSubTab;
+          _activeSubTab = _isViewerAdmin ? component.initialSubTab : 1;
       }
     } else {
-      _activeSubTab = component.initialSubTab;
+      _activeSubTab = _isViewerAdmin ? component.initialSubTab : 1;
     }
   }
 
@@ -168,6 +184,8 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         return 'permissions';
       case 3:
         return 'social_buttons';
+      case 5:
+        return 'reports';
       case 4:
       default:
         return 'account';
@@ -175,10 +193,18 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   }
 
   void _selectSubTab(int index) {
-    if (!_isViewerAdmin && index != 1 && !(index == 4 && component.isMe)) return;
+    final bool allowed = (index == 1) ||
+        (index == 4 && component.isMe) ||
+        (index == 2 && _isModOrAdmin) ||
+        (index == 5 && _isModOrAdmin) ||
+        ((index == 0 || index == 3) && _isViewerAdmin);
+    if (!allowed) return;
     setState(() => _activeSubTab = index);
-    if (index == 2 && _isViewerAdmin && _pagedUsers.isEmpty && !_loadingUsers) {
+    if (index == 2 && _isModOrAdmin && _pagedUsers.isEmpty && !_loadingUsers) {
       _loadUsersPage(pageIndex: 0);
+    }
+    if (index == 5 && _isModOrAdmin && _reports.isEmpty && !_loadingReports) {
+      _loadReports();
     }
     if (component.onSubTabChanged != null) {
       component.onSubTabChanged!(index);
@@ -192,11 +218,13 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   void didUpdateComponent(ProfileSettingsTab oldComponent) {
     super.didUpdateComponent(oldComponent);
     final bool wasAdmin = oldComponent.viewerAccount?.isAdmin ?? false;
+    final bool wasModOrAdmin = wasAdmin || (oldComponent.viewerAccount?.isModerator ?? false);
     final bool isAdminNow = _isViewerAdmin;
+    final bool isModOrAdminNow = _isModOrAdmin;
 
     if (oldComponent.initialSubTab != component.initialSubTab ||
         oldComponent.initialSubTabName != component.initialSubTabName ||
-        wasAdmin != isAdminNow) {
+        wasModOrAdmin != isModOrAdminNow) {
       _resolveActiveSubTab();
     }
 
@@ -206,8 +234,12 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       }
       if (!wasAdmin && isAdminNow) {
         _loadGlobalSettings();
+      }
+      if (!wasModOrAdmin && isModOrAdminNow) {
         if (_activeSubTab == 2) {
           _loadUsersPage(pageIndex: 0);
+        } else if (_activeSubTab == 5) {
+          _loadReports();
         }
       }
     }
@@ -286,7 +318,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   /// using cursor pagination (`orderBy('username')` + `startAfter`), and hydrates
   /// only those 20 users' `roles/{uid}` documents.
   Future<void> _loadUsersPage({required int pageIndex}) async {
-    if (!kIsWeb || !_isViewerAdmin) return;
+    if (!kIsWeb || !_isModOrAdmin) return;
     setState(() => _loadingUsers = true);
 
     try {
@@ -589,6 +621,104 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         existingRoles[roleKey] = !(existingRoles[roleKey] == true);
         _userRolesMap[uid] = existingRoles;
         _permissionFeedback = "Update failed: ${e.toString()}";
+      });
+    }
+  }
+
+  Future<void> _toggleUserBan(
+    String uid,
+    bool currentlyBanned, {
+    String? reason,
+  }) async {
+    if (!mounted || !_isModOrAdmin || uid.isEmpty) return;
+    final bool nextDisabled = !currentlyBanned;
+    setState(() {
+      _permissionFeedbackUid = uid;
+      _permissionFeedback = nextDisabled
+          ? "Disabling account & revoking sessions..."
+          : "Re-enabling account...";
+    });
+    try {
+      await callSetUserDisabledStatus(uid, nextDisabled, reason: reason);
+      if (!mounted) return;
+      setState(() {
+        final existing = Map<String, dynamic>.from(_userRolesMap[uid] ?? {});
+        existing['isBanned'] = nextDisabled;
+        _userRolesMap[uid] = existing;
+        _permissionFeedback = nextDisabled
+            ? "Account disabled (banned)."
+            : "Account re-enabled.";
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _permissionFeedback = "Moderation action failed: ${e.toString()}";
+      });
+    }
+  }
+
+  Future<void> _loadReports() async {
+    if (!kIsWeb || !_isModOrAdmin) return;
+    setState(() {
+      _loadingReports = true;
+      _reportsFeedback = null;
+    });
+    try {
+      final resStr = await fsQueryLimit(
+        'reports',
+        null,
+        null,
+        null,
+        'createdAt',
+        true,
+        50,
+      );
+      final List decoded = jsonDecode(resStr) as List;
+      final list = decoded.map((d) {
+        final rawData = d['data'];
+        final Map<String, dynamic> data =
+            rawData is Map ? Map<String, dynamic>.from(rawData) : {};
+        data['id'] = (d['id'] ?? '').toString();
+        return data;
+      }).toList();
+      if (!mounted) return;
+      setState(() {
+        _reports = list;
+        _loadingReports = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingReports = false;
+        _reportsFeedback = 'Failed to load reports: $e';
+      });
+    }
+  }
+
+  Future<void> _updateReportStatus(String reportId, String status) async {
+    if (!kIsWeb || !_isModOrAdmin || reportId.isEmpty) return;
+    try {
+      await fsUpdateDoc(
+        'reports/$reportId',
+        jsonEncode({
+          'status': status,
+          'reviewedBy': getCurrentUserId() ?? '',
+          'reviewedAt': WebFieldValue.serverTimestamp(),
+        }),
+      );
+      if (!mounted) return;
+      setState(() {
+        for (final r in _reports) {
+          if (r['id'] == reportId) {
+            r['status'] = status;
+          }
+        }
+        _reportsFeedback = 'Report marked $status.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _reportsFeedback = 'Could not update report: $e';
       });
     }
   }
@@ -972,12 +1102,30 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
     final String subTitle = email.isNotEmpty ? "$email | UID: $uid" : "UID: $uid";
     final Map<String, dynamic> roles = _userRolesMap[uid] ?? {};
     final bool isUserActiveInPerm = _permissionFeedbackUid == uid;
+    final bool isBanned = roles['isBanned'] == true;
+    final bool isTargetAdmin = roles['admin'] == true;
+    final bool canModerateTarget =
+        uid.isNotEmpty &&
+        uid != getCurrentUserId() &&
+        (_isViewerAdmin || !isTargetAdmin);
 
     return div(
       [
         div(
           [
-            span([Component.text(primaryTitle)], attributes: const {'style': 'font-size: 13px; font-weight: bold; color: black;'}),
+            div(
+              attributes: const {'style': 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'},
+              [
+                span([Component.text(primaryTitle)], attributes: const {'style': 'font-size: 13px; font-weight: bold; color: black;'}),
+                if (isBanned)
+                  span(
+                    [Component.text('BANNED')],
+                    attributes: const {
+                      'style': 'font-size: 9px; font-weight: 800; padding: 2px 6px; border-radius: 4px; background: #fee2e2; color: #b91c1c;'
+                    },
+                  ),
+              ],
+            ),
             span([Component.text(subTitle)], attributes: const {'style': 'font-size: 10px; color: #888; font-family: monospace;'}),
             if (isUserActiveInPerm && _permissionFeedback != null)
               span([Component.text(_permissionFeedback!)], attributes: const {'style': 'font-size: 11px; font-weight: bold; color: #6750A4; margin-top: 2px;'}),
@@ -987,21 +1135,167 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         ),
         div(
           [
-            _buildRoleBadgeSelector(uid, "admin", roles['admin'] == true),
-            span([], attributes: const {'style': 'display: inline-block; width: 4px;'}),
-            _buildRoleBadgeSelector(uid, "moderator", roles['moderator'] == true),
-            span([], attributes: const {'style': 'display: inline-block; width: 4px;'}),
-            _buildRoleBadgeSelector(uid, "curator", roles['curator'] == true),
-            span([], attributes: const {'style': 'display: inline-block; width: 4px;'}),
-            _buildRoleBadgeSelector(uid, "terminalGM", roles['terminalGM'] == true),
+            if (_isViewerAdmin) ...[
+              _buildRoleBadgeSelector(uid, "admin", roles['admin'] == true),
+              _buildRoleBadgeSelector(uid, "moderator", roles['moderator'] == true),
+              _buildRoleBadgeSelector(uid, "curator", roles['curator'] == true),
+              _buildRoleBadgeSelector(uid, "terminalGM", roles['terminalGM'] == true),
+            ],
+            if (canModerateTarget)
+              button(
+                [Component.text(isBanned ? 'unban' : 'ban')],
+                attributes: {
+                  'type': 'button',
+                  'style': isBanned
+                      ? 'height: 28px; padding: 0 10px; font-size: 10px; font-weight: bold; border-radius: 50px; cursor: pointer; border: 1px solid #16a34a; text-transform: uppercase; background: #dcfce7; color: #166534;'
+                      : 'height: 28px; padding: 0 10px; font-size: 10px; font-weight: bold; border-radius: 50px; cursor: pointer; border: 1px solid #fca5a5; text-transform: uppercase; background: #fef2f2; color: #dc2626;',
+                },
+                events: {
+                  'click': (_) => _toggleUserBan(uid, isBanned),
+                },
+              ),
           ],
-          attributes: const {'style': 'display: flex; gap: 4px; align-items: center;'},
+          attributes: const {'style': 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap;'},
         )
       ],
       classes: 'hover:bg-gray-50 rounded-lg p-3 transition-all',
       attributes: const {
-        'style': 'display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #f5f5f5; padding: 12px;'
+        'style': 'display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #f5f5f5; padding: 12px; gap: 8px; flex-wrap: wrap;'
       },
+    );
+  }
+
+  Component _buildReportsSettingsView() {
+    return div(
+      [
+        div(
+          attributes: const {
+            'style': 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;'
+          },
+          [
+            h2(
+              [Component.text('MODERATION REPORTS QUEUE')],
+              classes: 'font-bold text-sm text-gray mb-0',
+              attributes: const {'style': 'margin: 0;'},
+            ),
+            button(
+              [Component.text(_loadingReports ? 'refreshing...' : 'refresh')],
+              attributes: const {
+                'type': 'button',
+                'style': 'padding: 5px 12px; font-size: 11px; font-weight: bold; border: 1px solid #d1d5db; background: white; border-radius: 6px; cursor: pointer;'
+              },
+              events: {'click': (_) => _loadReports()},
+            ),
+          ],
+        ),
+        if (_reportsFeedback != null)
+          p([Component.text(_reportsFeedback!)], attributes: const {
+            'style': 'font-size: 12px; font-weight: bold; color: #6750A4; margin: 0;'
+          }),
+        if (_loadingReports)
+          p([Component.text('Loading reports...')], classes: 'text-sm text-gray italic p-6 text-center')
+        else if (_reports.isEmpty)
+          p([Component.text('No moderation reports filed yet.')], classes: 'text-sm text-gray italic p-6 text-center')
+        else
+          for (final r in _reports) _buildReportRow(r),
+      ],
+      classes: 'bg-white rounded-lg p-6 shadow-sm flex-col gap-4',
+      attributes: const {'style': 'display: flex; flex-direction: column; gap: 12px; padding: 24px; background: white; box-sizing: border-box;'},
+    );
+  }
+
+  Component _buildReportRow(Map<String, dynamic> r) {
+    final String reportId = (r['id'] ?? '').toString();
+    final String targetType = (r['targetType'] ?? '').toString();
+    final String targetId = (r['targetId'] ?? '').toString();
+    final String targetLabel = (r['targetLabel'] ?? '').toString();
+    final String targetOwnerUid = (r['targetOwnerUid'] ?? (targetType == 'profile' ? targetId : '')).toString();
+    final String reason = (r['reason'] ?? '').toString();
+    final String details = (r['details'] ?? '').toString();
+    final String status = (r['status'] ?? 'open').toString();
+    final String reporterUid = (r['reporterUid'] ?? '').toString();
+    final bool isOpen = status == 'open';
+
+    return div(
+      attributes: const {
+        'style': 'border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; background: #fafafa;'
+      },
+      [
+        div(
+          attributes: const {'style': 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;'},
+          [
+            div(
+              attributes: const {'style': 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'},
+              [
+                span(
+                  [Component.text(targetType.toUpperCase())],
+                  attributes: const {
+                    'style': 'font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 4px; background: #e0e7ff; color: #3730a3;'
+                  },
+                ),
+                span(
+                  [Component.text(reason)],
+                  attributes: const {'style': 'font-size: 12px; font-weight: bold; color: #111;'},
+                ),
+              ],
+            ),
+            span(
+              [Component.text(status.toUpperCase())],
+              attributes: {
+                'style': isOpen
+                    ? 'font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: #fef3c7; color: #92400e;'
+                    : 'font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: #dcfce7; color: #166534;',
+              },
+            ),
+          ],
+        ),
+        if (targetLabel.isNotEmpty)
+          p([Component.text(targetLabel)], attributes: const {'style': 'margin: 0; font-size: 12px; color: #374151;'}),
+        if (details.isNotEmpty)
+          p([Component.text('Details: $details')], attributes: const {'style': 'margin: 0; font-size: 11px; color: #4b5563; font-style: italic;'}),
+        span(
+          [Component.text('Target ID: $targetId | Reporter: $reporterUid')],
+          attributes: const {'style': 'font-size: 10px; color: #6b7280; font-family: monospace;'},
+        ),
+        div(
+          attributes: const {'style': 'display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px;'},
+          [
+            if (isOpen) ...[
+              button(
+                [Component.text('resolve')],
+                attributes: const {
+                  'type': 'button',
+                  'style': 'padding: 4px 10px; font-size: 10px; font-weight: bold; border-radius: 6px; border: none; background: #16a34a; color: white; cursor: pointer; text-transform: uppercase;'
+                },
+                events: {'click': (_) => _updateReportStatus(reportId, 'resolved')},
+              ),
+              button(
+                [Component.text('dismiss')],
+                attributes: const {
+                  'type': 'button',
+                  'style': 'padding: 4px 10px; font-size: 10px; font-weight: bold; border-radius: 6px; border: 1px solid #d1d5db; background: white; color: #374151; cursor: pointer; text-transform: uppercase;'
+                },
+                events: {'click': (_) => _updateReportStatus(reportId, 'dismissed')},
+              ),
+            ],
+            if (targetOwnerUid.isNotEmpty && targetOwnerUid != getCurrentUserId())
+              button(
+                [Component.text('ban user ($targetOwnerUid)')],
+                attributes: const {
+                  'type': 'button',
+                  'style': 'padding: 4px 10px; font-size: 10px; font-weight: bold; border-radius: 6px; border: 1px solid #fca5a5; background: #fef2f2; color: #dc2626; cursor: pointer; text-transform: uppercase;'
+                },
+                events: {
+                  'click': (_) => _toggleUserBan(
+                        targetOwnerUid,
+                        false,
+                        reason: 'Report $reportId: $reason',
+                      ),
+                },
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1021,7 +1315,8 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   @override
   Component build(BuildContext context) {
     final bool isViewerAdmin = _isViewerAdmin;
-    if (!component.isMe && !isViewerAdmin) {
+    final bool isModOrAdmin = _isModOrAdmin;
+    if (!component.isMe && !isModOrAdmin) {
       return div([]);
     }
 
@@ -1038,7 +1333,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       ));
     }
 
-    // 2. Managed Profiles segment (own profile or admin)
+    // 2. Managed Profiles segment (own profile or mod/admin)
     subTabs.add(span(
       [Component.text("managed profiles")],
       classes: _activeSubTab == 1 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
@@ -1047,17 +1342,28 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       },
     ));
 
-    if (isViewerAdmin) {
-      // 3. Permissions segment (Admin only)
+    if (isModOrAdmin) {
+      // 3. Permissions / User Moderation segment (Admin + Moderator)
       subTabs.add(span(
-        [Component.text("permissions")],
+        [Component.text(isViewerAdmin ? "permissions" : "users")],
         classes: _activeSubTab == 2 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
         events: {
           'click': (e) => _selectSubTab(2),
         },
       ));
 
-      // 4. Social Buttons architecture matrix (Admin only)
+      // 4. Reports queue (Admin + Moderator)
+      subTabs.add(span(
+        [Component.text("reports")],
+        classes: _activeSubTab == 5 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
+        events: {
+          'click': (e) => _selectSubTab(5),
+        },
+      ));
+    }
+
+    if (isViewerAdmin) {
+      // 5. Social Buttons architecture matrix (Admin only)
       subTabs.add(span(
         [Component.text("social buttons")],
         classes: _activeSubTab == 3 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
@@ -1068,7 +1374,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
     }
 
     if (component.isMe) {
-      // 5. Account Security & Deletion segment (own account)
+      // 6. Account Security & Deletion segment (own account)
       subTabs.add(span(
         [Component.text("account")],
         classes: _activeSubTab == 4 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
@@ -1096,6 +1402,8 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
           ),
         if (component.isMe && _activeSubTab == 4)
           const AccountSecurityPanel()
+        else if (isModOrAdmin && _activeSubTab == 5)
+          _buildReportsSettingsView()
         else if (isViewerAdmin && _activeSubTab == 3)
           SettingsSocialButtonsPage(
             targetUserId: component.targetUserId,
@@ -1103,7 +1411,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
           )
         else if (isViewerAdmin && _activeSubTab == 0)
           _buildShortcodesSettingsView()
-        else if (isViewerAdmin && _activeSubTab == 2)
+        else if (isModOrAdmin && _activeSubTab == 2)
             _buildPermissionsSettingsView()
           else
             _buildManagedProfilesSettingsView(),

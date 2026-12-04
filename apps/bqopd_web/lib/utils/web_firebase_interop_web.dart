@@ -1801,6 +1801,25 @@ Future<Map<String, dynamic>?> callSetUserRoles(String uid, Map<String, bool> rol
   }
 }
 
+Future<Map<String, dynamic>?> callSetUserDisabledStatus(
+  String uid,
+  bool disabled, {
+  String? reason,
+}) async {
+  try {
+    final payload = jsonEncode({
+      'uid': uid,
+      'disabled': disabled,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    });
+    final resStr = await fnCall('set_user_disabled_status', payload);
+    return jsonDecode(resStr) as Map<String, dynamic>?;
+  } catch (e) {
+    print('[callSetUserDisabledStatus error] $e');
+    rethrow;
+  }
+}
+
 class WebFieldValue {
   static Map<String, dynamic> serverTimestamp() => {'__op': 'serverTimestamp'};
   static Map<String, dynamic> increment(num val) => {

@@ -3029,3 +3029,100 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "status": "success",
       "deleted": counts,
   }
+
+
+# ---------------------------------------------------------------------------
+# Moderation: User Account Banning / Re-enabling (Step 18)
+# ---------------------------------------------------------------------------
+
+
+@https_fn.on_call()
+def set_user_disabled_status(req: https_fn.CallableRequest) -> Dict[str, Any]:
+  """Disables (bans) or re-enables a user account via Firebase Auth Admin SDK.
+
+  Requires caller to possess `admin` or `moderator` custom claim.
+  Moderators cannot disable/enable admin accounts, and callers cannot disable themselves.
+  """
+  caller_uid, caller_token = _require_auth(req)
+  is_caller_admin = bool(caller_token.get("admin"))
+  is_caller_mod = bool(caller_token.get("moderator"))
+  if not (is_caller_admin or is_caller_mod):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+        message="Caller must possess the admin or moderator role.",
+    )
+
+  data = req.data or {}
+  target_uid = (data.get("uid") or "").strip()
+  if not target_uid:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="Target uid is required.",
+    )
+  if target_uid == caller_uid:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+        message="You cannot disable your own account from moderation tools.",
+    )
+
+  if "disabled" not in data or not isinstance(data.get("disabled"), bool):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="'disabled' must be a boolean.",
+    )
+  disabled = bool(data["disabled"])
+
+  raw_reason = data.get("reason")
+  clean_reason = (
+      str(raw_reason).strip()[:500] if isinstance(raw_reason, str) else ""
+  )
+
+  try:
+    target_user = auth.get_user(target_uid)
+  except Exception as e:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.NOT_FOUND,
+        message=f"User '{target_uid}' not found in Firebase Auth: {e}",
+    )
+
+  target_claims = dict(target_user.custom_claims or {})
+  if target_claims.get("admin") and not is_caller_admin:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+        message="Moderators cannot disable or modify admin accounts.",
+    )
+
+  auth.update_user(target_uid, disabled=disabled)
+  if disabled:
+    auth.revoke_refresh_tokens(target_uid)
+
+  db = firestore.client()
+  role_update: Dict[str, Any] = {
+      "isBanned": disabled,
+      "updatedAt": firestore.SERVER_TIMESTAMP,
+      "updatedBy": caller_uid,
+  }
+  if disabled:
+    role_update["bannedAt"] = firestore.SERVER_TIMESTAMP
+    role_update["bannedBy"] = caller_uid
+    if clean_reason:
+      role_update["bannedReason"] = clean_reason
+  else:
+    role_update["bannedReason"] = ""
+
+  db.collection("roles").document(target_uid).set(role_update, merge=True)
+
+  db.collection("audit_log").add({
+      "action": "set_user_disabled_status",
+      "actor": caller_uid,
+      "target": target_uid,
+      "disabled": disabled,
+      "reason": clean_reason,
+      "timestamp": firestore.SERVER_TIMESTAMP,
+  })
+
+  return {
+      "status": "success",
+      "uid": target_uid,
+      "disabled": disabled,
+  }
