@@ -10,6 +10,7 @@ WebP Storage uploads.
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import html
 from html.parser import HTMLParser
 from io import BytesIO
@@ -2677,4 +2678,354 @@ def set_user_roles(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "status": "success",
       "uid": target_uid,
       "roles": {k: new_claims.get(k, False) for k in ALLOWED_ROLES},
+  }
+
+
+# ---------------------------------------------------------------------------
+# Self-Service Account Deletion (Step 16A)
+# ---------------------------------------------------------------------------
+
+RECENT_AUTH_MAX_AGE_SECONDS = 900  # 15 minutes
+
+
+def _require_recent_auth(
+    req: https_fn.CallableRequest,
+    max_age_seconds: int = RECENT_AUTH_MAX_AGE_SECONDS,
+) -> Tuple[str, Dict[str, Any]]:
+  """Requires a registered caller whose auth_time is within `max_age_seconds`."""
+  uid, token = _require_auth(req)
+  auth_time = token.get("auth_time")
+  now = time.time()
+  if (
+      not isinstance(auth_time, (int, float))
+      or isinstance(auth_time, bool)
+      or auth_time <= 0
+      or (now - float(auth_time)) > max_age_seconds
+  ):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+        message=(
+            "Recent sign-in required. Please re-authenticate before deleting"
+            " your account."
+        ),
+    )
+  return uid, token
+
+
+def _extract_storage_path_from_url(url: Any, bucket_name: str = "") -> Optional[str]:
+  """Extracts the object path from a Firebase Storage download or GCS URL."""
+  if not isinstance(url, str) or not url.strip():
+    return None
+  raw = url.strip()
+  try:
+    parsed = urllib.parse.urlparse(raw)
+  except Exception:
+    return None
+
+  host = (parsed.hostname or "").lower()
+  path = parsed.path or ""
+  if host == "firebasestorage.googleapis.com" and "/o/" in path:
+    encoded_obj = path.split("/o/", 1)[1]
+    return urllib.parse.unquote(encoded_obj).lstrip("/")
+  if host == "storage.googleapis.com":
+    trimmed = path.lstrip("/")
+    if bucket_name and trimmed.startswith(f"{bucket_name}/"):
+      return trimmed[len(bucket_name) + 1 :]
+    if "/" in trimmed:
+      return trimmed.split("/", 1)[1]
+  return None
+
+
+def _recursive_delete_doc(
+    db: firestore.Client,
+    doc_ref: Any,
+    batch_limit: int = 400,
+) -> int:
+  """Deletes a document and all nested subcollections (including virtual parents)."""
+  deleted = 0
+  for subcol in doc_ref.collections():
+    child_refs = (
+        list(subcol.list_documents())
+        if hasattr(subcol, "list_documents")
+        else [s.reference for s in subcol.stream()]
+    )
+    for child_ref in child_refs:
+      deleted += _recursive_delete_doc(db, child_ref, batch_limit=batch_limit)
+  if doc_ref.get().exists:
+    doc_ref.delete()
+    deleted += 1
+  return deleted
+
+
+def _decrement_profile_counter(
+    db: firestore.Client,
+    profile_id: str,
+    field_name: str,
+) -> None:
+  """Decrements followerCount/followingCount safely without going below 0."""
+  ref = db.collection("profiles").document(profile_id)
+  snap = ref.get()
+  if not snap.exists:
+    return
+  data = snap.to_dict() or {}
+  curr = data.get(field_name, 0)
+  next_val = max(0, int(curr) - 1) if isinstance(curr, (int, float)) else 0
+  ref.update({field_name: next_val})
+
+
+@https_fn.on_call(memory=512, timeout_sec=120)
+def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
+  """Permanently deletes the caller's account and PII after recent auth.
+
+  Policy for user-uploaded assets (`uploads/{uid}/`) and folios:
+  - Draft / unattached images and draft fanzines owned solely by the user are
+    deleted along with their Storage objects.
+  - Images and live fanzines already published in live/community folios are
+    preserved so public spreads do not break with 404s, with personal
+    `uid`/`uploaderId`/`ownerId`/`creators` attribution anonymized.
+  - Logs a PII-free record (`uidHash` + deletion counts) to `audit_log`.
+  """
+  uid, _ = _require_recent_auth(req)
+
+  db = firestore.client()
+  bucket = storage.bucket()
+  bucket_name = getattr(bucket, "name", "") or ""
+
+  counts: Dict[str, int] = {
+      "usernames": 0,
+      "shortcodes": 0,
+      "usersDocs": 0,
+      "profilesDocs": 0,
+      "draftFanzines": 0,
+      "anonymizedFanzines": 0,
+      "deletedImages": 0,
+      "anonymizedImages": 0,
+      "deletedStorageObjects": 0,
+      "preservedCommunityAssets": 0,
+  }
+
+  user_ref = db.collection("Users").document(uid)
+  profile_ref = db.collection("profiles").document(uid)
+  roles_ref = db.collection("roles").document(uid)
+
+  user_snap = user_ref.get()
+  profile_snap = profile_ref.get()
+
+  handles_to_delete = set()
+  for snap in (user_snap, profile_snap):
+    if snap.exists:
+      uname = ((snap.to_dict() or {}).get("username") or "").strip().lower()
+      if uname:
+        handles_to_delete.add(uname)
+
+  # 1. Clean up usernames/{handle} and user shortcodes/{HANDLE}
+  for un_doc in db.collection("usernames").where(
+      filter=firestore.FieldFilter("uid", "==", uid)
+  ).stream():
+    handles_to_delete.add(un_doc.id.strip().lower())
+    un_doc.reference.delete()
+    counts["usernames"] += 1
+
+  for handle in handles_to_delete:
+    ref = db.collection("shortcodes").document(handle.upper())
+    if ref.get().exists:
+      ref.delete()
+      counts["shortcodes"] += 1
+    lower_ref = db.collection("shortcodes").document(handle)
+    if lower_ref.get().exists:
+      d = lower_ref.get().to_dict() or {}
+      if d.get("type") == "user" and d.get("contentId") == uid:
+        lower_ref.delete()
+        counts["shortcodes"] += 1
+
+  for sc_doc in db.collection("shortcodes").where(
+      filter=firestore.FieldFilter("contentId", "==", uid)
+  ).stream():
+    if (sc_doc.to_dict() or {}).get("type") == "user":
+      sc_doc.reference.delete()
+      counts["shortcodes"] += 1
+
+  # 2. Clean up follow graph edges & counters
+  if profile_snap.exists:
+    for following_doc in profile_ref.collection("following").stream():
+      target_uid = following_doc.id
+      target_follower_ref = (
+          db.collection("profiles")
+          .document(target_uid)
+          .collection("followers")
+          .document(uid)
+      )
+      if target_follower_ref.get().exists:
+        target_follower_ref.delete()
+        _decrement_profile_counter(db, target_uid, "followerCount")
+      following_doc.reference.delete()
+
+    for follower_doc in profile_ref.collection("followers").stream():
+      follower_uid = follower_doc.id
+      follower_following_ref = (
+          db.collection("profiles")
+          .document(follower_uid)
+          .collection("following")
+          .document(uid)
+      )
+      if follower_following_ref.get().exists:
+        follower_following_ref.delete()
+        _decrement_profile_counter(db, follower_uid, "followingCount")
+      follower_doc.reference.delete()
+
+  # Remove uid from managed profiles' managers arrays
+  for managed_doc in db.collection("profiles").where(
+      filter=firestore.FieldFilter("managers", "array_contains", uid)
+  ).stream():
+    managed_doc.reference.update({"managers": firestore.ArrayRemove([uid])})
+
+  # 3. Inspect fanzines owned/edited by uid
+  live_fanzine_cache: Dict[str, bool] = {}
+
+  def is_fanzine_live(fz_id: str) -> bool:
+    if fz_id in live_fanzine_cache:
+      return live_fanzine_cache[fz_id]
+    snap = db.collection("fanzines").document(fz_id).get()
+    if not snap.exists:
+      live_fanzine_cache[fz_id] = False
+      return False
+    fz_data = snap.to_dict() or {}
+    is_live = fz_data.get("isLive") is True or fz_data.get("status") == "live"
+    live_fanzine_cache[fz_id] = is_live
+    return is_live
+
+  for fz_doc in db.collection("fanzines").where(
+      filter=firestore.FieldFilter("ownerId", "==", uid)
+  ).stream():
+    fz_data = fz_doc.to_dict() or {}
+    fz_live = fz_data.get("isLive") is True or fz_data.get("status") == "live"
+    live_fanzine_cache[fz_doc.id] = fz_live
+    if not fz_live:
+      sc = (fz_data.get("shortCode") or "").strip()
+      if sc:
+        sc_ref = db.collection("shortcodes").document(sc)
+        if sc_ref.get().exists:
+          sc_ref.delete()
+          counts["shortcodes"] += 1
+      _recursive_delete_doc(db, fz_doc.reference)
+      counts["draftFanzines"] += 1
+    else:
+      updates: Dict[str, Any] = {
+          "ownerId": "deleted_user",
+          "ownerDeleted": True,
+          "updatedAt": firestore.SERVER_TIMESTAMP,
+      }
+      if fz_data.get("editorId") == uid:
+        updates["editorId"] = ""
+      fz_doc.reference.update(updates)
+      counts["anonymizedFanzines"] += 1
+
+  for fz_doc in db.collection("fanzines").where(
+      filter=firestore.FieldFilter("editors", "array_contains", uid)
+  ).stream():
+    fz_doc.reference.update({"editors": firestore.ArrayRemove([uid])})
+
+  for fz_doc in db.collection("fanzines").where(
+      filter=firestore.FieldFilter("curators", "array_contains", uid)
+  ).stream():
+    fz_doc.reference.update({"curators": firestore.ArrayRemove([uid])})
+
+  # 4. Handle user images & preserve published community assets
+  preserved_blob_paths = set()
+  seen_image_docs = {}
+  for field_name in ("uploaderId", "uid"):
+    for img_doc in db.collection("images").where(
+        filter=firestore.FieldFilter(field_name, "==", uid)
+    ).stream():
+      seen_image_docs[img_doc.id] = img_doc
+
+  for img_id, img_doc in seen_image_docs.items():
+    img_data = img_doc.to_dict() or {}
+    used_in = img_data.get("usedInFanzines")
+    in_live_folio = False
+    if isinstance(used_in, list):
+      for fz_id in used_in:
+        if isinstance(fz_id, str) and fz_id.strip() and is_fanzine_live(fz_id.strip()):
+          in_live_folio = True
+          break
+    folio_ctx = (img_data.get("folioContext") or "").strip()
+    if not in_live_folio and folio_ctx and is_fanzine_live(folio_ctx):
+      in_live_folio = True
+
+    if in_live_folio:
+      for url_key in ("fileUrl", "imageUrl", "listUrl", "gridUrl"):
+        blob_path = _extract_storage_path_from_url(img_data.get(url_key), bucket_name)
+        if blob_path:
+          preserved_blob_paths.add(blob_path)
+
+      anonymized_creators = []
+      raw_creators = img_data.get("creators")
+      if isinstance(raw_creators, list):
+        for c in raw_creators:
+          if isinstance(c, dict):
+            c_copy = dict(c)
+            if c_copy.get("uid") == uid:
+              c_copy["uid"] = ""
+              c_copy["name"] = "Deleted User"
+            anonymized_creators.append(c_copy)
+
+      img_updates: Dict[str, Any] = {
+          "uid": "deleted_user",
+          "uploaderId": "deleted_user",
+          "uploaderDeleted": True,
+      }
+      if isinstance(raw_creators, list):
+        img_updates["creators"] = anonymized_creators
+      img_doc.reference.update(img_updates)
+      counts["anonymizedImages"] += 1
+    else:
+      img_sc = (img_data.get("shortCode") or "").strip()
+      if img_sc:
+        sc_ref = db.collection("shortcodes").document(img_sc)
+        sc_snap = sc_ref.get()
+        if sc_snap.exists and (sc_snap.to_dict() or {}).get("contentId") == img_id:
+          sc_ref.delete()
+          counts["shortcodes"] += 1
+      img_doc.reference.delete()
+      counts["deletedImages"] += 1
+
+  counts["preservedCommunityAssets"] = len(preserved_blob_paths)
+
+  # 5. Delete unreferenced Storage objects under uploads/{uid}/
+  upload_prefix = f"uploads/{uid}/"
+  for blob in bucket.list_blobs(prefix=upload_prefix):
+    blob_name = getattr(blob, "name", "") or ""
+    if blob_name and blob_name not in preserved_blob_paths:
+      try:
+        blob.delete()
+        counts["deletedStorageObjects"] += 1
+      except Exception as e:
+        print(f"[delete_my_account] Warning deleting blob '{blob_name}': {e}")
+
+  # 6. Delete Users/{uid}, profiles/{uid}, and roles/{uid}
+  if roles_ref.get().exists:
+    roles_ref.delete()
+  if user_snap.exists:
+    counts["usersDocs"] = _recursive_delete_doc(db, user_ref)
+  if profile_snap.exists:
+    counts["profilesDocs"] = _recursive_delete_doc(db, profile_ref)
+
+  # 7. Delete Firebase Auth record (revokes refresh tokens & disables sign-in)
+  try:
+    auth.delete_user(uid)
+  except auth.UserNotFoundError:
+    pass
+
+  # 8. Append-only audit log (zero PII stored)
+  uid_hash = hashlib.sha256(uid.encode("utf-8")).hexdigest()[:16]
+  db.collection("audit_log").add({
+      "action": "delete_my_account",
+      "uidHash": uid_hash,
+      "deletedCounts": counts,
+      "timestamp": firestore.SERVER_TIMESTAMP,
+  })
+
+  return {
+      "status": "success",
+      "deleted": counts,
   }
