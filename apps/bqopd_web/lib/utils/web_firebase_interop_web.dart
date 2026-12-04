@@ -1304,6 +1304,48 @@ Future<String> sendEmailVerificationFirebase() async {
   return (res as JSString).toDart;
 }
 
+@JS('getCurrentUserProviderIds')
+external JSString _getCurrentUserProviderIds();
+List<String> getCurrentUserProviderIds() {
+  try {
+    final decoded = jsonDecode(_getCurrentUserProviderIds().toDart);
+    if (decoded is List) {
+      return decoded.map((e) => e.toString()).toList();
+    }
+  } catch (_) {}
+  return const [];
+}
+
+@JS('reauthenticateWithPasswordFirebase')
+external JSPromise _reauthenticateWithPasswordFirebase(JSString currentPassword);
+Future<void> reauthenticateWithPasswordFirebase(String currentPassword) async {
+  await _reauthenticateWithPasswordFirebase(currentPassword.toJS).toDart;
+}
+
+@JS('reauthenticateWithGoogleFirebase')
+external JSPromise _reauthenticateWithGoogleFirebase();
+Future<void> reauthenticateWithGoogleFirebase() async {
+  await _reauthenticateWithGoogleFirebase().toDart;
+}
+
+@JS('changePasswordWithFirebase')
+external JSPromise _changePasswordWithFirebase(
+    JSString currentPassword, JSString newPassword);
+Future<void> changePasswordWithFirebase(
+    String currentPassword, String newPassword) async {
+  await _changePasswordWithFirebase(
+    currentPassword.toJS,
+    newPassword.toJS,
+  ).toDart;
+}
+
+@JS('deleteMyAccountWithFirebase')
+external JSPromise _deleteMyAccountWithFirebase();
+Future<String> deleteMyAccountWithFirebase() async {
+  final res = await _deleteMyAccountWithFirebase().toDart;
+  return (res as JSString).toDart;
+}
+
 @JS('getAuthClaims')
 external JSPromise _getAuthClaims(JSBoolean forceRefresh);
 Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async {

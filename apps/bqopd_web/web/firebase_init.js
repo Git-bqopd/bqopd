@@ -670,6 +670,58 @@ window.sendEmailVerificationFirebase = function() {
     return 'sent';
   });
 };
+window.getCurrentUserProviderIds = function() {
+  var u = firebase.auth().currentUser;
+  if (!u || !Array.isArray(u.providerData)) return '[]';
+  var ids = u.providerData
+    .map(function(p) { return p && p.providerId ? String(p.providerId) : ''; })
+    .filter(function(id) { return !!id; });
+  return JSON.stringify(ids);
+};
+window.reauthenticateWithPasswordFirebase = function(currentPassword) {
+  var u = firebase.auth().currentUser;
+  if (!u || !u.email) {
+    return Promise.reject(new Error('You must be signed in with an email/password account.'));
+  }
+  var cred = firebase.auth.EmailAuthProvider.credential(u.email, currentPassword || '');
+  return u.reauthenticateWithCredential(cred).then(function() {
+    return 'ok';
+  });
+};
+window.reauthenticateWithGoogleFirebase = function() {
+  var u = firebase.auth().currentUser;
+  if (!u) {
+    return Promise.reject(new Error('You must be signed in to re-authenticate.'));
+  }
+  var provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return u.reauthenticateWithPopup(provider).then(function() {
+    return 'ok';
+  });
+};
+window.changePasswordWithFirebase = function(currentPassword, newPassword) {
+  var u = firebase.auth().currentUser;
+  if (!u || !u.email) {
+    return Promise.reject(new Error('Password changes are only available for email/password accounts.'));
+  }
+  var cred = firebase.auth.EmailAuthProvider.credential(u.email, currentPassword || '');
+  return u.reauthenticateWithCredential(cred).then(function() {
+    return u.updatePassword(newPassword || '');
+  }).then(function() {
+    return 'ok';
+  });
+};
+window.deleteMyAccountWithFirebase = function() {
+  var u = firebase.auth().currentUser;
+  if (!u) {
+    return Promise.reject(new Error('You must be signed in to delete your account.'));
+  }
+  return window.fnCall('delete_my_account', '{}').then(function(resStr) {
+    return firebase.auth().signOut().catch(function() {}).then(function() {
+      return resStr || '{"status":"success"}';
+    });
+  });
+};
 window.getAuthClaims = function(forceRefresh) {
   var user = firebase.auth().currentUser;
   if (!user) return Promise.resolve('{}');

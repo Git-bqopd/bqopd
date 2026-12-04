@@ -8,6 +8,7 @@ import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
 import '../../services/profile_search_service.dart';
 import '../editor/modals/confirm_modal.dart';
+import './account_security_panel.dart';
 import './settings_social_buttons_page.dart';
 
 /// Unified utility to normalize handles consistently across settings, curator, and entities directory.
@@ -116,14 +117,19 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   }
 
   void _resolveActiveSubTab() {
+    final String subName = (component.initialSubTabName ?? '').trim().toLowerCase();
     if (!_isViewerAdmin) {
-      _activeSubTab = 1;
+      if ((subName == 'account' || subName == 'security' || component.initialSubTab == 4) &&
+          component.isMe) {
+        _activeSubTab = 4;
+      } else {
+        _activeSubTab = 1;
+      }
       return;
     }
 
-    if (component.initialSubTabName != null &&
-        component.initialSubTabName!.isNotEmpty) {
-      switch (component.initialSubTabName) {
+    if (subName.isNotEmpty) {
+      switch (subName) {
         case 'shortcodes':
           _activeSubTab = 0;
           break;
@@ -139,6 +145,10 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         case 'social-buttons':
         case 'socials':
           _activeSubTab = 3;
+          break;
+        case 'account':
+        case 'security':
+          _activeSubTab = component.isMe ? 4 : 1;
           break;
         default:
           _activeSubTab = component.initialSubTab;
@@ -157,13 +167,15 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       case 2:
         return 'permissions';
       case 3:
-      default:
         return 'social_buttons';
+      case 4:
+      default:
+        return 'account';
     }
   }
 
   void _selectSubTab(int index) {
-    if (!_isViewerAdmin && index != 1) return;
+    if (!_isViewerAdmin && index != 1 && !(index == 4 && component.isMe)) return;
     setState(() => _activeSubTab = index);
     if (index == 2 && _isViewerAdmin && _pagedUsers.isEmpty && !_loadingUsers) {
       _loadUsersPage(pageIndex: 0);
@@ -1024,16 +1036,18 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
           'click': (e) => _selectSubTab(0),
         },
       ));
+    }
 
-      // 2. Managed Profiles segment
-      subTabs.add(span(
-        [Component.text("managed profiles")],
-        classes: _activeSubTab == 1 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
-        events: {
-          'click': (e) => _selectSubTab(1),
-        },
-      ));
+    // 2. Managed Profiles segment (own profile or admin)
+    subTabs.add(span(
+      [Component.text("managed profiles")],
+      classes: _activeSubTab == 1 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
+      events: {
+        'click': (e) => _selectSubTab(1),
+      },
+    ));
 
+    if (isViewerAdmin) {
       // 3. Permissions segment (Admin only)
       subTabs.add(span(
         [Component.text("permissions")],
@@ -1053,6 +1067,17 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       ));
     }
 
+    if (component.isMe) {
+      // 5. Account Security & Deletion segment (own account)
+      subTabs.add(span(
+        [Component.text("account")],
+        classes: _activeSubTab == 4 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
+        events: {
+          'click': (e) => _selectSubTab(4),
+        },
+      ));
+    }
+
     final List<Component> navItems = [];
     for (int i = 0; i < subTabs.length; i++) {
       navItems.add(subTabs[i]);
@@ -1063,13 +1088,15 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
 
     return div(
       [
-        if (isViewerAdmin && navItems.isNotEmpty)
+        if (navItems.length > 1)
           div(
             navItems,
             classes: 'bg-white rounded-md p-4 shadow-sm',
             attributes: const {'style': 'display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; box-sizing: border-box; width: 100%; margin-bottom: 16px;'},
           ),
-        if (isViewerAdmin && _activeSubTab == 3)
+        if (component.isMe && _activeSubTab == 4)
+          const AccountSecurityPanel()
+        else if (isViewerAdmin && _activeSubTab == 3)
           SettingsSocialButtonsPage(
             targetUserId: component.targetUserId,
             viewerAccount: component.viewerAccount,

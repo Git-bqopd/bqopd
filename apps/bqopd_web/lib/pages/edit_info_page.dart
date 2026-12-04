@@ -7,6 +7,7 @@ import 'package:bqopd_core/bqopd_core.dart';
 import '../utils/web_utils.dart';
 import '../services/profile_search_service.dart';
 import '../components/segmented_button.dart';
+import '../components/profile/account_security_panel.dart';
 
 const String _base32 = "0123456789bcdefghjkmnpqrstuvwxyz";
 
@@ -981,7 +982,11 @@ class _EditInfoPageState extends State<EditInfoPage> {
                           },
                         )
                       ],
-                    )
+                    ),
+                    if (!_isManaged && getCurrentUserId() == _editingUid) ...[
+                      div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 24px 0 8px 0;'}),
+                      const AccountSecurityPanel(),
+                    ],
                   ],
                 )
               ],

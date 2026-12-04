@@ -86,6 +86,17 @@ Future<bool> reloadAndCheckEmailVerified() async => false;
 
 Future<String> sendEmailVerificationFirebase() async => '';
 
+List<String> getCurrentUserProviderIds() => const [];
+
+Future<void> reauthenticateWithPasswordFirebase(String currentPassword) async {}
+
+Future<void> reauthenticateWithGoogleFirebase() async {}
+
+Future<void> changePasswordWithFirebase(
+    String currentPassword, String newPassword) async {}
+
+Future<String> deleteMyAccountWithFirebase() async => '{"status":"success"}';
+
 Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async => const {};
 
 void onAuthStateChangedListener(void Function(String?, String?) callback) {}
