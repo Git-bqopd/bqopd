@@ -37,7 +37,7 @@ window.renderMapCoverPage = async (configJson) => {
     const center = config.center || { lat: 43.8396, lng: -91.2436, address: "La Crosse, WI" };
     const letters = Array.isArray(config.letters) ? config.letters : [];
     const folioTitle = config.title || `Letters near ${center.address}`;
-    const apiKey = (window.firebaseConfig && window.firebaseConfig.apiKey) || "AIzaSyAKrrl8l8A-3RDzaI04qgp99-vpeMLMR_g";
+    const shortCode = (config.shortCode || "").toString().trim();
 
     const canvas = document.createElement('canvas');
     canvas.width = 2000;
@@ -91,18 +91,20 @@ window.renderMapCoverPage = async (configJson) => {
         return Math.log((1 + sin) / (1 - sin)) / 2;
     }
 
+    const TILE_SIZE = 512;
+
     function calculateZoom() {
         const latFraction = (latToRad(maxLat) - latToRad(minLat)) / Math.PI;
         const lngFraction = (maxLng - minLng) / 360;
-        const latZoom = Math.floor(Math.log(3200 / 256 / Math.max(0.0001, latFraction)) / Math.LN2);
-        const lngZoom = Math.floor(Math.log(2000 / 256 / Math.max(0.0001, lngFraction)) / Math.LN2);
+        const latZoom = Math.floor(Math.log(3200 / TILE_SIZE / Math.max(0.0001, latFraction)) / Math.LN2);
+        const lngZoom = Math.floor(Math.log(2000 / TILE_SIZE / Math.max(0.0001, lngFraction)) / Math.LN2);
         return Math.max(4, Math.min(14, Math.min(latZoom, lngZoom)));
     }
 
     const zoom = calculateZoom();
 
     function projectToWorld(lat, lng, z) {
-        const scale = 256 * Math.pow(2, z);
+        const scale = TILE_SIZE * Math.pow(2, z);
         const x = (lng + 180) / 360 * scale;
         const sin = Math.sin(lat * Math.PI / 180);
         const y = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale;
@@ -137,26 +139,27 @@ window.renderMapCoverPage = async (configJson) => {
     } catch (_) {}
 
     if (!mapLoaded) {
-        const tileSize = 512;
-        const minTileX = Math.floor(originX / tileSize);
-        const maxTileX = Math.floor((originX + 2000) / tileSize);
-        const minTileY = Math.floor(originY / tileSize);
-        const maxTileY = Math.floor((originY + 3200) / tileSize);
+        const tileCount = Math.pow(2, zoom);
+        const minTileX = Math.floor(originX / TILE_SIZE);
+        const maxTileX = Math.floor((originX + 2000) / TILE_SIZE);
+        const minTileY = Math.max(0, Math.floor(originY / TILE_SIZE));
+        const maxTileY = Math.min(tileCount - 1, Math.floor((originY + 3200) / TILE_SIZE));
 
         const subdomains = ['a', 'b', 'c', 'd'];
         const tilePromises = [];
 
         for (let tx = minTileX; tx <= maxTileX; tx++) {
+            const wrappedTx = ((tx % tileCount) + tileCount) % tileCount;
             for (let ty = minTileY; ty <= maxTileY; ty++) {
                 const sub = subdomains[Math.abs(tx + ty) % subdomains.length];
-                const tileUrl = `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${tx}/${ty}@2x.png`;
-                const destX = tx * tileSize - originX;
-                const destY = ty * tileSize - originY;
+                const tileUrl = `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${wrappedTx}/${ty}@2x.png`;
+                const destX = tx * TILE_SIZE - originX;
+                const destY = ty * TILE_SIZE - originY;
 
                 tilePromises.push(new Promise((resolve) => {
                     const tImg = new Image();
                     tImg.crossOrigin = "anonymous";
-                    tImg.onload = () => { ctx.drawImage(tImg, destX, destY, tileSize, tileSize); resolve(); };
+                    tImg.onload = () => { ctx.drawImage(tImg, destX, destY, TILE_SIZE, TILE_SIZE); resolve(); };
                     tImg.onerror = () => resolve();
                     tImg.src = tileUrl;
                 }));
@@ -208,16 +211,22 @@ window.renderMapCoverPage = async (configJson) => {
         ctx.restore();
     }
 
-    allCoords.filter(c => !c.isCenter).forEach(c => {
-        const pt = projectToWorld(c.lat, c.lng, zoom);
-        drawPin(pt.x - originX, pt.y - originY, false);
-    });
+    if (!mapLoaded) {
+        allCoords.filter(c => !c.isCenter).forEach(c => {
+            const pt = projectToWorld(c.lat, c.lng, zoom);
+            drawPin(pt.x - originX, pt.y - originY, false);
+        });
 
-    const centerCoord = allCoords.find(c => c.isCenter);
-    if (centerCoord) {
-        const pt = projectToWorld(centerCoord.lat, centerCoord.lng, zoom);
-        drawPin(pt.x - originX, pt.y - originY, true);
+        const centerCoord = allCoords.find(c => c.isCenter);
+        if (centerCoord) {
+            const pt = projectToWorld(centerCoord.lat, centerCoord.lng, zoom);
+            drawPin(pt.x - originX, pt.y - originY, true);
+        }
     }
+
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 11;
+    ctx.strokeRect(5.5, 5.5, 2000 - 11, 3200 - 11);
 
     function getScaled(targetW, targetH) {
         const c = document.createElement('canvas');

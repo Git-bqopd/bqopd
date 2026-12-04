@@ -2382,15 +2382,19 @@ class AddressRadiusLetters {
             textHtml: coverHtml,
             flowSource: 'standalone',
           );
-          coverImageUrl = coverPage.imageUrl;
-          generatedMapCoverPage = coverPage;
-          if (coverPage.imageId != null && coverPage.imageId!.isNotEmpty) {
-            fsUpdateDoc('images/${coverPage.imageId}', jsonEncode({
-              'text': coverText,
-              'text_html': coverHtml,
-            })).catchError((_) => null);
+          if ((coverPage.imageUrl ?? '').isNotEmpty) {
+            coverImageUrl = coverPage.imageUrl;
+            generatedMapCoverPage = coverPage;
+            if (coverPage.imageId != null && coverPage.imageId!.isNotEmpty) {
+              fsUpdateDoc('images/${coverPage.imageId}', jsonEncode({
+                'text': coverText,
+                'text_html': coverHtml,
+              })).catchError((_) => null);
+            }
+            print('[AddressRadiusLetters] Map cover published server-side as Page 1.');
           }
-          print('[AddressRadiusLetters] Map cover published server-side as Page 1.');
+        } else {
+          print('[AddressRadiusLetters] Server compile_map_cover returned non-success status, falling back to client: $resStr');
         }
       } catch (e) {
         print('[AddressRadiusLetters] Server compile_map_cover error, falling back to client: $e');

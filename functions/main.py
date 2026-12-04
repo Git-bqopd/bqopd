@@ -54,10 +54,10 @@ def get_maps_api_key() -> str:
   """Resolves the Google Maps API key exclusively from SecretParam or server env."""
   try:
     if MAPS_API_KEY.value:
-      return MAPS_API_KEY.value
+      return str(MAPS_API_KEY.value).strip()
   except Exception:
     pass
-  return os.environ.get("MAPS_API_KEY", "")
+  return str(os.environ.get("MAPS_API_KEY", "")).strip()
 
 
 # Initialize Firebase Admin SDK if not already initialized
@@ -2059,6 +2059,66 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
   }
 
 
+def _build_static_map_url(
+    *,
+    api_key: str,
+    width: int,
+    height: int,
+    scale: int,
+    markers: List[Dict[str, Any]],
+    max_url_length: int = 7800,
+) -> str:
+  """Builds a Google Maps Static API URL with grouped markers under safe URL length limits."""
+  base_parts = [
+      f"size={width}x{height}",
+      f"scale={scale}",
+      "maptype=roadmap",
+      f"key={urllib.parse.quote(api_key, safe='')}",
+  ]
+  base_url = f"https://maps.googleapis.com/maps/api/staticmap?{'&'.join(base_parts)}"
+
+  center_coords: List[str] = []
+  letter_coords: List[str] = []
+
+  for m in markers[:200]:
+    if not isinstance(m, dict):
+      continue
+    lat = m.get("lat")
+    lng = m.get("lng")
+    if lat is None or lng is None:
+      continue
+    try:
+      lat_f = float(lat)
+      lng_f = float(lng)
+    except (TypeError, ValueError):
+      continue
+    if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lng_f <= 180.0):
+      continue
+    coord_str = f"{lat_f:.6f},{lng_f:.6f}"
+    if bool(m.get("isCenter", False)):
+      center_coords.append(coord_str)
+    else:
+      letter_coords.append(coord_str)
+
+  url = base_url
+  if center_coords:
+    center_param = "markers=color:0xd32f2f%7Csize:mid%7C" + "%7C".join(center_coords)
+    if len(url) + 1 + len(center_param) <= max_url_length:
+      url += "&" + center_param
+
+  if letter_coords:
+    prefix = "&markers=color:0xea4335%7Csize:small"
+    if len(url) + len(prefix) + 25 <= max_url_length:
+      url += prefix
+      for coord in letter_coords:
+        segment = "%7C" + coord
+        if len(url) + len(segment) > max_url_length:
+          break
+        url += segment
+
+  return url
+
+
 @https_fn.on_call(secrets=[MAPS_API_KEY])
 def fetch_static_map(req: https_fn.CallableRequest) -> Dict[str, Any]:
   """Fetches an official Google Maps Static API image server-side."""
@@ -2088,32 +2148,13 @@ def fetch_static_map(req: https_fn.CallableRequest) -> Dict[str, Any]:
         "Google Maps API key is not configured on the server.",
     )
 
-  query_parts = [
-      f"size={width}x{height}",
-      f"scale={scale}",
-      "maptype=roadmap",
-      f"key={urllib.parse.quote(api_key, safe='')}",
-  ]
-
-  for m in markers[:200]:
-    if not isinstance(m, dict):
-      continue
-    lat = m.get("lat")
-    lng = m.get("lng")
-    if lat is not None and lng is not None:
-      try:
-        lat_f = float(lat)
-        lng_f = float(lng)
-      except (TypeError, ValueError):
-        continue
-      if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lng_f <= 180.0):
-        continue
-      is_center = bool(m.get("isCenter", False))
-      color = "0xd32f2f" if is_center else "0xea4335"
-      size = "mid" if is_center else "small"
-      query_parts.append(f"markers=color:{color}%7Csize:{size}%7C{lat_f},{lng_f}")
-
-  url = f"https://maps.googleapis.com/maps/api/staticmap?{'&'.join(query_parts)}"
+  url = _build_static_map_url(
+      api_key=api_key,
+      width=width,
+      height=height,
+      scale=scale,
+      markers=markers,
+  )
 
   try:
     req_obj = urllib.request.Request(
@@ -2469,11 +2510,14 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   markers_payload: List[Dict[str, Any]] = []
   if isinstance(center, dict) and center.get("lat") is not None and center.get("lng") is not None:
-    markers_payload.append({
-        "lat": float(center["lat"]),
-        "lng": float(center["lng"]),
-        "isCenter": True,
-    })
+    try:
+      markers_payload.append({
+          "lat": float(center["lat"]),
+          "lng": float(center["lng"]),
+          "isCenter": True,
+      })
+    except (TypeError, ValueError):
+      pass
 
   for l in (letters if isinstance(letters, list) else [])[:200]:
     if not isinstance(l, dict):
@@ -2481,44 +2525,43 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
     lat = l.get("lat")
     lng = l.get("lng")
     if lat is not None and lng is not None:
-      markers_payload.append({
-          "lat": float(lat),
-          "lng": float(lng),
-          "isCenter": False,
-      })
-
-  map_img = None
-  if api_key:
-    query_parts = [
-        "size=640x1024",
-        "scale=2",
-        "maptype=roadmap",
-        f"key={urllib.parse.quote(api_key, safe='')}",
-    ]
-    for m in markers_payload:
-      lat = m["lat"]
-      lng = m["lng"]
-      if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+      try:
+        markers_payload.append({
+            "lat": float(lat),
+            "lng": float(lng),
+            "isCenter": False,
+        })
+      except (TypeError, ValueError):
         continue
-      is_center = m.get("isCenter", False)
-      color = "0xd32f2f" if is_center else "0xea4335"
-      size = "mid" if is_center else "small"
-      query_parts.append(f"markers=color:{color}%7Csize:{size}%7C{lat},{lng}")
 
-    static_map_url = (
-        f"https://maps.googleapis.com/maps/api/staticmap?{'&'.join(query_parts)}"
-    )
-    map_img = download_remote_image(static_map_url, allow_maps=True)
+  if not api_key:
+    return {
+        "status": "error",
+        "message": "Google Maps API key is not configured on the server.",
+    }
 
-  # Initialize 2000x3200 plate
+  static_map_url = _build_static_map_url(
+      api_key=api_key,
+      width=400,
+      height=640,
+      scale=2,
+      markers=markers_payload,
+  )
+  map_img = download_remote_image(static_map_url, timeout=15, allow_maps=True)
+  if map_img is None:
+    return {
+        "status": "error",
+        "message": "Failed to fetch static map image from Google Maps.",
+    }
+
+  # Initialize 2000x3200 plate and scale the 5:8 (800x1280) Google Static Map
   cover_canvas = Image.new(
       "RGB", (PAGE_WIDTH, PAGE_HEIGHT), color=(229, 227, 223)
   )
-  if map_img:
-    resized_map = map_img.resize(
-        (PAGE_WIDTH, PAGE_HEIGHT), Image.Resampling.LANCZOS
-    )
-    cover_canvas.paste(resized_map, (0, 0))
+  resized_map = map_img.resize(
+      (PAGE_WIDTH, PAGE_HEIGHT), Image.Resampling.LANCZOS
+  )
+  cover_canvas.paste(resized_map, (0, 0))
 
   cover_ctx = ImageDraw.Draw(cover_canvas)
   cover_ctx.rectangle(

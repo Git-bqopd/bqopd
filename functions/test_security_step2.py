@@ -137,6 +137,37 @@ class Step2SecurityTest(unittest.TestCase):
       )
       self.assertIsNone(img)
 
+  def test_compile_map_cover_returns_error_instead_of_blank_when_map_download_fails(self):
+    fake_db = mock.Mock()
+    fz_doc = mock.Mock()
+    fz_doc.exists = True
+    fz_doc.to_dict.return_value = {"ownerId": "user_1", "isLive": False}
+    img_doc = mock.Mock()
+    img_doc.exists = False
+    fake_db.collection.side_effect = lambda name: types.SimpleNamespace(
+        document=lambda doc_id: types.SimpleNamespace(
+            get=lambda: fz_doc if name == "fanzines" else img_doc
+        )
+    )
+    req = _make_req(
+        uid="user_1",
+        data={
+            "fanzineId": "fz_1",
+            "center": {"lat": 43.8396, "lng": -91.2436, "address": "La Crosse, WI"},
+            "letters": [{"lat": 43.8, "lng": -91.2}],
+        },
+    )
+    with mock.patch.object(functions_main.firestore, "client", return_value=fake_db), \
+         mock.patch.object(functions_main.storage, "bucket", return_value=mock.Mock()), \
+         mock.patch.object(functions_main, "get_maps_api_key", return_value="server-key"), \
+         mock.patch.object(functions_main, "download_remote_image", return_value=None) as dl_mock, \
+         mock.patch.object(functions_main, "upload_three_webp_scales") as upload_mock:
+      res = inspect.unwrap(functions_main.compile_map_cover)(req)
+      self.assertEqual(res["status"], "error")
+      upload_mock.assert_not_called()
+      called_url = dl_mock.call_args[0][0]
+      self.assertIn("size=400x640&scale=2", called_url)
+
 
 if __name__ == "__main__":
   unittest.main()

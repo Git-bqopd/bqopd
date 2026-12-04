@@ -158,6 +158,9 @@ window.ensureFirebaseStorage = function() {
   if (storage) return Promise.resolve(storage);
   if (typeof firebase !== 'undefined' && typeof firebase.storage === 'function') {
     storage = firebase.storage();
+    if (window.__bqopdEmulatorsConnected && typeof storage.useEmulator === 'function') {
+      try { storage.useEmulator('127.0.0.1', 9199); } catch (_) {}
+    }
     window.storage = storage;
     return Promise.resolve(storage);
   }
@@ -166,6 +169,9 @@ window.ensureFirebaseStorage = function() {
     'https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js'
   ).then(function() {
     storage = firebase.storage();
+    if (window.__bqopdEmulatorsConnected && typeof storage.useEmulator === 'function') {
+      try { storage.useEmulator('127.0.0.1', 9199); } catch (_) {}
+    }
     window.storage = storage;
     return storage;
   });
@@ -175,6 +181,9 @@ window.ensureFirebaseFunctions = function() {
   if (functions) return Promise.resolve(functions);
   if (typeof firebase !== 'undefined' && typeof firebase.functions === 'function') {
     functions = firebase.functions();
+    if (window.__bqopdEmulatorsConnected && typeof functions.useEmulator === 'function') {
+      try { functions.useEmulator('127.0.0.1', 5001); } catch (_) {}
+    }
     window.functions = functions;
     return Promise.resolve(functions);
   }
@@ -183,6 +192,9 @@ window.ensureFirebaseFunctions = function() {
     'https://www.gstatic.com/firebasejs/10.12.2/firebase-functions-compat.js'
   ).then(function() {
     functions = firebase.functions();
+    if (window.__bqopdEmulatorsConnected && typeof functions.useEmulator === 'function') {
+      try { functions.useEmulator('127.0.0.1', 5001); } catch (_) {}
+    }
     window.functions = functions;
     return functions;
   });
@@ -2230,18 +2242,20 @@ window.renderMapCoverPage = async (configJson) => {
     return Math.log((1 + sin) / (1 - sin)) / 2;
   }
 
+  const TILE_SIZE = 512;
+
   function calculateZoom() {
     const latFraction = (latToRad(maxLat) - latToRad(minLat)) / Math.PI;
     const lngFraction = (maxLng - minLng) / 360;
-    const latZoom = Math.floor(Math.log(3200 / 256 / Math.max(0.0001, latFraction)) / Math.LN2);
-    const lngZoom = Math.floor(Math.log(2000 / 256 / Math.max(0.0001, lngFraction)) / Math.LN2);
+    const latZoom = Math.floor(Math.log(3200 / TILE_SIZE / Math.max(0.0001, latFraction)) / Math.LN2);
+    const lngZoom = Math.floor(Math.log(2000 / TILE_SIZE / Math.max(0.0001, lngFraction)) / Math.LN2);
     return Math.max(4, Math.min(14, Math.min(latZoom, lngZoom)));
   }
 
   const zoom = calculateZoom();
 
   function projectToWorld(lat, lng, z) {
-    const scale = 256 * Math.pow(2, z);
+    const scale = TILE_SIZE * Math.pow(2, z);
     const x = (lng + 180) / 360 * scale;
     const sin = Math.sin(lat * Math.PI / 180);
     const y = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale;
@@ -2279,27 +2293,28 @@ window.renderMapCoverPage = async (configJson) => {
   } catch (_) {}
 
   if (!mapLoaded) {
-    const tileSize = 512;
-    const minTileX = Math.floor(originX / tileSize);
-    const maxTileX = Math.floor((originX + 2000) / tileSize);
-    const minTileY = Math.floor(originY / tileSize);
-    const maxTileY = Math.floor((originY + 3200) / tileSize);
+    const tileCount = Math.pow(2, zoom);
+    const minTileX = Math.floor(originX / TILE_SIZE);
+    const maxTileX = Math.floor((originX + 2000) / TILE_SIZE);
+    const minTileY = Math.max(0, Math.floor(originY / TILE_SIZE));
+    const maxTileY = Math.min(tileCount - 1, Math.floor((originY + 3200) / TILE_SIZE));
 
     const subdomains = ['a', 'b', 'c', 'd'];
     const tilePromises = [];
 
     for (let tx = minTileX; tx <= maxTileX; tx++) {
+      const wrappedTx = ((tx % tileCount) + tileCount) % tileCount;
       for (let ty = minTileY; ty <= maxTileY; ty++) {
         const sub = subdomains[Math.abs(tx + ty) % subdomains.length];
-        const tileUrl = `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${tx}/${ty}@2x.png`;
-        const destX = tx * tileSize - originX;
-        const destY = ty * tileSize - originY;
+        const tileUrl = `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${wrappedTx}/${ty}@2x.png`;
+        const destX = tx * TILE_SIZE - originX;
+        const destY = ty * TILE_SIZE - originY;
 
         tilePromises.push(new Promise((resolve) => {
           const tImg = new Image();
           tImg.crossOrigin = "anonymous";
           tImg.onload = () => {
-            ctx.drawImage(tImg, destX, destY, tileSize, tileSize);
+            ctx.drawImage(tImg, destX, destY, TILE_SIZE, TILE_SIZE);
             resolve();
           };
           tImg.onerror = () => resolve();
@@ -2353,16 +2368,23 @@ window.renderMapCoverPage = async (configJson) => {
     ctx.restore();
   }
 
-  allCoords.filter(c => !c.isCenter).forEach(c => {
-    const pt = projectToWorld(c.lat, c.lng, zoom);
-    drawPin(pt.x - originX, pt.y - originY, false);
-  });
+  if (!mapLoaded) {
+    allCoords.filter(c => !c.isCenter).forEach(c => {
+      const pt = projectToWorld(c.lat, c.lng, zoom);
+      drawPin(pt.x - originX, pt.y - originY, false);
+    });
 
-  const centerCoord = allCoords.find(c => c.isCenter);
-  if (centerCoord) {
-    const pt = projectToWorld(centerCoord.lat, centerCoord.lng, zoom);
-    drawPin(pt.x - originX, pt.y - originY, true);
+    const centerCoord = allCoords.find(c => c.isCenter);
+    if (centerCoord) {
+      const pt = projectToWorld(centerCoord.lat, centerCoord.lng, zoom);
+      drawPin(pt.x - originX, pt.y - originY, true);
+    }
   }
+
+  // Outer 11px black plate border matching server compile_map_cover
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 11;
+  ctx.strokeRect(5.5, 5.5, 2000 - 11, 3200 - 11);
 
   // Draw bottom-left QR code overlay linking to https://bqopd.com/<shortCode>
   if (shortCode) {
