@@ -20,52 +20,5 @@
         }
       }
     }
-  },
-  "hosting": [
-    {
-      "target": "flutter_app",
-      "public": "build/web",
-      "ignore": [
-        "firebase.json",
-        "**/.*",
-        "**/node_modules/**"
-      ],
-      "rewrites": [
-        {
-          "source": "**",
-          "destination": "/index.html"
-        }
-      ]
-    },
-    {
-      "target": "jaspr_app",
-      "public": "../bqopd_web/build/jaspr",
-      "ignore": [
-        "firebase.json",
-        "**/.*",
-        "**/node_modules/**"
-      ],
-      "rewrites": [
-        {
-          "source": "**",
-          "run": {
-            "serviceId": "bqopd-web",
-            "region": "us-central1"
-          }
-        }
-      ]
-    }
-  ],
-  "rules": [],
-  "functions": [
-    {
-      "source": "functions",
-      "codebase": "default",
-      "ignore": [
-        "venv",
-        ".venv",
-        "__pycache__"
-      ]
-    }
-  ]
+  }
 }

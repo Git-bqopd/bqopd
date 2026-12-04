@@ -7,3 +7,20 @@ build/
 .vscode/
 *.iml
 .DS_Store
+
+# Secrets, local env, and signing keys
+*.local
+.env
+.env.*
+apps/bqopd_flutter/assets/config.json
+*.keystore
+*.jks
+key.properties
+
+# Python & Firebase local caches/logs
+**/__pycache__/
+*.pyc
+.firebase/
+**/firebase-debug.log
+**/firebase-debug.*.log
+**/ui-debug.log
