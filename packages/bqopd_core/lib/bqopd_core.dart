@@ -10,6 +10,7 @@ export 'src/config/kenney_2d_tile_data_uris.dart';
 // Models
 export 'src/models/article.dart';
 export 'src/models/auth_user.dart';
+export 'src/models/comment_markup.dart';
 export 'src/models/fanzine.dart';
 export 'src/models/fanzine_page.dart';
 export 'src/models/folio_manuscript.dart';

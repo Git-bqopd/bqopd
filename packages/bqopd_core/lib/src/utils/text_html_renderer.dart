@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../models/comment_markup.dart';
 import 'html_sanitizer.dart';
 
 /// A pure Dart utility for pre-rendering archival Markdown and Wikilinks
@@ -22,6 +23,8 @@ class TextHtmlRenderer {
         Map<String, String>? addressMap,
         String? Function(String uid)? userHandleResolver,
         String? Function(String address)? addressResolver,
+        Map<String, CommentMarkupMetadata>? commentMetadata,
+        CommentMarkupMetadata? Function(String commentId)? commentMetadataResolver,
         bool includeWrapper = false,
         String wrapperClass = 'pre-rendered-text-reader',
         double baseFontSize = 15.0,
@@ -63,6 +66,51 @@ class TextHtmlRenderer {
           '<hr class="reader-page-divider" style="border: 0; border-top: 2px dashed #94a3b8; margin: 24px 0;" />',
         );
         i++;
+        continue;
+      }
+
+      // 2b. Paired Comment / Reply Markup Block:
+      //     {{COMMENT: id}} ... {{/COMMENT}} or {{REPLY: id | to=parentId}} ... {{/REPLY}}
+      final openComment = CommentMarkupParser.matchOpeningTag(trimmed);
+      if (openComment != null) {
+        final innerLines = <String>[];
+        i++;
+        while (i < lines.length) {
+          final innerTrim = lines[i].trim();
+          if (CommentMarkupParser.isClosingTag(
+                innerTrim,
+                expectReply: openComment.isReply,
+              ) ||
+              CommentMarkupParser.isClosingTag(innerTrim)) {
+            i++;
+            break;
+          }
+          if (CommentMarkupParser.matchOpeningTag(innerTrim) != null) {
+            break;
+          }
+          innerLines.add(lines[i]);
+          i++;
+        }
+
+        final meta = commentMetadataResolver?.call(openComment.commentId) ??
+            commentMetadata?[openComment.commentId];
+        buffer.writeln(
+          _renderCommentBlockHtml(
+            commentId: openComment.commentId,
+            isReply: openComment.isReply,
+            replyToCommentId: openComment.replyToCommentId,
+            innerBodyMarkdown: innerLines.join('\n').trim(),
+            meta: meta,
+            userHandles: userHandles,
+            userNames: userNames,
+            addressMap: addressMap,
+            userHandleResolver: userHandleResolver,
+            addressResolver: addressResolver,
+            commentMetadata: commentMetadata,
+            commentMetadataResolver: commentMetadataResolver,
+            baseFontSize: baseFontSize,
+          ),
+        );
         continue;
       }
 
@@ -561,7 +609,124 @@ class TextHtmlRenderer {
         _isNoGap(line) ||
         _imageRegex.hasMatch(line) ||
         _templateRegex.hasMatch(line) ||
-        _hrRegex.hasMatch(line);
+        _hrRegex.hasMatch(line) ||
+        CommentMarkupParser.matchOpeningTag(line) != null ||
+        CommentMarkupParser.isClosingTag(line);
+  }
+
+  static String _renderCommentBlockHtml({
+    required String commentId,
+    required bool isReply,
+    required String? replyToCommentId,
+    required String innerBodyMarkdown,
+    required CommentMarkupMetadata? meta,
+    Map<String, String>? userHandles,
+    Map<String, String>? userNames,
+    Map<String, String>? addressMap,
+    String? Function(String uid)? userHandleResolver,
+    String? Function(String address)? addressResolver,
+    Map<String, CommentMarkupMetadata>? commentMetadata,
+    CommentMarkupMetadata? Function(String commentId)? commentMetadataResolver,
+    double baseFontSize = 15.0,
+  }) {
+    final safeId = _escapeAttr(commentId.trim());
+    final cleanReplyTo = (replyToCommentId ?? meta?.replyToCommentId ?? '').trim();
+    final replyAttr =
+        cleanReplyTo.isNotEmpty ? ' data-reply-to="${_escapeAttr(cleanReplyTo)}"' : '';
+    final blockClass = isReply
+        ? 'reader-comment-block reader-reply-block'
+        : 'reader-comment-block';
+    final blockStyle = isReply
+        ? 'margin: 10px 0 18px 14px; padding-left: 12px; border-left: 3px solid #cbd5e1; font-style: italic;'
+        : 'margin: 14px 0 18px 0; padding-left: 12px; border-left: 3px solid #6750A4;';
+
+    final out = StringBuffer();
+    out.writeln(
+      '<article class="$blockClass" data-comment-id="$safeId"$replyAttr style="$blockStyle">',
+    );
+
+    if (meta != null) {
+      final cleanDisplay = meta.displayName.trim();
+      final cleanHandle = meta.normalizedUsername;
+      final cleanLoc = meta.effectiveLocation;
+      final cleanDate = (meta.historicalDate ?? '').trim();
+
+      if (cleanDisplay.isNotEmpty ||
+          cleanHandle != null ||
+          cleanLoc.isNotEmpty ||
+          cleanDate.isNotEmpty) {
+        out.writeln(
+          '  <div class="reader-comment-header" style="margin: 0 0 8px 0; font-style: normal;">',
+        );
+        if (cleanDisplay.isNotEmpty) {
+          final escapedName = htmlEscape.convert(cleanDisplay);
+          if (cleanHandle != null) {
+            out.write(
+              '    <a href="/@${_escapeAttr(cleanHandle)}" class="wikilink-user" '
+              'style="font-family: $kHeadingFontFamily; font-size: ${(baseFontSize + 4).toStringAsFixed(1)}px; '
+              'font-weight: normal; text-decoration: underline; color: #111827; text-transform: uppercase; letter-spacing: 0.4px;">'
+              '$escapedName</a>',
+            );
+          } else {
+            out.write(
+              '    <span style="font-family: $kHeadingFontFamily; font-size: ${(baseFontSize + 4).toStringAsFixed(1)}px; '
+              'font-weight: normal; color: #111827; text-transform: uppercase; letter-spacing: 0.4px;">'
+              '$escapedName</span>',
+            );
+          }
+        }
+        if (cleanHandle != null) {
+          out.write(
+            ' <span style="font-family: $kBodyFontFamily; font-size: ${(baseFontSize * 0.85).toStringAsFixed(1)}px; '
+            'font-style: italic; color: #475569;">@${htmlEscape.convert(cleanHandle)}</span>',
+          );
+        }
+        if (cleanLoc.isNotEmpty) {
+          final resolvedAddress =
+              addressResolver?.call(cleanLoc) ?? addressMap?[cleanLoc] ?? cleanLoc;
+          final mapsUrl =
+              'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(resolvedAddress)}';
+          out.write(
+            '<div style="font-family: $kBodyFontFamily; font-size: ${(baseFontSize * 0.85).toStringAsFixed(1)}px; color: #16a34a; margin-top: 2px;">'
+            '<a href="$mapsUrl" target="_blank" rel="noopener noreferrer" class="wikilink-address" '
+            'style="color: #16a34a; text-decoration: underline;">📍${htmlEscape.convert(cleanLoc)}</a>'
+            '</div>',
+          );
+        }
+        if (cleanDate.isNotEmpty) {
+          out.write(
+            '<div style="font-family: $kBodyFontFamily; font-size: ${(baseFontSize * 0.82).toStringAsFixed(1)}px; color: #64748b; margin-top: 2px;">'
+            '${htmlEscape.convert(cleanDate)}'
+            '</div>',
+          );
+        }
+        out.writeln('\n  </div>');
+      }
+    }
+
+    if (innerBodyMarkdown.isNotEmpty) {
+      final innerHtml = renderToHtml(
+        innerBodyMarkdown,
+        userHandles: userHandles,
+        userNames: userNames,
+        addressMap: addressMap,
+        userHandleResolver: userHandleResolver,
+        addressResolver: addressResolver,
+        commentMetadata: commentMetadata,
+        commentMetadataResolver: commentMetadataResolver,
+        baseFontSize: baseFontSize,
+      );
+      if (isReply) {
+        out.writeln(
+          '  <div class="reader-reply-body" style="font-style: italic;">$innerHtml</div>',
+        );
+      } else {
+        out.writeln('  $innerHtml');
+      }
+    }
+
+    out.write('</article>');
+    return out.toString();
   }
 
   static String _extractCaptionFromTemplateParams(String rawRest) {

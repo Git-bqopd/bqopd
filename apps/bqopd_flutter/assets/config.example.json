@@ -1,0 +1,4 @@
+{
+  "google_api_key_web": "REPLACE_WITH_GOOGLE_MAPS_WEB_API_KEY",
+  "google_api_key_android": "REPLACE_WITH_GOOGLE_MAPS_ANDROID_API_KEY"
+}

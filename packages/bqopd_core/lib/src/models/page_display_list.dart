@@ -300,6 +300,10 @@ class PageLayoutSheet extends Equatable {
   /// Optional arbitrary metadata (e.g. column count, baseline row counts, header info).
   final Map<String, dynamic> metadata;
 
+  /// Ordered unique IDs of comments/replies printed on this sheet via
+  /// `{{COMMENT: id}} ... {{/COMMENT}}` and `{{REPLY: id | to=parentId}} ... {{/REPLY}}`.
+  final List<String> referencedCommentIds;
+
   /// Alias for [extractedText]: the plain/Markdown text slice actually rendered on this page.
   String get sheetText => extractedText;
 
@@ -318,6 +322,7 @@ class PageLayoutSheet extends Equatable {
     this.extractedText = '',
     this.extractedTextHtml = '',
     this.metadata = const {},
+    this.referencedCommentIds = const [],
   });
 
   static const Set<String> _volatileMetadataKeys = {
@@ -412,6 +417,9 @@ class PageLayoutSheet extends Equatable {
       }
     }
 
+    if (referencedCommentIds.isNotEmpty) {
+      buffer.write('refs:${referencedCommentIds.join(',')};');
+    }
     buffer.write('slice:$extractedText;');
 
     final bytes = utf8.encode(buffer.toString());
@@ -443,6 +451,8 @@ class PageLayoutSheet extends Equatable {
       if (extractedTextHtml.isNotEmpty) 'extractedTextHtml': extractedTextHtml,
       if (extractedTextHtml.isNotEmpty) 'sheetHtml': extractedTextHtml,
       'sheetHash': computeSheetHash(),
+      if (referencedCommentIds.isNotEmpty)
+        'referencedCommentIds': referencedCommentIds,
       'metadata': metadata,
     };
   }
@@ -450,6 +460,12 @@ class PageLayoutSheet extends Equatable {
   /// Deserializes a [PageLayoutSheet] from a map.
   factory PageLayoutSheet.fromMap(Map<String, dynamic> map) {
     final rawCommands = (map['commands'] as List<dynamic>?) ?? [];
+    final meta = Map<String, dynamic>.from(map['metadata'] as Map? ?? {});
+    final rawRefs =
+        map['referencedCommentIds'] ?? meta['referencedCommentIds'];
+    final refs = rawRefs is List
+        ? rawRefs.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
     return PageLayoutSheet(
       pageNumber: (map['pageNumber'] as num?)?.toInt() ?? 1,
       width: (map['width'] as num?)?.toInt() ?? 2000,
@@ -464,7 +480,8 @@ class PageLayoutSheet extends Equatable {
               map['sheetHtml'] ??
               '')
           .toString(),
-      metadata: Map<String, dynamic>.from(map['metadata'] as Map? ?? {}),
+      metadata: meta,
+      referencedCommentIds: refs,
     );
   }
 
@@ -484,6 +501,7 @@ class PageLayoutSheet extends Equatable {
     extractedText,
     extractedTextHtml,
     metadata,
+    referencedCommentIds,
   ];
 }
 

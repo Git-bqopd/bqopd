@@ -1,0 +1,458 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'package:bqopd_core/bqopd_core.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('KenneyAssetCatalog & PageTemplateRegistry', () {
+    test('maps canonical IDs to both 2D print paths and 3D .glb WebAR models', () {
+      final grenadeCrate = KenneyAssetCatalog.getOrFallback('prop_crate_grenades');
+      expect(grenadeCrate.kenneyKit, contains('Blaster Kit'));
+      expect(grenadeCrate.sprite2dPath, endsWith('.png'));
+      expect(grenadeCrate.model3dGlbPath, endsWith('.glb'));
+      expect(grenadeCrate.blocksMovement, isTrue);
+      expect(grenadeCrate.providesCover, isTrue);
+    });
+
+    test('registers all 4 core terminal 2000x3200 page templates', () {
+      final terminalTemplates = PageTemplateRegistry.getTerminalTemplates();
+      final ids = terminalTemplates.map((t) => t.id).toSet();
+      expect(
+        ids,
+        containsAll(<String>{
+          'terminal_grid_map',
+          'terminal_dossier',
+          'terminal_screamsheet',
+          'terminal_drama_ad',
+        }),
+      );
+      for (final tmpl in terminalTemplates) {
+        expect(tmpl.width, equals(2000));
+        expect(tmpl.height, equals(3200));
+        expect(tmpl.aspectRatio, equals(0.625));
+      }
+    });
+  });
+
+  group('TerminalWorldEngine — Contextual Page Actions & Single-World State', () {
+    late WorldStateSnapshot world;
+    const readerId = 'reader_visitor_1';
+
+    setUp(() {
+      world = TerminalWorldEngine.seedSector7G();
+      world = TerminalWorldEngine.ensureActorEntity(
+        world,
+        actorEntityId: readerId,
+        ownerUserId: 'uid_reader_1',
+        handle: 'NeonReader',
+      );
+    });
+
+    test('buying hand grenades from 1-page gang ad deducts credits and crate stock', () {
+      final result = TerminalWorldEngine.executePageAction(
+        state: world,
+        imageId: TerminalWorldEngine.gangDramaAdPageId,
+        actorEntityId: readerId,
+        actionId: 'buy_grenades',
+      );
+
+      final buyer = result.state.entities[readerId]!;
+      final room = result.state.rooms[TerminalWorldEngine.warehouseRoomId]!;
+      final crate = room.objects.firstWhere(
+        (p) => p.id == TerminalWorldEngine.grenadeCrateId,
+      );
+
+      expect(buyer.credits, equals(150));
+      expect(buyer.inventory.single.name, contains('Frag Grenade'));
+      expect(crate.state['stock'], equals(5));
+      expect(result.emittedEvents.single.verb, equals('buy_contraband'));
+    });
+
+    test('listening to mixtape increments canonical boombox play count and reveals locker hint', () {
+      final result = TerminalWorldEngine.executePageAction(
+        state: world,
+        imageId: '7GAD01', // Lookup via printed shortCode also works (2026->2099)
+        actorEntityId: readerId,
+        actionId: 'listen_mixtape',
+      );
+
+      final room = result.state.rooms[TerminalWorldEngine.warehouseRoomId]!;
+      final boombox = room.objects.firstWhere(
+        (p) => p.id == TerminalWorldEngine.boomboxPropId,
+      );
+      expect(boombox.state['plays'], equals(15));
+      expect(result.outputLines.join('\n'), contains('7742'));
+    });
+
+    test('killing gang member on ad page mutates canonical room state seen by SSH and future readers', () {
+      WorldStateSnapshot current = world;
+      // Fight until Razor falls using deterministic RNG
+      final rng = math.Random(7);
+      for (int i = 0; i < 4; i++) {
+        final res = TerminalWorldEngine.executePageAction(
+          state: current,
+          imageId: TerminalWorldEngine.gangDramaAdPageId,
+          actorEntityId: readerId,
+          actionId: 'kill_gang_member',
+          rng: rng,
+        );
+        current = res.state;
+        if (!current.entities[TerminalWorldEngine.hiredThugId]!.isAlive) {
+          break;
+        }
+      }
+
+      final thug = current.entities[TerminalWorldEngine.hiredThugId]!;
+      expect(thug.condition, equals(EntityCondition.dead));
+
+      // Subsequent reader trying to buy grenades from the dead gang member gets canonical response
+      final afterDeathBuy = TerminalWorldEngine.executePageAction(
+        state: current,
+        imageId: TerminalWorldEngine.gangDramaAdPageId,
+        actorEntityId: readerId,
+        actionId: 'buy_grenades',
+      );
+      expect(afterDeathBuy.outputLines.first, contains('dead on the warehouse floor'));
+
+      // SSH player typing `look` in the warehouse sees Razor dead in the same world
+      final sshLook = TerminalWorldEngine.executeCommand(
+        state: current,
+        actorEntityId: readerId,
+        rawCommand: 'look',
+      );
+      expect(sshLook.outputLines.join('\n'), contains('Razor (Dock Gang Enforcer) (dead)'));
+    });
+  });
+
+  group('TerminalWorldEngine — Tabletop WebAR (1 Anchor + Max 5 Scan-Once QR)', () {
+    test('locks 1 positional grid anchor, ingests up to 5 QR participants, and blocks a 6th', () {
+      var state = TerminalWorldEngine.seedSector7G();
+      final startRes = TerminalWorldEngine.startTabletopArSession(
+        state: state,
+        anchorPageId: '7GWH01',
+        hostUserId: 'user_crew_lead',
+        sessionId: 'table_1',
+      );
+      state = startRes.state;
+      expect(state.arSessions['table_1'], isNotNull);
+
+      for (int i = 1; i <= 5; i++) {
+        final scanRes = TerminalWorldEngine.ingestQrIntoArSession(
+          state: state,
+          sessionId: 'table_1',
+          scannedQrCode: 'PLAYERQR$i',
+          fallbackEntityHandle: 'Guest$i',
+        );
+        state = scanRes.state;
+        expect(scanRes.outputLines.first, contains('QR INGESTED $i/5'));
+      }
+
+      final sixthScan = TerminalWorldEngine.ingestQrIntoArSession(
+        state: state,
+        sessionId: 'table_1',
+        scannedQrCode: 'PLAYERQR6',
+      );
+      expect(sixthScan.outputLines.first, contains('Tabletop roster full'));
+
+      // Validate grid movement blocks perimeter walls and allows interior concrete floor
+      final blockedMove = TerminalWorldEngine.moveTabletopUnit(
+        state: state,
+        sessionId: 'table_1',
+        entityId: 'qr_runner_playerqr1',
+        targetCoord: const GridCoordinate(0, 0), // Reinforced wall
+      );
+      expect(blockedMove.outputLines.first, contains('blocked'));
+
+      final validMove = TerminalWorldEngine.moveTabletopUnit(
+        state: state,
+        sessionId: 'table_1',
+        entityId: 'qr_runner_playerqr1',
+        targetCoord: const GridCoordinate(4, 5), // Open warehouse floor
+      );
+      expect(
+        validMove.state.entities['qr_runner_playerqr1']!.gridPos,
+        equals(const GridCoordinate(4, 5)),
+      );
+    });
+  });
+
+  group('TerminalWorldEngine — SSH / MOO Commands & Weekly Turn Compilation', () {
+    test('unlocks dead-drop locker #42 via cipher code and compiles headlines into weekly turn packet', () {
+      var state = TerminalWorldEngine.seedSector7G();
+      state = TerminalWorldEngine.ensureActorEntity(
+        state,
+        actorEntityId: 'ssh_hacker',
+        ownerUserId: 'uid_ssh',
+        handle: 'AcidBurn',
+      );
+
+      final unlockRes = TerminalWorldEngine.executeCommand(
+        state: state,
+        actorEntityId: 'ssh_hacker',
+        rawCommand: 'unlock locker 7742',
+      );
+      state = unlockRes.state;
+      expect(unlockRes.outputLines.first, contains('unlocks'));
+      expect(state.entities['ssh_hacker']!.credits, equals(350));
+
+      final packet = TerminalWorldEngine.compileWeeklyTurnPacket(
+        state: state,
+        userId: 'user_crew_lead',
+        playerName: 'ZeroCool',
+      );
+      expect(packet.turnPages, hasLength(4));
+      expect(packet.turnPages[0].templateId, equals('terminal_grid_map'));
+      expect(packet.turnPages[0].sidePreference, equals('left'));
+      expect(packet.turnPages[1].templateId, equals('terminal_dossier'));
+      expect(packet.turnPages[1].sidePreference, equals('right'));
+      expect(packet.turnPages[2].templateId, equals('terminal_screamsheet'));
+      expect(packet.turnPages[2].bodyMarkdown, contains('LOCKER #42'));
+      expect(packet.spinOffDramaAds, hasLength(1));
+
+      // Verify FanzineBlueprintEngine packs the 4-page turn cleanly for active terminal players
+      final blueprint = ScheduledFanzine(
+        id: 'bp_test',
+        title: 'Terminal Variety Zine',
+        shortCode: 'TVZ01',
+        weekId: '2026-W44',
+        createdAt: DateTime.utc(2026, 10, 31),
+      );
+      const activePlayer = RecipientFeedContext(
+        userId: 'user_crew_lead',
+        displayName: 'ZeroCool',
+        playsTerminalGame: true,
+      );
+      final pages = FanzineBlueprintEngine.assembleHypotheticalPages(
+        blueprint: blueprint,
+        slotIndex: 1,
+        recipient: activePlayer,
+      );
+      expect(pages, hasLength(24));
+      // Page 7 (odd/right) receives right-preferring Dossier; Page 8 (even/left) receives left-preferring Overhead Grid!
+      expect(pages[6].text, contains('CREW DOSSIER'));
+      expect(pages[7].text, contains('POSITIONAL WEBAR ANCHOR · QR 7GWH01'));
+      expect(pages[7].imageUrl, startsWith('data:image/svg+xml;utf8,'));
+    });
+  });
+
+  group('Phase 2 — Kenney .glb/.png Synthesizer & Canonical Firestore Round-Trip', () {
+    test('synthesizes spec-valid glTF 2.0 binary .glb and PNG buffers for all Kenney assets', () {
+      expect(KenneyAssetCatalog.assets.length, greaterThanOrEqualTo(13));
+      for (final asset in KenneyAssetCatalog.assets.values) {
+        final glb = KenneyGlbSynthesizer.buildGlbForAsset(asset.id);
+        expect(glb.length, greaterThan(128));
+        expect(glb.length % 4, equals(0));
+
+        final bd = ByteData.sublistView(glb);
+        // glTF 2.0 header: magic 'glTF' (0x46546C67), version 2, exact byte length
+        expect(bd.getUint32(0, Endian.little), equals(0x46546C67));
+        expect(bd.getUint32(4, Endian.little), equals(2));
+        expect(bd.getUint32(8, Endian.little), equals(glb.length));
+
+        // Chunk 0: JSON (0x4E4F534A)
+        final jsonLen = bd.getUint32(12, Endian.little);
+        expect(bd.getUint32(16, Endian.little), equals(0x4E4F534A));
+        final jsonStr = utf8.decode(glb.sublist(20, 20 + jsonLen)).trim();
+        final parsedJson = jsonDecode(jsonStr) as Map<String, dynamic>;
+        expect((parsedJson['asset'] as Map)['version'], equals('2.0'));
+        expect((parsedJson['meshes'] as List), isNotEmpty);
+
+        // Chunk 1: BIN (0x004E4942)
+        final binHeaderOffset = 20 + jsonLen;
+        expect(
+          bd.getUint32(binHeaderOffset + 4, Endian.little),
+          equals(0x004E4942),
+        );
+
+        // 2D PNG signature: 89 50 4E 47 0D 0A 1A 0A
+        final png = KenneyGlbSynthesizer.buildPng2dForAsset(asset.id);
+        expect(png.sublist(0, 8), equals([137, 80, 78, 71, 13, 10, 26, 10]));
+      }
+    });
+
+    test('WorldStateSnapshot round-trips cleanly through JSON for WebGameService Firestore sync', () {
+      var initial = TerminalWorldEngine.seedSector7G();
+      initial = TerminalWorldEngine.ensureActorEntity(
+        initial,
+        actorEntityId: 'web_reader_99',
+        ownerUserId: 'web_reader_99',
+        handle: 'MobileZineReader',
+      );
+      final arStarted = TerminalWorldEngine.startTabletopArSession(
+        state: initial,
+        anchorPageId: '7GWH01',
+        hostUserId: 'web_reader_99',
+      );
+      final unlocked = TerminalWorldEngine.executePageAction(
+        state: arStarted.state,
+        imageId: '7GAD01',
+        actorEntityId: 'web_reader_99',
+        actionId: 'unlock_dead_drop',
+        inputCode: '7742',
+      );
+
+      final encodedJson = jsonEncode(unlocked.state.toMap());
+      final restored = WorldStateSnapshot.fromMap(
+        jsonDecode(encodedJson) as Map<String, dynamic>,
+      );
+
+      expect(restored.tick, equals(unlocked.state.tick));
+      expect(restored.entities['web_reader_99']!.credits, equals(350));
+      expect(restored.arSessions, isNotEmpty);
+      expect(
+        TerminalWorldEngine.findEncounter(restored, '7GAD01')?.title,
+        contains('SECTOR 7G SURPLUS'),
+      );
+    });
+  });
+
+  group('TerminalAdminEngine — Full CRUD & Player Possessions Inspector', () {
+    test('creates, updates, moves, manages possessions, and deletes players cleanly', () {
+      var state = TerminalWorldEngine.seedSector7G();
+
+      // Create a new player
+      const newPlayer = WorldEntity(
+        id: 'player_crash',
+        ownerId: 'uid_crash',
+        handle: 'CrashOverride',
+        role: EntityRole.player,
+        currentRoomId: TerminalWorldEngine.warehouseRoomId,
+        gridPos: GridCoordinate(4, 5),
+        str: 14,
+        dex: 15,
+        con: 13,
+        maxHp: 39,
+        currentHp: 39,
+        credits: 500,
+      );
+      state = TerminalAdminEngine.upsertEntity(state, newPlayer);
+      expect(state.entities['player_crash']?.handle, equals('CrashOverride'));
+      expect(
+        state.rooms[TerminalWorldEngine.warehouseRoomId]!.occupantIds,
+        contains('player_crash'),
+      );
+
+      // Grant and adjust possessions
+      state = TerminalAdminEngine.upsertEntityPossession(
+        state,
+        'player_crash',
+        const InventoryItem(
+          id: 'item_m99_frag',
+          name: 'M99 Street Frag Grenade',
+          quantity: 2,
+          kenneyAssetId: 'weapon_frag_grenade',
+        ),
+      );
+      state = TerminalAdminEngine.adjustEntityPossessionQty(
+        state,
+        'player_crash',
+        'item_m99_frag',
+        1,
+      );
+      expect(state.entities['player_crash']!.inventory.single.quantity, equals(3));
+
+      // Decrement to 0 removes possession
+      state = TerminalAdminEngine.adjustEntityPossessionQty(
+        state,
+        'player_crash',
+        'item_m99_frag',
+        -3,
+      );
+      expect(state.entities['player_crash']!.inventory, isEmpty);
+
+      // Moving player to another room updates occupantIds on both rooms
+      state = TerminalAdminEngine.upsertEntity(
+        state,
+        state.entities['player_crash']!.copyWith(
+          currentRoomId: TerminalWorldEngine.alleyRoomId,
+        ),
+      );
+      expect(
+        state.rooms[TerminalWorldEngine.warehouseRoomId]!.occupantIds,
+        isNot(contains('player_crash')),
+      );
+      expect(
+        state.rooms[TerminalWorldEngine.alleyRoomId]!.occupantIds,
+        contains('player_crash'),
+      );
+
+      // Delete player cleans entity & room occupants
+      state = TerminalAdminEngine.deleteEntity(state, 'player_crash');
+      expect(state.entities.containsKey('player_crash'), isFalse);
+      expect(
+        state.rooms[TerminalWorldEngine.alleyRoomId]!.occupantIds,
+        isNot(contains('player_crash')),
+      );
+    });
+
+    test('manages rooms, grid tiles, MooObject props, encounters, and live preview spreads', () {
+      var state = TerminalWorldEngine.seedSector7G();
+
+      // Create new room + paint grid tile + add prop + bind encounter
+      const barRoom = WorldRoom(
+        id: 'room_noodle_bar',
+        sectorId: 'sector_7g',
+        title: 'Neon Noodle Bar',
+        description: 'Steam-shrouded counter serving synth-ramen.',
+        exits: {'south': TerminalWorldEngine.alleyRoomId},
+        gridSpec: OverheadGridSpec(anchorMarkerId: 'QR-NOODLE-01'),
+      );
+      state = TerminalAdminEngine.upsertRoom(state, barRoom);
+      state = TerminalAdminEngine.setRoomGridTile(
+        state,
+        roomId: 'room_noodle_bar',
+        coord: const GridCoordinate(2, 3),
+        kenneyAssetId: 'prop_cyberdeck_desk',
+      );
+      state = TerminalAdminEngine.upsertRoomProp(
+        state,
+        'room_noodle_bar',
+        const MooObject(
+          id: 'ramen_bot_01',
+          name: 'Auto-Ramen Dispenser',
+          description: 'Dispenses spicy synth-broth for 10c.',
+          kenneyAssetId: 'prop_cargo_pallet',
+          gridPos: GridCoordinate(4, 2),
+          verbs: ['look', 'buy'],
+          state: {'stock': 12, 'priceCredits': 10},
+        ),
+      );
+      state = TerminalAdminEngine.upsertEncounter(
+        state,
+        const PageEncounter(
+          imageId: 'ad_noodle_bar',
+          shortCode: 'NDL001',
+          templateId: 'terminal_drama_ad',
+          roomId: 'room_noodle_bar',
+          ownerUserId: 'gm_world',
+          isPublic: true,
+          title: 'NEON NOODLE BAR · LATE NIGHT',
+        ),
+      );
+
+      final previewPages = TerminalAdminEngine.buildAdminPreviewPages(state);
+      expect(previewPages.length, greaterThanOrEqualTo(5));
+      expect(
+        previewPages.any((p) => (p.text ?? '').contains('Neon Noodle Bar')),
+        isTrue,
+      );
+
+      // Delete prop and room cleanly
+      state = TerminalAdminEngine.deleteRoomProp(
+        state,
+        'room_noodle_bar',
+        'ramen_bot_01',
+      );
+      expect(state.rooms['room_noodle_bar']!.objects, isEmpty);
+
+      state = TerminalAdminEngine.deleteRoom(state, 'room_noodle_bar');
+      expect(state.rooms.containsKey('room_noodle_bar'), isFalse);
+      // Encounter rebound cleanly to surviving room rather than left dangling
+      expect(state.encounters['ad_noodle_bar']!.roomId, isNot('room_noodle_bar'));
+
+      state = TerminalAdminEngine.deleteEncounter(state, 'ad_noodle_bar');
+      expect(state.encounters.containsKey('ad_noodle_bar'), isFalse);
+    });
+  });
+}

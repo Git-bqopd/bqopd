@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../models/comment_markup.dart';
 import '../models/page_display_list.dart';
 import '../utils/text_html_renderer.dart';
 import 'font_metrics.dart';
@@ -33,6 +34,11 @@ class LayoutBlock {
   final double? aspectRatio;
   final int? sourceStartOffset;
   final int? sourceEndOffset;
+  final String? commentId;
+  final bool isCommentReply;
+  final String? replyToCommentId;
+  final bool isItalic;
+  final bool isSyntheticCommentHeader;
 
   const LayoutBlock({
     required this.type,
@@ -46,6 +52,11 @@ class LayoutBlock {
     this.aspectRatio,
     this.sourceStartOffset,
     this.sourceEndOffset,
+    this.commentId,
+    this.isCommentReply = false,
+    this.replyToCommentId,
+    this.isItalic = false,
+    this.isSyntheticCommentHeader = false,
   });
 }
 
@@ -198,12 +209,21 @@ class PublisherLayoutEngine {
   }
 
   /// Parses continuous raw markdown into structured [LayoutBlock] tokens.
-  /// Identifies headings, bullets, horizontal rules, images, composite templates, and column breaks.
-  static List<LayoutBlock> parseMarkdownToBlocks(String rawText) {
+  /// Identifies headings, bullets, horizontal rules, images, composite templates,
+  /// paired `{{COMMENT}}` / `{{REPLY}}` blocks, and column/page breaks.
+  static List<LayoutBlock> parseMarkdownToBlocks(
+    String rawText, {
+    Map<String, CommentMarkupMetadata>? commentMetadata,
+    CommentMarkupMetadata? Function(String commentId)? commentMetadataResolver,
+  }) {
     final List<LayoutBlock> blocks = [];
     String currentParagraph = '';
     int? paragraphStartOffset;
     int? paragraphEndOffset;
+
+    String? activeCommentId;
+    bool activeCommentIsReply = false;
+    String? activeReplyToCommentId;
 
     final imageRegex = RegExp(r'^(?:\{\{|\[\[)IMAGE(?::\s*(.*?))?(?:\}\}|\]\])$', caseSensitive: false);
     final templateRegex = RegExp(r'^(?:\{\{|\[\[)TEMPLATE_(\d+):\s*([^|]+)\s*\|\s*(.*?)(?:\}\}|\]\])$', caseSensitive: false);
@@ -212,6 +232,34 @@ class PublisherLayoutEngine {
     final noGapRegex = RegExp(r'^(?:\{\{|\[\[)NO_GAP(?:\}\}|\]\])$', caseSensitive: false);
     final hrRegex = RegExp(r'^(?:-{3,}|\*{3,}|_{3,})$');
     final rowParamRegex = RegExp(r'^row=(\d+)\s*\|\s*(.*)$', caseSensitive: false);
+
+    void addTaggedBlock(LayoutBlock block) {
+      if (activeCommentId == null) {
+        blocks.add(block);
+        return;
+      }
+      final bool applyItalic = activeCommentIsReply &&
+          (block.type == LayoutBlockType.text ||
+              block.type == LayoutBlockType.bullet);
+      blocks.add(LayoutBlock(
+        type: block.type,
+        content: block.content,
+        raw: block.raw,
+        url: block.url,
+        templateNum: block.templateNum,
+        targetRow: block.targetRow,
+        width: block.width,
+        height: block.height,
+        aspectRatio: block.aspectRatio,
+        sourceStartOffset: block.sourceStartOffset,
+        sourceEndOffset: block.sourceEndOffset,
+        commentId: activeCommentId,
+        isCommentReply: activeCommentIsReply,
+        replyToCommentId: activeReplyToCommentId,
+        isItalic: applyItalic || block.isItalic,
+        isSyntheticCommentHeader: block.isSyntheticCommentHeader,
+      ));
+    }
 
     void commitParagraph() {
       final pText = currentParagraph.trim();
@@ -235,7 +283,7 @@ class PublisherLayoutEngine {
         final rawParams = parts.length > 1 ? parts.sublist(1).join('|') : '';
         final dims = _extractImageDimensions(rawParams);
 
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.image,
           url: url,
           raw: pText,
@@ -260,8 +308,8 @@ class PublisherLayoutEngine {
 
         final dims = _extractImageDimensions(rest);
 
-        blocks.add(const LayoutBlock(type: LayoutBlockType.columnBreak));
-        blocks.add(LayoutBlock(
+        addTaggedBlock(const LayoutBlock(type: LayoutBlockType.columnBreak));
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.templateBlock,
           templateNum: tNum,
           url: tUrl,
@@ -274,11 +322,11 @@ class PublisherLayoutEngine {
           sourceStartOffset: startOff,
           sourceEndOffset: endOff,
         ));
-        blocks.add(const LayoutBlock(type: LayoutBlockType.columnBreak));
+        addTaggedBlock(const LayoutBlock(type: LayoutBlockType.columnBreak));
       } else if (mCb != null ||
           pText.toLowerCase() == 'column-break' ||
           pText.toLowerCase() == 'column_break') {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.columnBreak,
           sourceStartOffset: startOff,
           sourceEndOffset: endOff,
@@ -286,26 +334,26 @@ class PublisherLayoutEngine {
       } else if (mPb != null ||
           pText.toLowerCase() == 'page-break' ||
           pText.toLowerCase() == 'page_break') {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.pageBreak,
           sourceStartOffset: startOff,
           sourceEndOffset: endOff,
         ));
       } else if (mNg != null) {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.noGap,
           sourceStartOffset: startOff,
           sourceEndOffset: endOff,
         ));
       } else if (hrRegex.hasMatch(pText)) {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.horizontalRule,
           raw: pText,
           sourceStartOffset: startOff,
           sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('#### ')) {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.h4,
           content: pText.substring(5).trim(),
           raw: pText,
@@ -313,7 +361,7 @@ class PublisherLayoutEngine {
           sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('### ')) {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.h3,
           content: pText.substring(4).trim(),
           raw: pText,
@@ -321,7 +369,7 @@ class PublisherLayoutEngine {
           sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('## ')) {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.h2,
           content: pText.substring(3).trim(),
           raw: pText,
@@ -329,7 +377,7 @@ class PublisherLayoutEngine {
           sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('# ')) {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.h1,
           content: pText.substring(2).trim(),
           raw: pText,
@@ -337,7 +385,7 @@ class PublisherLayoutEngine {
           sourceEndOffset: endOff,
         ));
       } else if (pText.startsWith('* ') || pText.startsWith('- ')) {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.bullet,
           content: pText.substring(2).trim(),
           raw: pText,
@@ -345,7 +393,7 @@ class PublisherLayoutEngine {
           sourceEndOffset: endOff,
         ));
       } else {
-        blocks.add(LayoutBlock(
+        addTaggedBlock(LayoutBlock(
           type: LayoutBlockType.text,
           content: pText,
           raw: pText,
@@ -363,6 +411,60 @@ class PublisherLayoutEngine {
       lineCursor = lineEnd + 1;
 
       final cleanLine = line.trim();
+
+      if (activeCommentId != null &&
+          (CommentMarkupParser.isClosingTag(
+                cleanLine,
+                expectReply: activeCommentIsReply,
+              ) ||
+              CommentMarkupParser.isClosingTag(cleanLine))) {
+        commitParagraph();
+        activeCommentId = null;
+        activeCommentIsReply = false;
+        activeReplyToCommentId = null;
+        continue;
+      }
+
+      final openComment = CommentMarkupParser.matchOpeningTag(cleanLine);
+      if (openComment != null) {
+        commitParagraph();
+        activeCommentId = openComment.commentId;
+        activeCommentIsReply = openComment.isReply;
+        final meta = commentMetadataResolver?.call(openComment.commentId) ??
+            commentMetadata?[openComment.commentId];
+        activeReplyToCommentId =
+            openComment.replyToCommentId ?? meta?.replyToCommentId;
+
+        if (meta != null) {
+          final headerMd =
+              meta.toHeaderMarkdown(isReply: openComment.isReply);
+          if (headerMd.isNotEmpty) {
+            final headerBlocks = parseMarkdownToBlocks(headerMd);
+            for (final hb in headerBlocks) {
+              blocks.add(LayoutBlock(
+                type: hb.type,
+                content: hb.content,
+                raw: hb.raw,
+                url: hb.url,
+                templateNum: hb.templateNum,
+                targetRow: hb.targetRow,
+                width: hb.width,
+                height: hb.height,
+                aspectRatio: hb.aspectRatio,
+                sourceStartOffset: lineStart,
+                sourceEndOffset: lineEnd,
+                commentId: activeCommentId,
+                isCommentReply: activeCommentIsReply,
+                replyToCommentId: activeReplyToCommentId,
+                isItalic: hb.isItalic,
+                isSyntheticCommentHeader: true,
+              ));
+            }
+          }
+        }
+        continue;
+      }
+
       if (cleanLine.isEmpty) {
         commitParagraph();
       } else if (cleanLine.startsWith('# ') ||
@@ -443,6 +545,8 @@ class PublisherLayoutEngine {
     Map<String, String>? addressMap,
     String? Function(String uid)? userHandleResolver,
     String? Function(String address)? addressResolver,
+    Map<String, CommentMarkupMetadata>? commentMetadata,
+    CommentMarkupMetadata? Function(String commentId)? commentMetadataResolver,
   }) {
     if (rawMarkdown.trim().isEmpty) {
       return PageDisplayList(
@@ -453,7 +557,11 @@ class PublisherLayoutEngine {
       );
     }
 
-    final List<LayoutBlock> blocks = parseMarkdownToBlocks(rawMarkdown);
+    final List<LayoutBlock> blocks = parseMarkdownToBlocks(
+      rawMarkdown,
+      commentMetadata: commentMetadata,
+      commentMetadataResolver: commentMetadataResolver,
+    );
     final List<PageLayoutSheet> resultPages = [];
 
     List<DrawCommand> activeCommands = includeChrome
@@ -462,6 +570,13 @@ class PublisherLayoutEngine {
     int colIndex = 0;
     double currentY = kGridTop;
     final List<String> currentPageTextParts = [];
+    final List<String> currentPageCommentIds = [];
+    final Map<String, String> currentPageCommentFingerprints = {};
+    String? openSheetCommentId;
+    bool openSheetIsReply = false;
+    String? openSheetReplyTo;
+    final List<String> openSheetCommentParts = [];
+
     int pageSequenceIndex = 0;
     int? currentPageStartOffset;
     int? currentPageEndOffset;
@@ -479,7 +594,64 @@ class PublisherLayoutEngine {
       }
     }
 
+    void recordCommentOnSheet(String? commentId) {
+      if (commentId == null || commentId.isEmpty) return;
+      if (!currentPageCommentIds.contains(commentId)) {
+        currentPageCommentIds.add(commentId);
+      }
+      final meta = commentMetadataResolver?.call(commentId) ??
+          commentMetadata?[commentId];
+      if (meta != null) {
+        currentPageCommentFingerprints[commentId] = meta.computeFingerprint();
+      }
+    }
+
+    void flushOpenSheetComment() {
+      if (openSheetCommentId == null) return;
+      final formatted = CommentMarkupParser.formatBlock(
+        commentId: openSheetCommentId!,
+        body: openSheetCommentParts.join('\n\n'),
+        isReply: openSheetIsReply,
+        replyToCommentId: openSheetReplyTo,
+      );
+      if (formatted.isNotEmpty) {
+        currentPageTextParts.add(formatted);
+      }
+      openSheetCommentId = null;
+      openSheetIsReply = false;
+      openSheetReplyTo = null;
+      openSheetCommentParts.clear();
+    }
+
+    void appendSheetTextPart(
+      String part, {
+      String? commentId,
+      bool isReply = false,
+      String? replyTo,
+      bool isSyntheticHeader = false,
+    }) {
+      recordCommentOnSheet(commentId);
+      if (isSyntheticHeader) return;
+      final trimmed = part.trim();
+      if (trimmed.isEmpty) return;
+
+      if (commentId == null) {
+        flushOpenSheetComment();
+        currentPageTextParts.add(trimmed);
+        return;
+      }
+
+      if (openSheetCommentId != commentId) {
+        flushOpenSheetComment();
+        openSheetCommentId = commentId;
+        openSheetIsReply = isReply;
+        openSheetReplyTo = replyTo;
+      }
+      openSheetCommentParts.add(trimmed);
+    }
+
     void finalizeCurrentPage() {
+      flushOpenSheetComment();
       final pageNum = startPageNumber + pageSequenceIndex;
       final pageExtractedText = currentPageTextParts.join('\n\n').trim();
 
@@ -492,6 +664,8 @@ class PublisherLayoutEngine {
               addressMap: addressMap,
               userHandleResolver: userHandleResolver,
               addressResolver: addressResolver,
+              commentMetadata: commentMetadata,
+              commentMetadataResolver: commentMetadataResolver,
             )
           : '';
 
@@ -502,10 +676,14 @@ class PublisherLayoutEngine {
         commands: List<DrawCommand>.from(activeCommands),
         extractedText: pageExtractedText,
         extractedTextHtml: pageExtractedTextHtml,
+        referencedCommentIds: List<String>.from(currentPageCommentIds),
         metadata: {
           'columnCount': 3,
           'baselineRowHeight': kRowHeight,
           'rowsPerColumn': 63,
+          if (currentPageCommentFingerprints.isNotEmpty)
+            'commentFingerprints':
+                Map<String, String>.from(currentPageCommentFingerprints),
           if (currentPageStartOffset != null)
             'sourceStartOffset': currentPageStartOffset,
           if (currentPageEndOffset != null)
@@ -520,6 +698,8 @@ class PublisherLayoutEngine {
       colIndex = 0;
       currentY = kGridTop;
       currentPageTextParts.clear();
+      currentPageCommentIds.clear();
+      currentPageCommentFingerprints.clear();
       currentPageStartOffset = null;
       currentPageEndOffset = null;
     }
@@ -555,6 +735,7 @@ class PublisherLayoutEngine {
         if (currentY > kGridTop ||
             colIndex > 0 ||
             currentPageTextParts.isNotEmpty ||
+            openSheetCommentParts.isNotEmpty ||
             isExplicitRepeat) {
           finalizeCurrentPage();
         }
@@ -578,7 +759,13 @@ class PublisherLayoutEngine {
           strokeWidth: 3.0,
         ));
         currentY += kRowHeight;
-        currentPageTextParts.add('---');
+        appendSheetTextPart(
+          '---',
+          commentId: block.commentId,
+          isReply: block.isCommentReply,
+          replyTo: block.replyToCommentId,
+          isSyntheticHeader: block.isSyntheticCommentHeader,
+        );
         continue;
       }
 
@@ -612,7 +799,13 @@ class PublisherLayoutEngine {
         ));
 
         currentY += totalImageBlockHeight;
-        currentPageTextParts.add('{{IMAGE: $targetUrl}}');
+        appendSheetTextPart(
+          '{{IMAGE: $targetUrl}}',
+          commentId: block.commentId,
+          isReply: block.isCommentReply,
+          replyTo: block.replyToCommentId,
+          isSyntheticHeader: block.isSyntheticCommentHeader,
+        );
         continue;
       }
 
@@ -728,7 +921,13 @@ class PublisherLayoutEngine {
         }
 
         trackSourceSpan(block.sourceStartOffset, block.sourceEndOffset);
-        currentPageTextParts.add('{{TEMPLATE_1: $targetUrl | $caption}}');
+        appendSheetTextPart(
+          '{{TEMPLATE_1: $targetUrl | $caption}}',
+          commentId: block.commentId,
+          isReply: block.isCommentReply,
+          replyTo: block.replyToCommentId,
+          isSyntheticHeader: block.isSyntheticCommentHeader,
+        );
         continue;
       }
 
@@ -736,7 +935,7 @@ class PublisherLayoutEngine {
       double fontSize = 40.0;
       String fontFamily = 'Arimo';
       bool isBold = false;
-      bool isItalic = false;
+      bool isItalic = block.isItalic;
 
       if (block.type == LayoutBlockType.h1) {
         fontSize = 60.0;
@@ -793,7 +992,13 @@ class PublisherLayoutEngine {
               currentParagraphRenderedLines.join(' '),
             );
             if (partialText.isNotEmpty) {
-              currentPageTextParts.add(partialText);
+              appendSheetTextPart(
+                partialText,
+                commentId: block.commentId,
+                isReply: block.isCommentReply,
+                replyTo: block.replyToCommentId,
+                isSyntheticHeader: block.isSyntheticCommentHeader,
+              );
             }
             if (block.sourceStartOffset != null && block.sourceEndOffset != null) {
               final exact = _findExactParagraphSplitOffset(
@@ -923,17 +1128,32 @@ class PublisherLayoutEngine {
             currentParagraphRenderedLines.join(' '),
           );
           if (remainingText.isNotEmpty) {
-            currentPageTextParts.add(remainingText);
+            appendSheetTextPart(
+              remainingText,
+              commentId: block.commentId,
+              isReply: block.isCommentReply,
+              replyTo: block.replyToCommentId,
+              isSyntheticHeader: block.isSyntheticCommentHeader,
+            );
           }
           trackSourceSpan(null, block.sourceEndOffset);
         }
       } else if (block.content.trim().isNotEmpty) {
-        currentPageTextParts.add(_formatBlockMarkdown(block.type, block.content));
+        appendSheetTextPart(
+          _formatBlockMarkdown(block.type, block.content),
+          commentId: block.commentId,
+          isReply: block.isCommentReply,
+          replyTo: block.replyToCommentId,
+          isSyntheticHeader: block.isSyntheticCommentHeader,
+        );
         trackSourceSpan(block.sourceStartOffset, block.sourceEndOffset);
       }
     }
 
-    if (currentY > kGridTop || colIndex > 0 || currentPageTextParts.isNotEmpty) {
+    if (currentY > kGridTop ||
+        colIndex > 0 ||
+        currentPageTextParts.isNotEmpty ||
+        openSheetCommentParts.isNotEmpty) {
       finalizeCurrentPage();
     }
 

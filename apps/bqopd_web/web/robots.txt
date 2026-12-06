@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /publisher
+Disallow: /terminal
+Disallow: /edit-info
+Disallow: /editor/
+Disallow: /login
+Disallow: /register
