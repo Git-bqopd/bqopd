@@ -488,18 +488,50 @@ match /artifacts/{appId}/public/data/comments/{commentId} {
            data.text.size() <= 5000 &&
            isValidOptionalString(data, 'displayName', 120) &&
            isValidOptionalString(data, 'location', 200) &&
-           isValidOptionalString(data, 'historicalDate', 100);
+           isValidOptionalString(data, 'historicalDate', 100) &&
+           isValidOptionalString(data, 'aboutImageId', 200) &&
+           isValidOptionalString(data, 'replyToCommentId', 200);
   }
 
-  allow read: if true;
+  function isAllowedInitialPrintStatus(data) {
+    return !('printStatus' in data) ||
+           data.printStatus == 'queued' ||
+           (
+             data.printStatus == 'printed' && (
+               isStaff() ||
+               (
+                 data.get('sourceType', '') == 'letter_column' &&
+                 data.get('contentId', '') is string &&
+                 exists(/databases/$(database)/documents/images/$(data.contentId)) &&
+                 get(/databases/$(database)/documents/images/$(data.contentId)).data.get('uploaderId', '') == request.auth.uid
+               )
+             )
+           );
+  }
+
+  allow read: if resource.data.get('printStatus', 'printed') == 'printed' ||
+                 (isSignedIn() && (
+                   resource.data.authorUid == request.auth.uid ||
+                   isStaff()
+                 ));
   allow create: if isSignedIn() &&
                    request.resource.data.authorUid == request.auth.uid &&
-                   isValidCommentStringBounds(request.resource.data);
+                   isValidCommentStringBounds(request.resource.data) &&
+                   isAllowedInitialPrintStatus(request.resource.data);
   allow update: if isSignedIn() && (
     (
-      (resource.data.authorUid == request.auth.uid || isStaff()) &&
-      (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['text', 'displayName', 'location', 'historicalDate']) ||
-       isValidCommentStringBounds(request.resource.data))
+      (
+        isStaff() ||
+        (
+          resource.data.authorUid == request.auth.uid &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'printStatus', 'genesisImageId', 'printedImageIds', 'printAppearances'
+          ])
+        )
+      ) &&
+      (!request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'text', 'displayName', 'location', 'historicalDate', 'aboutImageId', 'replyToCommentId'
+      ]) || isValidCommentStringBounds(request.resource.data))
     ) ||
     (
       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likeCount']) &&

@@ -938,6 +938,7 @@ _ALLOWED_HTML_TAGS = frozenset({
     "code", "pre", "blockquote", "ul", "ol", "li",
     "hr", "br", "a", "figure", "figcaption", "img",
     "table", "thead", "tbody", "tr", "th", "td",
+    "article",
 })
 _DROP_CONTENT_HTML_TAGS = frozenset({
     "script", "style", "iframe", "frame", "frameset", "object",
@@ -949,7 +950,9 @@ _GLOBAL_ALLOWED_HTML_ATTRS = frozenset({"class", "style", "title", "dir", "lang"
 _TAG_ALLOWED_HTML_ATTRS = {
     "a": frozenset({"href", "target", "rel"}),
     "img": frozenset({"src", "alt", "width", "height", "loading"}),
+    "article": frozenset({"data-comment-id", "data-reply-to"}),
 }
+_SAFE_HTML_DATA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _DANGEROUS_CSS_RE = re.compile(
     r"(?:expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:|url\s*\(|@import|-moz-binding|behavior\s*:|\\)",
     re.IGNORECASE,
@@ -1079,6 +1082,10 @@ class _ReaderHtmlSanitizer(HTMLParser):
       elif k in ("width", "height"):
         if re.match(r"^\d{1,4}(px|%)?$", v.strip()):
           safe_attrs[k] = v.strip()
+      elif k in ("data-comment-id", "data-reply-to"):
+        cleaned_id = v.strip()
+        if _SAFE_HTML_DATA_ID_RE.match(cleaned_id):
+          safe_attrs[k] = cleaned_id
       else:
         safe_attrs[k] = v
 
@@ -1876,6 +1883,132 @@ def _verify_image_write_access(
   )
 
 
+_COMMENT_OPEN_RE = re.compile(
+    r"^\{\{\s*(?:COMMENT|REPLY)\s*:\s*([A-Za-z0-9_-]+)(?:\s*\|\s*to\s*=\s*[A-Za-z0-9_-]+)?\s*\}\}$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _extract_referenced_comment_ids(
+    *candidate_lists: Any,
+    raw_text: str = "",
+) -> List[str]:
+  """Collects ordered unique comment IDs from explicit lists and `{{COMMENT}}` / `{{REPLY}}` tags."""
+  ordered: List[str] = []
+  seen = set()
+
+  def _add(raw_id: Any) -> None:
+    if not isinstance(raw_id, str):
+      return
+    cid = raw_id.strip()
+    if cid and _SAFE_HTML_DATA_ID_RE.match(cid) and cid not in seen:
+      seen.add(cid)
+      ordered.append(cid)
+
+  for cand in candidate_lists:
+    if isinstance(cand, list):
+      for item in cand:
+        _add(item)
+
+  if raw_text:
+    for match in _COMMENT_OPEN_RE.finditer(raw_text):
+      _add(match.group(1))
+
+  return ordered
+
+
+def _comments_collection(db: firestore.Client) -> Any:
+  return (
+      db.collection("artifacts")
+      .document("bqopd")
+      .collection("public")
+      .document("data")
+      .collection("comments")
+  )
+
+
+def _stamp_printed_comments_on_page(
+    db: firestore.Client,
+    comment_ids: List[str],
+    *,
+    fanzine_id: str,
+    fz_data: Optional[Dict[str, Any]],
+    image_id: str,
+    page_number: Optional[int] = None,
+) -> int:
+  """Stamps `printStatus='printed'`, `genesisImageId` (if unset), `printedImageIds`,
+  and `printAppearances` onto each referenced comment document via Admin SDK."""
+  if not comment_ids:
+    return 0
+
+  fz_meta = fz_data or {}
+  fanzine_title = str(fz_meta.get("title") or "").strip()
+  short_code = str(fz_meta.get("shortCode") or "").strip()
+  cover_image = str(
+      fz_meta.get("gridCoverImage") or fz_meta.get("coverImage") or ""
+  ).strip()
+  published_date = str(fz_meta.get("publishedDate") or "").strip()
+
+  col = _comments_collection(db)
+  stamped = 0
+  for cid in comment_ids:
+    doc_ref = col.document(cid)
+    snap = doc_ref.get()
+    if not snap.exists:
+      continue
+
+    existing = snap.to_dict() or {}
+    existing_genesis = str(existing.get("genesisImageId") or "").strip()
+    genesis_image_id = existing_genesis or image_id
+
+    printed_ids: List[str] = [
+        str(x).strip()
+        for x in (existing.get("printedImageIds") or [])
+        if str(x).strip()
+    ]
+    if image_id not in printed_ids:
+      printed_ids.append(image_id)
+
+    appearances: List[Dict[str, Any]] = [
+        dict(a)
+        for a in (existing.get("printAppearances") or [])
+        if isinstance(a, dict)
+    ]
+    new_entry: Dict[str, Any] = {
+        "fanzineId": fanzine_id,
+        "fanzineTitle": fanzine_title,
+        "shortCode": short_code,
+        "coverImage": cover_image,
+        "imageId": image_id,
+        "pageNumber": page_number,
+        "publishedDate": published_date,
+        "isGenesis": genesis_image_id == image_id,
+    }
+
+    replaced = False
+    for idx, app in enumerate(appearances):
+      if app.get("fanzineId") == fanzine_id and app.get("imageId") == image_id:
+        appearances[idx] = new_entry
+        replaced = True
+        break
+    if not replaced:
+      appearances.append(new_entry)
+
+    update_payload: Dict[str, Any] = {
+        "printStatus": "printed",
+        "genesisImageId": genesis_image_id,
+        "printedImageIds": printed_ids,
+        "printAppearances": appearances,
+    }
+    if not existing.get("printedAt"):
+      update_payload["printedAt"] = firestore.SERVER_TIMESTAMP
+
+    doc_ref.set(update_payload, merge=True)
+    stamped += 1
+
+  return stamped
+
+
 # ---------------------------------------------------------------------------
 # Cloud Functions Callables: Geocoding, Search, and Map Cover
 # ---------------------------------------------------------------------------
@@ -2240,6 +2373,12 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
   if not pages_and_text:
     return {"status": "success", "count": 0, "pages": []}
 
+  display_pages_raw = (
+      display_list.get("pages", [])
+      if display_list_raw and isinstance(display_list, dict)
+      else []
+  )
+
   now_ms = int(time.time() * 1000)
 
   def _process_and_upload_page(
@@ -2252,6 +2391,16 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
     short_code = generate_shortcode()
     storage_prefix = (
         f"uploads/{owner_user_id}/folio_assets/{fanzine_id}/{page_image_id}"
+    )
+
+    dl_page_dict = (
+        display_pages_raw[i]
+        if i < len(display_pages_raw) and isinstance(display_pages_raw[i], dict)
+        else {}
+    )
+    page_comment_ids = _extract_referenced_comment_ids(
+        dl_page_dict.get("referencedCommentIds"),
+        raw_text=page_text,
     )
 
     orig_url, list_url, grid_url = upload_three_webp_scales(
@@ -2271,6 +2420,7 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
         "text_corrected": page_text,
         "text_linked": page_text,
         "text_html": page_html,
+        "referencedCommentIds": page_comment_ids,
         "title": f"Letters Page {page_num}",
         "isGenerated": True,
         "width": PAGE_WIDTH,
@@ -2289,6 +2439,16 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
         image_metadata, merge=True
     )
 
+    if page_comment_ids and image_status == "published":
+      _stamp_printed_comments_on_page(
+          db,
+          page_comment_ids,
+          fanzine_id=fanzine_id,
+          fz_data=fz_data,
+          image_id=page_image_id,
+          page_number=page_num,
+      )
+
     return i, {
         "id": page_id,
         "pageNumber": page_num,
@@ -2304,6 +2464,7 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
         "text": page_text,
         "text_html": page_html,
         "textHtml": page_html,
+        "referencedCommentIds": page_comment_ids,
     }
 
   tasks = [
@@ -2365,6 +2526,7 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
   # 1. Check for structured sheet payload
   page_html = ""
   extracted_text = ""
+  dl_first_page: Dict[str, Any] = {}
   if sheet_data:
     if isinstance(sheet_data, str):
       try:
@@ -2382,10 +2544,12 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
         dl = {}
     else:
       dl = display_list_raw
-    if isinstance(dl, dict) and not sheet_hash:
+    if isinstance(dl, dict):
       dl_pages = dl.get("pages", [])
       if dl_pages and isinstance(dl_pages[0], dict):
-        sheet_hash = dl_pages[0].get("sheetHash")
+        dl_first_page = dl_pages[0]
+        if not sheet_hash:
+          sheet_hash = dl_first_page.get("sheetHash")
     pages = rasterize_display_list(dl)
     if pages:
       canvas, extracted_text, page_html = pages[0]
@@ -2401,6 +2565,12 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
     canvas = init_page_canvas()[0]
 
   resolved_text = text if text else extracted_text
+  referenced_comment_ids = _extract_referenced_comment_ids(
+      data.get("referencedCommentIds"),
+      sheet_data.get("referencedCommentIds") if isinstance(sheet_data, dict) else None,
+      dl_first_page.get("referencedCommentIds") if dl_first_page else None,
+      raw_text=resolved_text or "",
+  )
 
   storage_prefix = f"uploads/{owner_user_id}/folio_assets/{fanzine_id}/{image_id}"
 
@@ -2418,6 +2588,7 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "listUrl": list_url,
       "gridUrl": grid_url,
       "status": image_status,
+      "referencedCommentIds": referenced_comment_ids,
       "updatedAt": firestore.SERVER_TIMESTAMP,
   }
   if sheet_hash:
@@ -2469,6 +2640,30 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       merge=True,
   )
 
+  resolved_page_number: Optional[int] = None
+  if page_number_param is not None:
+    try:
+      resolved_page_number = int(page_number_param)
+    except (TypeError, ValueError):
+      resolved_page_number = None
+  elif isinstance(sheet_data, dict) and sheet_data.get("pageNumber") is not None:
+    try:
+      resolved_page_number = int(sheet_data.get("pageNumber"))
+    except (TypeError, ValueError):
+      resolved_page_number = None
+
+  if referenced_comment_ids and (
+      image_status == "published" or bool(data.get("stampComments", False))
+  ):
+    _stamp_printed_comments_on_page(
+        db,
+        referenced_comment_ids,
+        fanzine_id=fanzine_id,
+        fz_data=fz_data,
+        image_id=image_id,
+        page_number=resolved_page_number,
+    )
+
   return {
       "status": "success",
       "fileUrl": orig_url,
@@ -2476,6 +2671,86 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "gridUrl": grid_url,
       "text_html": page_html,
       "sheetHash": sheet_hash,
+      "referencedCommentIds": referenced_comment_ids,
+  }
+
+
+@https_fn.on_call(memory=256, timeout_sec=60)
+def sync_fanzine_printed_comments(req: https_fn.CallableRequest) -> Dict[str, Any]:
+  """Stamps all comments referenced across a published fanzine's pages as printed.
+
+  Called when a draft fanzine transitions to live (`isLive=True`), or after editing
+  pages, so `printStatus='printed'`, `genesisImageId`, `printedImageIds`, and
+  `printAppearances` are updated via Admin SDK.
+  """
+  caller_uid, caller_token = _require_auth(req)
+
+  data = req.data or {}
+  fanzine_id = _validate_safe_id(data.get("fanzineId"), "fanzineId")
+
+  db = firestore.client()
+  fz_data, fz_exists = _verify_fanzine_write_access(
+      db, fanzine_id, caller_uid, caller_token
+  )
+  if not fz_exists or _status_from_fanzine_data(fz_data) != "published":
+    return {
+        "status": "skipped",
+        "reason": "fanzine_not_live",
+        "fanzineId": fanzine_id,
+        "stampedCommentCount": 0,
+    }
+
+  pages_snap = (
+      db.collection("fanzines").document(fanzine_id).collection("pages").stream()
+  )
+  total_stamped = 0
+  pages_scanned = 0
+
+  for page_doc in pages_snap:
+    p_data = page_doc.to_dict() or {}
+    img_id = str(p_data.get("imageId") or "").strip()
+    if not img_id or not _SAFE_HTML_DATA_ID_RE.match(img_id):
+      continue
+    pages_scanned += 1
+
+    raw_page_num = p_data.get("pageNumber")
+    try:
+      page_num = int(raw_page_num) if raw_page_num is not None else None
+    except (TypeError, ValueError):
+      page_num = None
+
+    img_snap = db.collection("images").document(img_id).get()
+    img_data = img_snap.to_dict() if img_snap.exists else {}
+    img_data = img_data or {}
+
+    comment_ids = _extract_referenced_comment_ids(
+        p_data.get("referencedCommentIds"),
+        img_data.get("referencedCommentIds"),
+        raw_text=str(p_data.get("text") or img_data.get("text") or ""),
+    )
+    if not comment_ids:
+      continue
+
+    if img_snap.exists and img_data.get("referencedCommentIds") != comment_ids:
+      db.collection("images").document(img_id).set(
+          {"referencedCommentIds": comment_ids},
+          merge=True,
+      )
+
+    total_stamped += _stamp_printed_comments_on_page(
+        db,
+        comment_ids,
+        fanzine_id=fanzine_id,
+        fz_data=fz_data,
+        image_id=img_id,
+        page_number=page_num,
+    )
+
+  return {
+      "status": "success",
+      "fanzineId": fanzine_id,
+      "pagesScanned": pages_scanned,
+      "stampedCommentCount": total_stamped,
   }
 
 
