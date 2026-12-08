@@ -13,3 +13,20 @@ void setServerHeader(BuildContext context, String name, String value) {
     context.setHeader(name, value);
   } catch (_) {}
 }
+
+/// Sends a raw non-HTML HTTP response (e.g. XML sitemap) during Jaspr SSR.
+void sendServerRawResponse(
+  BuildContext context, {
+  int statusCode = 200,
+  required String contentType,
+  required String body,
+  String? cacheControl,
+}) {
+  try {
+    context.setHeader('Content-Type', contentType);
+    if (cacheControl != null) {
+      context.setHeader('Cache-Control', cacheControl);
+    }
+    context.setStatusCode(statusCode, responseBody: body);
+  } catch (_) {}
+}

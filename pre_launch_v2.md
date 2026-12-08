@@ -247,10 +247,10 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 ### [ ] Step 12 — Add `sitemap.xml` & Verify `www.bqopd.com` Canonical Redirect
 - **Dependency:** Independent
-- **Where:** `apps/bqopd_web/web/robots.txt`, Cloud Run or Cloud Function `/sitemap.xml` endpoint, Firebase Hosting Console
+- **Where:** `apps/bqopd_web/web/robots.txt`, `apps/bqopd_web/lib/pages/sitemap_page.dart`, `apps/bqopd_web/lib/utils/server_firestore_client.dart`, Firebase Hosting Console
 - **What to do:**
-  1. Serve a `/sitemap.xml` endpoint listing `/` plus live public fanzines and public user profiles (cached via `Cache-Control: public, max-age=3600`) and add `Sitemap: https://bqopd.com/sitemap.xml` to `apps/bqopd_web/web/robots.txt`.
-  2. Verify in Firebase Hosting Console that `www.bqopd.com` 301-redirects cleanly to `https://bqopd.com` so search engines don't split indexing across hostnames.
+  1. [x] Serve a `/sitemap.xml` endpoint listing `/` plus live public fanzines and public user profiles (cached via `Cache-Control: public, max-age=3600, s-maxage=3600`) and add `Sitemap: https://bqopd.com/sitemap.xml` to `apps/bqopd_web/web/robots.txt`.
+  2. [ ] Verify in Firebase Hosting Console that `www.bqopd.com` 301-redirects cleanly to `https://bqopd.com` so search engines don't split indexing across hostnames *(checked via HEAD request: `www.bqopd.com` currently fails DNS lookup and needs a custom domain redirect entry in Firebase Hosting + DNS)*.
 
 ---
 

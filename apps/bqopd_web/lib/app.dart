@@ -14,6 +14,7 @@ import 'pages/edit_info_page.dart';
 import 'pages/fanzine_reader_page.dart';
 import 'pages/short_link_page.dart';
 import 'pages/publisher_page.dart';
+import 'pages/sitemap_page.dart';
 import 'pages/terminal_admin_page.dart';
 
 /// Client and Server-side master routing configuration.
@@ -268,6 +269,11 @@ class _AppState extends State<App> {
               userRepository: userRepository,
               engagementRepository: engagementRepository,
             ),
+          ),
+          // Dynamic XML sitemap for search crawlers (placed before /:code wildcard)
+          Route(
+            path: '/sitemap.xml',
+            builder: (context, state) => const SitemapPage(),
           ),
           // Shortlink matcher
           Route(

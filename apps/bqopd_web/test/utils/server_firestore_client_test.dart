@@ -389,5 +389,59 @@ void main() {
       expect(filters[1]['fieldFilter']['field']['fieldPath'], equals('isLive'));
       expect(filters[1]['fieldFilter']['value'], equals({'booleanValue': true}));
     });
+
+    test('buildSitemapXml emits homepage, live fanzines, and non-reserved profiles as valid XML', () async {
+      final client = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final col = body['structuredQuery']['from'][0]['collectionId'];
+        if (col == 'fanzines') {
+          return http.Response(
+            jsonEncode([
+              {
+                'document': {
+                  'name': 'projects/bqopd-9ce06/databases/(default)/documents/fanzines/fz1',
+                  'fields': {
+                    'shortCode': {'stringValue': 'ZINE42'},
+                    'updatedAt': {'timestampValue': '2026-12-01T10:00:00Z'},
+                  },
+                },
+              },
+            ]),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode([
+            {
+              'document': {
+                'name': 'projects/bqopd-9ce06/databases/(default)/documents/profiles/u1',
+                'fields': {
+                  'username': {'stringValue': 'alice'},
+                  'updatedAt': {'timestampValue': '2026-12-02T12:00:00Z'},
+                },
+              },
+            },
+            {
+              'document': {
+                'name': 'projects/bqopd-9ce06/databases/(default)/documents/profiles/u2',
+                'fields': {
+                  'username': {'stringValue': 'admin'},
+                },
+              },
+            },
+          ]),
+          200,
+        );
+      });
+
+      final xml = await ServerFirestoreClient.buildSitemapXml(client: client);
+      expect(xml, contains('<?xml version="1.0" encoding="UTF-8"?>'));
+      expect(xml, contains('<loc>https://bqopd.com/</loc>'));
+      expect(xml, contains('<loc>https://bqopd.com/ZINE42</loc>'));
+      expect(xml, contains('<lastmod>2026-12-01</lastmod>'));
+      expect(xml, contains('<loc>https://bqopd.com/@alice</loc>'));
+      expect(xml, contains('<lastmod>2026-12-02</lastmod>'));
+      expect(xml, isNot(contains('https://bqopd.com/@admin')));
+    });
   });
 }

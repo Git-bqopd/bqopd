@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:bqopd_core/bqopd_core.dart';
 import 'package:http/http.dart' as http;
 import 'package:jaspr/jaspr.dart';
 import 'server_env.dart';
@@ -299,8 +300,10 @@ class ServerFirestoreClient {
   static Future<List<Map<String, dynamic>>> runQuery({
     required String collectionId,
     required String fieldPath,
-    required String value,
+    required Object value,
     Map<String, Object>? extraEquals,
+    List<String>? selectFields,
+    int limit = 1,
     http.Client? client,
   }) async {
     final stopwatch = Stopwatch()..start();
@@ -311,7 +314,7 @@ class ServerFirestoreClient {
         'fieldFilter': {
           'field': {'fieldPath': fieldPath},
           'op': 'EQUAL',
-          'value': {'stringValue': value}
+          'value': _encodeFirestoreValue(value),
         }
       };
       final Map<String, dynamic> whereClause;
@@ -335,15 +338,20 @@ class ServerFirestoreClient {
       } else {
         whereClause = primaryFilter;
       }
-      final body = {
-        'structuredQuery': {
-          'from': [
-            {'collectionId': collectionId}
-          ],
-          'where': whereClause,
-          'limit': 1
-        }
+      final structuredQuery = <String, dynamic>{
+        'from': [
+          {'collectionId': collectionId}
+        ],
+        'where': whereClause,
+        'limit': limit,
+        if (selectFields != null && selectFields.isNotEmpty)
+          'select': {
+            'fields': [
+              for (final f in selectFields) {'fieldPath': f},
+            ],
+          },
       };
+      final body = {'structuredQuery': structuredQuery};
       final response = await httpClient
           .post(
             url,
@@ -378,6 +386,151 @@ class ServerFirestoreClient {
       print('[REST CLIENT EXCEPTION] runQuery on $collectionId - Error: $e');
     }
     return [];
+  }
+
+  static Future<List<Map<String, dynamic>>> runCollectionScanQuery({
+    required String collectionId,
+    List<String>? selectFields,
+    int limit = 1000,
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? _sharedClient;
+    try {
+      final url = Uri.parse('$baseUrl:runQuery${_getQueryString()}');
+      final structuredQuery = <String, dynamic>{
+        'from': [
+          {'collectionId': collectionId}
+        ],
+        'limit': limit,
+        if (selectFields != null && selectFields.isNotEmpty)
+          'select': {
+            'fields': [
+              for (final f in selectFields) {'fieldPath': f},
+            ],
+          },
+      };
+      final response = await httpClient
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'structuredQuery': structuredQuery}),
+          )
+          .timeout(requestTimeout);
+      if (response.statusCode == 200) {
+        final results = jsonDecode(response.body) as List? ?? [];
+        final List<Map<String, dynamic>> decodedDocs = [];
+        for (var res in results) {
+          final doc = res['document'] as Map<String, dynamic>?;
+          if (doc != null && doc.containsKey('fields')) {
+            final fields = doc['fields'] as Map<String, dynamic>? ?? {};
+            final decoded = decodeFields(fields);
+            decoded['id'] = doc['name'].toString().split('/').last;
+            decodedDocs.add(sanitizeFanzineData(decoded));
+          }
+        }
+        return decodedDocs;
+      }
+    } catch (e) {
+      print('[REST CLIENT EXCEPTION] runCollectionScanQuery on $collectionId - Error: $e');
+    }
+    return [];
+  }
+
+  static String? _formatSitemapDate(dynamic raw) {
+    if (raw == null) return null;
+    final parsed = DateTime.tryParse(raw.toString().trim());
+    if (parsed == null) return null;
+    final utc = parsed.toUtc();
+    final m = utc.month.toString().padLeft(2, '0');
+    final d = utc.day.toString().padLeft(2, '0');
+    return '${utc.year}-$m-$d';
+  }
+
+  static String _escapeXml(String input) {
+    return input
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&apos;');
+  }
+
+  /// Fetches live public fanzines and public user profiles to assemble `/sitemap.xml`.
+  static Future<String> buildSitemapXml({http.Client? client}) async {
+    final results = await Future.wait([
+      runQuery(
+        collectionId: 'fanzines',
+        fieldPath: 'isLive',
+        value: true,
+        selectFields: const ['shortCode', 'updatedAt', 'creationDate'],
+        limit: 1000,
+        client: client,
+      ),
+      runCollectionScanQuery(
+        collectionId: 'profiles',
+        selectFields: const ['username', 'updatedAt'],
+        limit: 1000,
+        client: client,
+      ),
+    ]);
+
+    final liveFanzines = results[0];
+    final profiles = results[1];
+
+    final seenLocs = <String>{'https://bqopd.com/'};
+    final entries = <({String loc, String? lastmod, String changefreq, String priority})>[
+      (
+        loc: 'https://bqopd.com/',
+        lastmod: null,
+        changefreq: 'daily',
+        priority: '1.0',
+      ),
+    ];
+
+    for (final fz in liveFanzines) {
+      final sc = (fz['shortCode'] ?? '').toString().trim();
+      if (sc.isEmpty || sc.contains('/') || sc.contains(' ')) continue;
+      final loc = 'https://bqopd.com/${Uri.encodeComponent(sc)}';
+      if (seenLocs.add(loc)) {
+        entries.add((
+          loc: loc,
+          lastmod: _formatSitemapDate(fz['updatedAt'] ?? fz['creationDate']),
+          changefreq: 'weekly',
+          priority: '0.8',
+        ));
+      }
+    }
+
+    for (final p in profiles) {
+      final rawHandle = (p['username'] ?? '').toString().trim().toLowerCase();
+      if (rawHandle.isEmpty || HandleValidator.isReserved(rawHandle)) continue;
+      if (!RegExp(r'^[a-z0-9_-]{2,40}$').hasMatch(rawHandle)) continue;
+      final loc = 'https://bqopd.com/@${Uri.encodeComponent(rawHandle)}';
+      if (seenLocs.add(loc)) {
+        entries.add((
+          loc: loc,
+          lastmod: _formatSitemapDate(p['updatedAt']),
+          changefreq: 'weekly',
+          priority: '0.6',
+        ));
+      }
+    }
+
+    final buf = StringBuffer()
+      ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
+      ..writeln('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+    for (final e in entries) {
+      buf.writeln('  <url>');
+      buf.writeln('    <loc>${_escapeXml(e.loc)}</loc>');
+      if (e.lastmod != null) {
+        buf.writeln('    <lastmod>${_escapeXml(e.lastmod!)}</lastmod>');
+      }
+      buf.writeln('    <changefreq>${e.changefreq}</changefreq>');
+      buf.writeln('    <priority>${e.priority}</priority>');
+      buf.writeln('  </url>');
+    }
+    buf.writeln('</urlset>');
+    return buf.toString();
   }
 
   /// Resolves which fanzine should host a given UGC `images/{imageId}` document.
