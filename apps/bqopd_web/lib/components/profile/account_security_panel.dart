@@ -35,6 +35,25 @@ class _AccountSecurityPanelState extends State<AccountSecurityPanel> {
   String _deleteConfirmText = '';
   bool _deletingAccount = false;
   String? _deleteError;
+  void Function()? _escapeDisposer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (kIsWeb) {
+      _escapeDisposer = listenEscapeKey(() {
+        if (_showDeleteModal && !_deletingAccount && mounted) {
+          _closeDeleteModal();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _escapeDisposer?.call();
+    super.dispose();
+  }
 
   List<String> get _providerIds =>
       kIsWeb ? getCurrentUserProviderIds() : const [];
@@ -367,14 +386,17 @@ class _AccountSecurityPanelState extends State<AccountSecurityPanel> {
       classes: 'global-modal-overlay',
       attributes: const {
         'style':
-            'position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);'
+            'position: fixed; top: 0; left: 0; right: 0; bottom: 0; padding: 12px; box-sizing: border-box; background: rgba(0, 0, 0, 0.65); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);'
       },
       [
         div(
-          classes: 'white-sticker shadow-lg',
+          classes: 'white-sticker shadow-lg global-modal-dialog',
           attributes: const {
+            'role': 'dialog',
+            'aria-modal': 'true',
+            'aria-label': 'Delete Your Account Forever?',
             'style':
-                'width: 92%; max-width: 440px; background: white; border-radius: 12px; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px;'
+                'width: 100%; max-width: min(440px, calc(100vw - 24px)); max-height: 92vh; overflow-y: auto; height: auto; background: white; border-radius: 12px; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; align-items: stretch; justify-content: flex-start;'
           },
           [
             h3(

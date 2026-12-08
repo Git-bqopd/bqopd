@@ -1230,4 +1230,25 @@ void clearManuscriptPageBreakBackdrop(String backdropId) {
   } catch (_) {}
 }
 
+/// Attaches a `keydown` listener on `window` that invokes [onEscape] when Escape
+/// is pressed, returning a disposer callback.
+void Function()? listenEscapeKey(void Function() onEscape) {
+  try {
+    late final JSFunction listener;
+    listener = ((web.Event rawEvent) {
+      if (getEventKey(rawEvent) == 'Escape') {
+        onEscape();
+      }
+    }).toJS;
+    web.window.addEventListener('keydown', listener);
+    return () {
+      try {
+        web.window.removeEventListener('keydown', listener);
+      } catch (_) {}
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 

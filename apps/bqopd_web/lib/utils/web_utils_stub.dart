@@ -194,4 +194,7 @@ void dimManuscriptPageBreakBackdrop(String backdropId) {}
 /// Server VM stub for clearing the page-break backdrop.
 void clearManuscriptPageBreakBackdrop(String backdropId) {}
 
+/// Server VM stub for listening to Escape key presses for modal dismissal.
+void Function()? listenEscapeKey(void Function() onEscape) => null;
+
 

@@ -43,6 +43,25 @@ class _ReportModalState extends State<ReportModal> {
   bool _submitted = false;
   bool _needsEmailVerification = false;
   String? _error;
+  void Function()? _escapeDisposer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (kIsWeb) {
+      _escapeDisposer = listenEscapeKey(() {
+        if (!_submitting && mounted) {
+          component.onClose();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _escapeDisposer?.call();
+    super.dispose();
+  }
 
   Future<void> _submit() async {
     if (_submitting || _submitted) return;
@@ -120,14 +139,17 @@ class _ReportModalState extends State<ReportModal> {
       classes: 'global-modal-overlay',
       attributes: const {
         'style':
-            'position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); z-index: 10050; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);'
+            'position: fixed; top: 0; left: 0; right: 0; bottom: 0; padding: 12px; box-sizing: border-box; background: rgba(0, 0, 0, 0.65); z-index: 10050; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);'
       },
       [
         div(
-          classes: 'white-sticker shadow-lg',
-          attributes: const {
+          classes: 'white-sticker shadow-lg global-modal-dialog',
+          attributes: {
+            'role': 'dialog',
+            'aria-modal': 'true',
+            'aria-label': kindTitle,
             'style':
-                'width: 92%; max-width: 440px; background: white; border-radius: 12px; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; text-align: left;'
+                'width: 100%; max-width: min(440px, calc(100vw - 24px)); max-height: 92vh; overflow-y: auto; height: auto; background: white; border-radius: 12px; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; text-align: left; justify-content: flex-start; align-items: stretch;'
           },
           [
             div(
@@ -152,6 +174,7 @@ class _ReportModalState extends State<ReportModal> {
                   ],
                   attributes: const {
                     'type': 'button',
+                    'aria-label': 'Close dialog',
                     'style':
                         'border: none; background: transparent; cursor: pointer; color: #6b7280; padding: 2px;'
                   },

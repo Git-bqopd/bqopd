@@ -254,7 +254,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 ---
 
-### [ ] Step 13 — Modal Accessibility, `Escape` Dismissal & Small-Screen Viewport Polish
+### [x] Step 13 — Modal Accessibility, `Escape` Dismissal & Small-Screen Viewport Polish
 - **Dependency:** Independent
 - **Where:** `apps/bqopd_web/lib/app.dart` (`_buildGlobalLoginModalOverlay`), `apps/bqopd_web/lib/components/modals/report_modal.dart`, `apps/bqopd_web/lib/components/profile/account_security_panel.dart`, `apps/bqopd_web/web/styles.css`
 - **Current issue:**

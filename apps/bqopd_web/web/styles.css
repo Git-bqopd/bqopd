@@ -1091,3 +1091,27 @@ outline: none;
 padding: 12px;
 margin: 0;
 }
+
+.global-modal-overlay {
+padding: 12px;
+box-sizing: border-box;
+}
+
+.global-modal-dialog {
+max-height: 92vh;
+max-width: min(440px, calc(100vw - 24px));
+overflow-y: auto;
+-webkit-overflow-scrolling: touch;
+box-sizing: border-box;
+}
+
+.global-modal-overlay .manila-envelope {
+aspect-ratio: auto;
+height: auto;
+}
+
+.global-modal-overlay .white-sticker {
+width: 100%;
+height: auto;
+overflow: visible;
+}

@@ -5,6 +5,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import 'repositories/repositories.dart';
 import 'utils/web_firebase_interop.dart';
+import 'utils/web_utils.dart';
 import 'components/auth/auth_card.dart';
 import 'pages/home_page.dart';
 import 'pages/login_page.dart';
@@ -38,6 +39,7 @@ class _AppState extends State<App> {
   AuthState? authState;
   StreamSubscription? _sub;
   StreamSubscription? _modalSub;
+  void Function()? _escapeDisposer;
   bool _hasError = false;
   String _errorMsg = '';
   bool _showGlobalLoginModal = false;
@@ -92,6 +94,12 @@ class _AppState extends State<App> {
               _globalModalHoldingAuthFlow = false;
             }
           });
+        });
+
+        _escapeDisposer = listenEscapeKey(() {
+          if (_showGlobalLoginModal && mounted) {
+            _closeGlobalLoginModal();
+          }
         });
 
         Future.microtask(() => _checkPendingGoogleRedirectOrHandle());
@@ -159,6 +167,7 @@ class _AppState extends State<App> {
 
   @override
   void dispose() {
+    _escapeDisposer?.call();
     _sub?.cancel();
     _modalSub?.cancel();
     if (!_hasError) {
@@ -319,33 +328,40 @@ class _AppState extends State<App> {
     ]);
   }
 
+  void _closeGlobalLoginModal() {
+    setState(() {
+      _showGlobalLoginModal = false;
+      _globalModalHoldingAuthFlow = false;
+      _globalModalInitialError = null;
+    });
+  }
+
   Component _buildGlobalLoginModalOverlay() {
     return div(
         classes: 'global-modal-overlay',
         attributes: const {
-          'style': 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.6); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);'
+          'style': 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; padding: 12px; box-sizing: border-box; background: rgba(0,0,0,0.6); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);'
         },
         [
           div(
-              classes: 'manila-envelope',
+              classes: 'manila-envelope global-modal-dialog',
               attributes: const {
-                'style': 'max-width: 400px; max-height: 600px; border-radius: 12px; overflow: hidden; position: relative;'
+                'role': 'dialog',
+                'aria-modal': 'true',
+                'aria-label': 'Sign in or create account',
+                'style': 'width: 100%; max-width: min(400px, calc(100vw - 24px)); max-height: 92vh; overflow-y: auto; border-radius: 12px; position: relative; box-sizing: border-box;'
               },
               [
                 // High-fidelity Floating Close Button
                 button(
                     classes: 'modal-close-btn',
                     attributes: const {
+                      'type': 'button',
+                      'aria-label': 'Close dialog',
                       'style': 'position: absolute; top: 12px; right: 12px; border: none; background: rgba(255,255,255,0.8); border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 16px; font-weight: bold; z-index: 200;'
                     },
                     events: {
-                      'click': (e) {
-                        setState(() {
-                          _showGlobalLoginModal = false;
-                          _globalModalHoldingAuthFlow = false;
-                          _globalModalInitialError = null;
-                        });
-                      }
+                      'click': (e) => _closeGlobalLoginModal(),
                     },
                     [Component.text('✕')]
                 ),
