@@ -527,12 +527,34 @@ void redirectFanzinePath(dynamic context, String shortCode) {
 
 /// Browser-specific preference saving using package:web.
 void saveLocalPreference(String key, String value) {
-  web.window.localStorage.setItem(key, value);
+  try {
+    web.window.localStorage.setItem(key, value);
+  } catch (_) {}
 }
 
 /// Browser-specific preference retrieval using package:web.
 String? getLocalPreference(String key) {
-  return web.window.localStorage.getItem(key);
+  try {
+    return web.window.localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Browser-specific sessionStorage write (guarded for Safari Private Mode).
+void setSessionPreference(String key, String value) {
+  try {
+    web.window.sessionStorage.setItem(key, value);
+  } catch (_) {}
+}
+
+/// Browser-specific sessionStorage read (guarded for Safari Private Mode).
+String? getSessionPreference(String key) {
+  try {
+    return web.window.sessionStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
 }
 
 /// Browser-specific implementation for opening windows safely.

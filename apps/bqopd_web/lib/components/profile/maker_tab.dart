@@ -254,9 +254,11 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
   }
 
   Future<String> _generateUniqueTempShortcode() async {
-    final String? email = component.authState?.user?.email;
-    final bool useVanity =
-        email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
+    bool useVanity = false;
+    try {
+      final claims = await getAuthClaims();
+      useVanity = claims['admin'] == true;
+    } catch (_) {}
 
     bool isUnique = false;
     String code = "";

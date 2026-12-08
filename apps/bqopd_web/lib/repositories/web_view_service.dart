@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:bqopd_core/bqopd_core.dart';
 import 'package:jaspr/jaspr.dart';
-import '../utils/web_firebase_interop.dart';
+import '../utils/web_utils.dart';
 
 /// Optional storage read/write hooks for session-level deduplication.
 /// Defaults to `window.sessionStorage` on the browser or in-memory cache on VM/tests.
@@ -110,9 +110,7 @@ class WebViewService implements IViewService {
   String? _readDefaultSessionStorage(String key) {
     if (!kIsWeb) return null;
     try {
-      // Uses localStorage fallback only if sessionStorage is unavailable;
-      // on web we read via JS interop or safe no-op if restricted.
-      return null;
+      return getSessionPreference(key);
     } catch (_) {
       return null;
     }
@@ -120,6 +118,9 @@ class WebViewService implements IViewService {
 
   void _writeDefaultSessionStorage(String key, String value) {
     if (!kIsWeb) return;
+    try {
+      setSessionPreference(key, value);
+    } catch (_) {}
   }
 
   @override

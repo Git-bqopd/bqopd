@@ -24,10 +24,14 @@ class _NewFanzineModalState extends State<NewFanzineModal> {
   // Checkbox state for layout preference
   bool _twoPageView = false;
 
-  bool _isVanityEligible(User? user) {
-    if (user == null || user.email == null) return false;
-    // Inlined check for vanity eligibility to bypass analyzer linking delays
-    return user.email!.trim().toLowerCase() == 'kevin@712liberty.com';
+  Future<bool> _isVanityEligible(User? user) async {
+    if (user == null) return false;
+    try {
+      final tokenResult = await user.getIdTokenResult();
+      return tokenResult.claims?['admin'] == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _handleSubmit() async {
@@ -52,7 +56,7 @@ class _NewFanzineModalState extends State<NewFanzineModal> {
     try {
       final String title = _titleController.text;
       final String editorId = currentUser.uid;
-      final bool useVanity = _isVanityEligible(currentUser);
+      final bool useVanity = await _isVanityEligible(currentUser);
 
       final newFanzineRef =
       FirebaseFirestore.instance.collection('fanzines').doc();

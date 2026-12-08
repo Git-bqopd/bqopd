@@ -1216,6 +1216,30 @@ window.fsAddDoc = function(path, dataStr) {
   });
 };
 
+window.fsBatchCommit = function(opsStr) {
+  var ops = JSON.parse(opsStr || '[]');
+  if (!Array.isArray(ops) || ops.length === 0) {
+    return Promise.resolve();
+  }
+  var batch = db.batch();
+  for (var i = 0; i < ops.length; i++) {
+    var item = ops[i];
+    if (!item || !item.path || !item.op) continue;
+    var ref = db.doc(item.path);
+    if (item.op === 'set') {
+      batch.set(ref, parseFirebaseOps(item.data || {}), {merge: !!item.merge});
+    } else if (item.op === 'update') {
+      batch.update(ref, parseFirebaseOps(item.data || {}));
+    } else if (item.op === 'delete') {
+      batch.delete(ref);
+    }
+  }
+  return batch.commit().catch(function(err) {
+    console.error("fsBatchCommit error:", err);
+    throw err;
+  });
+};
+
 window.fsQuery = function(path, field, op, valueJson, orderBy) {
   let q = db.collection(path);
   if (field && op && valueJson) {

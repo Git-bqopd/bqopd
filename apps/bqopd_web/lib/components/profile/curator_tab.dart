@@ -6,7 +6,6 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_shortcode_service.dart';
-import '../../repositories/repositories.dart';
 import '../editor/modals/confirm_modal.dart';
 import '../fanzine_thumbnail_card.dart';
 import 'curator_upload_helper.dart';
@@ -432,9 +431,7 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
     setState(() => _loadingWorks = true);
     try {
       final fanzineId = 'ingested_${DateTime.now().millisecondsSinceEpoch}';
-      final String? email = createAuthRepository().currentUser?.email;
-      final bool useVanity =
-          email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
+      final bool useVanity = await WebShortcodeService.isVanityEligible();
       final shortCode = await WebShortcodeService.reserveUniqueCode(
         isVanity: useVanity,
       ) ??

@@ -13,9 +13,7 @@ class WebUploadRepository implements IUploadRepository {
   @override
   Future<void> saveImageMetadata(Map<String, dynamic> data) async {
     final imageId = 'img_${DateTime.now().millisecondsSinceEpoch}';
-    final String? email = getCurrentUserEmail();
-    final bool useVanity =
-        email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
+    final bool useVanity = await WebShortcodeService.isVanityEligible();
     final String shortCode = await WebShortcodeService.reserveUniqueCode(
           isVanity: useVanity,
         ) ??

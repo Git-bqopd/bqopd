@@ -220,4 +220,88 @@ void main() {
       expect(bloc.state.errorMessage, isNull);
     });
   });
+
+  group('WebEngagementRepository atomic batching & concurrency locks', () {
+    setUp(() {
+      WebEngagementRepository.resetLocksForTesting();
+    });
+
+    test('toggleImageLike commits atomic batch and blocks concurrent double-taps', () async {
+      final List<List<dynamic>> committedBatches = [];
+      final repo = WebEngagementRepository(
+        currentUserIdProvider: () => 'u1',
+        getDocFn: (_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return jsonEncode({'exists': false});
+        },
+        batchCommitFn: (opsJson) async {
+          committedBatches.add(jsonDecode(opsJson) as List<dynamic>);
+        },
+      );
+
+      // Fire two concurrent taps while the first is still in flight
+      await Future.wait([
+        repo.toggleImageLike(imageId: 'img_1', fanzineId: 'fz_1', isCurrentlyLiked: false),
+        repo.toggleImageLike(imageId: 'img_1', fanzineId: 'fz_1', isCurrentlyLiked: false),
+      ]);
+
+      expect(committedBatches, hasLength(1));
+      final ops = committedBatches.first;
+      expect(ops, hasLength(2));
+      expect(ops[0]['op'], equals('update'));
+      expect(ops[0]['path'], equals('images/img_1'));
+      expect(ops[0]['data']['likeCount'], equals({'__op': 'increment', 'value': 1}));
+      expect(ops[1]['op'], equals('set'));
+      expect(ops[1]['path'], equals('Users/u1/activity/likes/images/img_1'));
+    });
+
+    test('toggleCommentLike commits atomic batch using server state', () async {
+      final List<List<dynamic>> committedBatches = [];
+      final repo = WebEngagementRepository(
+        currentUserIdProvider: () => 'u1',
+        getDocFn: (_) async => jsonEncode({'exists': true}),
+        batchCommitFn: (opsJson) async {
+          committedBatches.add(jsonDecode(opsJson) as List<dynamic>);
+        },
+      );
+
+      await repo.toggleCommentLike('cmt_1', true);
+
+      expect(committedBatches, hasLength(1));
+      final ops = committedBatches.first;
+      expect(ops, hasLength(2));
+      expect(ops[0]['op'], equals('update'));
+      expect(ops[0]['path'], equals('artifacts/bqopd/public/data/comments/cmt_1'));
+      expect(ops[0]['data']['likeCount'], equals({'__op': 'increment', 'value': -1}));
+      expect(ops[1]['op'], equals('delete'));
+      expect(ops[1]['path'], equals('Users/u1/activity/likes/comments/cmt_1'));
+    });
+
+    test('setFollowStatus batches all 4 ops and skips idempotent no-op', () async {
+      final List<List<dynamic>> committedBatches = [];
+      bool serverFollowing = false;
+
+      final repo = WebEngagementRepository(
+        currentUserIdProvider: () => 'u_me',
+        getDocFn: (_) async => jsonEncode({'exists': serverFollowing}),
+        batchCommitFn: (opsJson) async {
+          committedBatches.add(jsonDecode(opsJson) as List<dynamic>);
+        },
+      );
+
+      await repo.setFollowStatus('u_target', true);
+      expect(committedBatches, hasLength(1));
+      final followOps = committedBatches.first;
+      expect(followOps, hasLength(4));
+      expect(followOps[0]['path'], equals('profiles/u_me/following/u_target'));
+      expect(followOps[1]['path'], equals('profiles/u_target/followers/u_me'));
+      expect(followOps[2]['data']['followingCount'], equals({'__op': 'increment', 'value': 1}));
+      expect(followOps[3]['data']['followerCount'], equals({'__op': 'increment', 'value': 1}));
+
+      // If server edge already exists, follow=true becomes a safe no-op
+      serverFollowing = true;
+      await repo.setFollowStatus('u_target', true);
+      expect(committedBatches, hasLength(1));
+    });
+  });
 }

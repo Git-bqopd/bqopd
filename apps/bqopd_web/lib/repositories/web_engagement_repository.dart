@@ -5,25 +5,100 @@ import '../utils/firebase_mocks.dart';
 import '../utils/web_firebase_interop.dart';
 
 class WebEngagementRepository implements IEngagementRepository {
-  @override
-  Future<void> toggleImageLike({required String imageId, required String? fanzineId, required bool isCurrentlyLiked}) async {
-    final uid = getCurrentUserId();
-    if (uid == null || imageId.isEmpty) return;
+  static final Set<String> _inFlightImageLikes = <String>{};
+  static final Set<String> _inFlightCommentLikes = <String>{};
+  static final Set<String> _inFlightFollows = <String>{};
 
-    if (isCurrentlyLiked) {
-      await fsUpdateDoc('images/$imageId', jsonEncode({'likeCount': WebFieldValue.increment(-1)}));
-      await fsDeleteDoc('Users/$uid/activity/likes/images/$imageId');
-    } else {
-      await fsUpdateDoc('images/$imageId', jsonEncode({'likeCount': WebFieldValue.increment(1)}));
-      await fsSetDoc('Users/$uid/activity/likes/images/$imageId', jsonEncode({
-        'imageId': imageId, 'fanzineContext': fanzineId, 'likedAt': WebFieldValue.serverTimestamp()
-      }), true);
+  static void resetLocksForTesting() {
+    _inFlightImageLikes.clear();
+    _inFlightCommentLikes.clear();
+    _inFlightFollows.clear();
+  }
+
+  final String? Function() _currentUserIdProvider;
+  final Future<String> Function(String path) _getDocFn;
+  final Future<void> Function(String opsJson) _batchCommitFn;
+  final Future<String> Function(String path, String dataStr) _addDocFn;
+  final Future<void> Function(String path, String dataStr) _updateDocFn;
+  final Future<void> Function(String path) _deleteDocFn;
+
+  WebEngagementRepository({
+    String? Function()? currentUserIdProvider,
+    Future<String> Function(String path)? getDocFn,
+    Future<void> Function(String opsJson)? batchCommitFn,
+    Future<String> Function(String path, String dataStr)? addDocFn,
+    Future<void> Function(String path, String dataStr)? updateDocFn,
+    Future<void> Function(String path)? deleteDocFn,
+  })  : _currentUserIdProvider = currentUserIdProvider ?? getCurrentUserId,
+        _getDocFn = getDocFn ?? fsGetDoc,
+        _batchCommitFn = batchCommitFn ?? fsBatchCommit,
+        _addDocFn = addDocFn ?? fsAddDoc,
+        _updateDocFn = updateDocFn ?? fsUpdateDoc,
+        _deleteDocFn = deleteDocFn ?? fsDeleteDoc;
+
+  @override
+  Future<void> toggleImageLike({
+    required String imageId,
+    required String? fanzineId,
+    required bool isCurrentlyLiked,
+  }) async {
+    final uid = _currentUserIdProvider();
+    if (uid == null || uid.isEmpty || imageId.isEmpty) return;
+
+    final lockKey = '$uid:$imageId';
+    if (_inFlightImageLikes.contains(lockKey)) return;
+    _inFlightImageLikes.add(lockKey);
+
+    try {
+      final likeDocPath = 'Users/$uid/activity/likes/images/$imageId';
+      bool actualLiked = isCurrentlyLiked;
+      try {
+        final raw = await _getDocFn(likeDocPath);
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded.containsKey('exists')) {
+          actualLiked = decoded['exists'] == true;
+        }
+      } catch (_) {}
+
+      final ops = actualLiked
+          ? <Map<String, dynamic>>[
+              {
+                'op': 'update',
+                'path': 'images/$imageId',
+                'data': {'likeCount': WebFieldValue.increment(-1)},
+              },
+              {
+                'op': 'delete',
+                'path': likeDocPath,
+              },
+            ]
+          : <Map<String, dynamic>>[
+              {
+                'op': 'update',
+                'path': 'images/$imageId',
+                'data': {'likeCount': WebFieldValue.increment(1)},
+              },
+              {
+                'op': 'set',
+                'path': likeDocPath,
+                'merge': true,
+                'data': {
+                  'imageId': imageId,
+                  'fanzineContext': fanzineId,
+                  'likedAt': WebFieldValue.serverTimestamp(),
+                },
+              },
+            ];
+
+      await _batchCommitFn(jsonEncode(ops));
+    } finally {
+      _inFlightImageLikes.remove(lockKey);
     }
   }
 
   @override
   Stream<bool> isImageLiked(String imageId) {
-    final uid = getCurrentUserId();
+    final uid = _currentUserIdProvider();
     if (uid == null) return Stream.value(false);
     final controller = StreamController<bool>();
     final unsub = fsListenDoc('Users/$uid/activity/likes/images/$imageId', (String jsonStr) {
@@ -36,7 +111,7 @@ class WebEngagementRepository implements IEngagementRepository {
   @override
   Stream<List<Map<String, dynamic>>> watchImageComments(String imageId) {
     final controller = StreamController<List<Map<String, dynamic>>>();
-    final currentUid = getCurrentUserId() ?? '';
+    final currentUid = _currentUserIdProvider() ?? '';
     final unsub = fsListenCommentsForImage(imageId, currentUid, (String jsonStr) {
       try {
         final List decoded = jsonDecode(jsonStr) as List;
@@ -64,12 +139,12 @@ class WebEngagementRepository implements IEngagementRepository {
     String? username,
     String? replyToCommentId,
   }) async {
-    final uid = getCurrentUserId();
+    final uid = _currentUserIdProvider();
     if (uid == null || text.trim().isEmpty) return;
 
     final cleanReplyTo = (replyToCommentId ?? '').trim();
 
-    await fsAddDoc('artifacts/bqopd/public/data/comments', jsonEncode({
+    await _addDocFn('artifacts/bqopd/public/data/comments', jsonEncode({
       'contentId': imageId,
       'aboutImageId': imageId,
       'authorUid': uid,
@@ -89,35 +164,74 @@ class WebEngagementRepository implements IEngagementRepository {
     }));
 
     if (imageId.isNotEmpty) {
-      await fsUpdateDoc('images/$imageId', jsonEncode({'commentCount': WebFieldValue.increment(1)}));
+      await _updateDocFn('images/$imageId', jsonEncode({'commentCount': WebFieldValue.increment(1)}));
     }
   }
 
   @override
   Future<void> deleteComment(String commentId, String imageId) async {
-    await fsDeleteDoc('artifacts/bqopd/public/data/comments/$commentId');
+    await _deleteDocFn('artifacts/bqopd/public/data/comments/$commentId');
     if (imageId.isNotEmpty) {
-      await fsUpdateDoc('images/$imageId', jsonEncode({'commentCount': WebFieldValue.increment(-1)}));
+      await _updateDocFn('images/$imageId', jsonEncode({'commentCount': WebFieldValue.increment(-1)}));
     }
   }
 
   @override
   Future<void> toggleCommentLike(String commentId, bool isCurrentlyLiked) async {
-    final uid = getCurrentUserId();
-    if (uid == null) return;
+    final uid = _currentUserIdProvider();
+    if (uid == null || uid.isEmpty || commentId.isEmpty) return;
 
-    if (isCurrentlyLiked) {
-      await fsUpdateDoc('artifacts/bqopd/public/data/comments/$commentId', jsonEncode({'likeCount': WebFieldValue.increment(-1)}));
-      await fsDeleteDoc('Users/$uid/activity/likes/comments/$commentId');
-    } else {
-      await fsUpdateDoc('artifacts/bqopd/public/data/comments/$commentId', jsonEncode({'likeCount': WebFieldValue.increment(1)}));
-      await fsSetDoc('Users/$uid/activity/likes/comments/$commentId', jsonEncode({'likedAt': WebFieldValue.serverTimestamp()}), true);
+    final lockKey = '$uid:$commentId';
+    if (_inFlightCommentLikes.contains(lockKey)) return;
+    _inFlightCommentLikes.add(lockKey);
+
+    try {
+      final likeDocPath = 'Users/$uid/activity/likes/comments/$commentId';
+      bool actualLiked = isCurrentlyLiked;
+      try {
+        final raw = await _getDocFn(likeDocPath);
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded.containsKey('exists')) {
+          actualLiked = decoded['exists'] == true;
+        }
+      } catch (_) {}
+
+      final commentPath = 'artifacts/bqopd/public/data/comments/$commentId';
+      final ops = actualLiked
+          ? <Map<String, dynamic>>[
+              {
+                'op': 'update',
+                'path': commentPath,
+                'data': {'likeCount': WebFieldValue.increment(-1)},
+              },
+              {
+                'op': 'delete',
+                'path': likeDocPath,
+              },
+            ]
+          : <Map<String, dynamic>>[
+              {
+                'op': 'update',
+                'path': commentPath,
+                'data': {'likeCount': WebFieldValue.increment(1)},
+              },
+              {
+                'op': 'set',
+                'path': likeDocPath,
+                'merge': true,
+                'data': {'likedAt': WebFieldValue.serverTimestamp()},
+              },
+            ];
+
+      await _batchCommitFn(jsonEncode(ops));
+    } finally {
+      _inFlightCommentLikes.remove(lockKey);
     }
   }
 
   @override
   Stream<bool> isCommentLiked(String commentId) {
-    final uid = getCurrentUserId();
+    final uid = _currentUserIdProvider();
     if (uid == null) return Stream.value(false);
     final controller = StreamController<bool>();
     final unsub = fsListenDoc('Users/$uid/activity/likes/comments/$commentId', (String jsonStr) {
@@ -129,7 +243,7 @@ class WebEngagementRepository implements IEngagementRepository {
 
   @override
   Stream<bool> isFollowing(String targetUid) {
-    final uid = getCurrentUserId();
+    final uid = _currentUserIdProvider();
     if (uid == null) return Stream.value(false);
     final controller = StreamController<bool>();
     final unsub = fsListenDoc('profiles/$uid/following/$targetUid', (String jsonStr) {
@@ -141,19 +255,82 @@ class WebEngagementRepository implements IEngagementRepository {
 
   @override
   Future<void> setFollowStatus(String targetUid, bool follow) async {
-    final uid = getCurrentUserId();
-    if (uid == null || uid == targetUid) return;
+    final uid = _currentUserIdProvider();
+    if (uid == null || uid.isEmpty || targetUid.isEmpty || uid == targetUid) {
+      return;
+    }
 
-    if (follow) {
-      await fsSetDoc('profiles/$uid/following/$targetUid', jsonEncode({'followedAt': WebFieldValue.serverTimestamp()}), true);
-      await fsSetDoc('profiles/$targetUid/followers/$uid', jsonEncode({'followerAt': WebFieldValue.serverTimestamp()}), true);
-      await fsUpdateDoc('profiles/$uid', jsonEncode({'followingCount': WebFieldValue.increment(1)}));
-      await fsUpdateDoc('profiles/$targetUid', jsonEncode({'followerCount': WebFieldValue.increment(1)}));
-    } else {
-      await fsDeleteDoc('profiles/$uid/following/$targetUid');
-      await fsDeleteDoc('profiles/$targetUid/followers/$uid');
-      await fsUpdateDoc('profiles/$uid', jsonEncode({'followingCount': WebFieldValue.increment(-1)}));
-      await fsUpdateDoc('profiles/$targetUid', jsonEncode({'followerCount': WebFieldValue.increment(-1)}));
+    final lockKey = '$uid:$targetUid';
+    if (_inFlightFollows.contains(lockKey)) return;
+    _inFlightFollows.add(lockKey);
+
+    try {
+      final followingPath = 'profiles/$uid/following/$targetUid';
+      final followerPath = 'profiles/$targetUid/followers/$uid';
+
+      bool alreadyFollowing = !follow;
+      try {
+        final raw = await _getDocFn(followingPath);
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded.containsKey('exists')) {
+          alreadyFollowing = decoded['exists'] == true;
+        }
+      } catch (_) {}
+
+      // Idempotency guard: if server edge state already matches desired state, skip batch
+      if (alreadyFollowing == follow) {
+        return;
+      }
+
+      final ops = follow
+          ? <Map<String, dynamic>>[
+              {
+                'op': 'set',
+                'path': followingPath,
+                'merge': true,
+                'data': {'followedAt': WebFieldValue.serverTimestamp()},
+              },
+              {
+                'op': 'set',
+                'path': followerPath,
+                'merge': true,
+                'data': {'followerAt': WebFieldValue.serverTimestamp()},
+              },
+              {
+                'op': 'update',
+                'path': 'profiles/$uid',
+                'data': {'followingCount': WebFieldValue.increment(1)},
+              },
+              {
+                'op': 'update',
+                'path': 'profiles/$targetUid',
+                'data': {'followerCount': WebFieldValue.increment(1)},
+              },
+            ]
+          : <Map<String, dynamic>>[
+              {
+                'op': 'delete',
+                'path': followingPath,
+              },
+              {
+                'op': 'delete',
+                'path': followerPath,
+              },
+              {
+                'op': 'update',
+                'path': 'profiles/$uid',
+                'data': {'followingCount': WebFieldValue.increment(-1)},
+              },
+              {
+                'op': 'update',
+                'path': 'profiles/$targetUid',
+                'data': {'followerCount': WebFieldValue.increment(-1)},
+              },
+            ];
+
+      await _batchCommitFn(jsonEncode(ops));
+    } finally {
+      _inFlightFollows.remove(lockKey);
     }
   }
 }

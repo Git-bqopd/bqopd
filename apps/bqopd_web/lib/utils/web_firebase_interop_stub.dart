@@ -204,6 +204,8 @@ Future<void> fsDeleteDoc(String path) async {}
 
 Future<String> fsAddDoc(String path, String dataStr) async => '';
 
+Future<void> fsBatchCommit(String opsStr) async {}
+
 Future<String> stUpload(
     String path,
     List<int> bytes,

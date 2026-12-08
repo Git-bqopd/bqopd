@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
-import '../../repositories/repositories.dart';
 import '../../utils/publisher_capacity_helper.dart';
 import '../../utils/publisher_compiler.dart';
 import '../../utils/unsaved_fanzine_registry.dart';
@@ -918,9 +917,7 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
         final downloadUrl = await stUpload(path, bytes, uploadMime);
         final String imageId = 'img_$nowMs';
 
-        final String? email = createAuthRepository().currentUser?.email;
-        final bool useVanity =
-            email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
+        final bool useVanity = await WebShortcodeService.isVanityEligible();
         final String shortCode = await WebShortcodeService.reserveUniqueCode(
               isVanity: useVanity,
             ) ??

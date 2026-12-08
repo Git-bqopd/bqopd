@@ -1773,6 +1773,12 @@ Future<String> fsAddDoc(String path, String dataStr) async {
   return (jsRes as JSString).toDart;
 }
 
+@JS('fsBatchCommit')
+external JSPromise _fsBatchCommit(JSString opsStr);
+Future<void> fsBatchCommit(String opsStr) async {
+  await _fsBatchCommit(opsStr.toJS).toDart;
+}
+
 @JS('stUpload')
 external JSPromise _stUpload(
     JSString path,

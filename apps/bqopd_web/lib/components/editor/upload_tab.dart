@@ -252,8 +252,7 @@ class _UploadTabState extends State<UploadTab> {
           final downloadUrl = await stUpload(path, bytes, uploadMime);
         final imageId = 'img_${DateTime.now().millisecondsSinceEpoch}';
 
-        final String? email = createAuthRepository().currentUser?.email;
-        final bool useVanity = email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
+        final bool useVanity = await WebShortcodeService.isVanityEligible();
         final shortCode = await WebShortcodeService.reserveUniqueCode(
           isVanity: useVanity,
         ) ?? imageId.substring(imageId.length - 7).toUpperCase();

@@ -196,7 +196,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 ---
 
-### [ ] Step 9 — Replace Hardcoded Personal Email (`kevin@712liberty.com`) with an Auth Claim
+### [x] Step 9 — Replace Hardcoded Personal Email (`kevin@712liberty.com`) with an Auth Claim
 - **Dependency:** Independent
 - **Where:**
   - `apps/bqopd_web/lib/repositories/web_upload_repository.dart:18`
@@ -216,7 +216,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 ## Priority 2 — Reliability, SEO & UX Polish
 
-### [ ] Step 10 — Fix `WebViewService` Session Deduplication & Remove Client Full-Collection Comment Scan
+### [x] Step 10 — Fix `WebViewService` Session Deduplication & Remove Client Full-Collection Comment Scan
 - **Dependency:** Independent
 - **Where:** `apps/bqopd_web/lib/repositories/web_view_service.dart` (lines 114–126), `apps/bqopd_web/lib/services/address_radius_letters.dart` (line 545)
 - **Current issues:**
@@ -228,7 +228,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 ---
 
-### [ ] Step 11 — Guard Direct `/editor/:fanzineId` & Make Likes/Follows Atomic *(Emulator Hook Done)*
+### [x] Step 11 — Guard Direct `/editor/:fanzineId` & Make Likes/Follows Atomic *(Emulator Hook Done)*
 - **Dependency:** Independent
 - **Where:**
   - `apps/bqopd_web/lib/pages/fanzine_reader_page.dart`
@@ -239,9 +239,9 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
   2. `WebEngagementRepository.toggleImageLike`, `toggleCommentLike`, and `setFollowStatus` run 2–4 separate non-atomic writes without an in-flight lock—rapid double-clicks or partial failures permanently drift `likeCount`, `followerCount`, and `followingCount`.
   3. ~~*(Local dev DX)* In `firebase_init.js`, lazy-loaded `ensureFirebaseStorage()` and `ensureFirebaseFunctions()` did not attach `.useEmulator(...)` when `window.__bqopdEmulatorsConnected` was true.~~
 - **What to do:**
-  1. `[ ]` Verify owner/editor/curator/staff permissions inside `FanzineReaderPage` when `isEditingMode == true` and downgrade unauthorized visitors to `ToolScope.reader`.
-  2. `[ ]` Wrap like/follow mutations in a Firestore write batch (`db.batch()`) and guard against concurrent duplicate taps per target ID.
-  3. `[x]` Apply `.useEmulator(...)` inside `ensureFirebaseStorage()` and `ensureFirebaseFunctions()` when `window.__bqopdEmulatorsConnected` is set *(verified in `6d5bf5d` / `firebase_init.js`)*.
+  1. [x] Verify owner/editor/curator/staff permissions inside `FanzineReaderPage` when `isEditingMode == true` and downgrade unauthorized visitors to `ToolScope.reader`.
+  2. [x] Wrap like/follow mutations in a Firestore write batch (`db.batch()`) and guard against concurrent duplicate taps per target ID.
+  3. [x] Apply `.useEmulator(...)` inside `ensureFirebaseStorage()` and `ensureFirebaseFunctions()` when `window.__bqopdEmulatorsConnected` is set *(verified in `6d5bf5d` / `firebase_init.js`)*.
 
 ---
 

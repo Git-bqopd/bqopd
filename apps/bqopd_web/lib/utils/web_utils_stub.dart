@@ -90,6 +90,14 @@ void saveLocalPreference(String key, String value) {
 /// Platform-safe stub for retrieving a local preference.
 String? getLocalPreference(String key) => null;
 
+/// Platform-safe stub for saving a session preference.
+void setSessionPreference(String key, String value) {
+  // No-op on the server
+}
+
+/// Platform-safe stub for retrieving a session preference.
+String? getSessionPreference(String key) => null;
+
 /// Server VM stub for opening URL links.
 void openWindow(String url, String target) {
   // No-op on the server

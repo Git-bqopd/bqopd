@@ -5,6 +5,17 @@ import 'web_firebase_interop.dart';
 /// Client-side Web service for shortcode validation and registration.
 /// Fully compatible with both server-side SSR stubs and client-side JS interop.
 class WebShortcodeService {
+  /// Returns `true` when the active Firebase Auth user holds the `admin`
+  /// custom claim (eligible for vanity shortcodes).
+  static Future<bool> isVanityEligible() async {
+    try {
+      final claims = await getAuthClaims();
+      return claims['admin'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Generates a unique shortcode that does not collide with `shortcodes` or
   /// `usernames`, without writing to Firestore yet.
   /// Call [registerShortcode] after the target `fanzines` or `images` document

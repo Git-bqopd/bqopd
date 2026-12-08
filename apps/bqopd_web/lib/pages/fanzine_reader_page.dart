@@ -5,6 +5,7 @@ import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/unsaved_fanzine_registry.dart';
+import '../repositories/repositories.dart';
 import '../components/fanzine_header.dart';
 import '../components/fanzine_reader.dart';
 import '../components/fanzine_editor.dart';
@@ -18,6 +19,75 @@ import '../utils/web_utils.dart';
 /// and responsive layout delegation. Preserves pre-baked static HTML across
 /// page structures for instant zero-latency reading.
 class FanzineReaderPage extends StatefulComponent {
+  /// Resolves whether [viewerUid] / [viewerAccount] is authorized to open the
+  /// editor or curator workspace for [fanzineData]. Unauthorized visitors are
+  /// downgraded to [ToolScope.reader].
+  static bool canViewerEditFanzine({
+    required String fanzineId,
+    required Map<String, dynamic> fanzineData,
+    required String? viewerUid,
+    UserAccount? viewerAccount,
+    bool isUnsavedTemp = false,
+  }) {
+    if (fanzineId.startsWith('ugc_')) return false;
+    if (isUnsavedTemp) return true;
+    final cleanUid = viewerUid?.trim() ?? '';
+    if (cleanUid.isEmpty) return false;
+
+    final ownerId = (fanzineData['ownerId'] ?? '').toString();
+    final editorId = (fanzineData['editorId'] ?? '').toString();
+    final editors = (fanzineData['editors'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        const <String>[];
+    final curators = (fanzineData['curators'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        const <String>[];
+
+    final bool isMember = cleanUid == ownerId ||
+        cleanUid == editorId ||
+        editors.contains(cleanUid) ||
+        curators.contains(cleanUid);
+    final bool isStaff = viewerAccount != null &&
+        (viewerAccount.isAdmin ||
+            viewerAccount.isModerator ||
+            viewerAccount.isCuratorRole ||
+            viewerAccount.isCurator);
+    return isMember || isStaff;
+  }
+
+  /// Resolves the authorized [ToolScope], downgrading direct `/editor/:id`
+  /// navigation by guests or non-owners to [ToolScope.reader].
+  static ToolScope resolveAuthorizedToolScope({
+    required String fanzineId,
+    required Map<String, dynamic> fanzineData,
+    required bool isEditingMode,
+    required ToolScope? requestedScope,
+    required String? viewerUid,
+    UserAccount? viewerAccount,
+    bool isUnsavedTemp = false,
+  }) {
+    final String fanzineType = (fanzineData['type'] ?? 'ingested').toString();
+    final ToolScope desiredScope = requestedScope ??
+        (isEditingMode
+            ? (fanzineType == 'folio' || fanzineType == 'calendar'
+                ? ToolScope.editor
+                : ToolScope.curator)
+            : ToolScope.reader);
+    if (desiredScope == ToolScope.reader) {
+      return ToolScope.reader;
+    }
+    final bool canEdit = canViewerEditFanzine(
+      fanzineId: fanzineId,
+      fanzineData: fanzineData,
+      viewerUid: viewerUid,
+      viewerAccount: viewerAccount,
+      isUnsavedTemp: isUnsavedTemp,
+    );
+    return canEdit ? desiredScope : ToolScope.reader;
+  }
+
   final String fanzineId;
   final int? initialPageNumber;
   final Map<String, dynamic>? preloadedFanzine;
@@ -58,6 +128,9 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
   dynamic _fanzineUnsub;
   dynamic _pagesUnsub;
   bool? _overriddenTwoPage;
+  UserAccount? _viewerAccount;
+  String? _checkedUid;
+  StreamSubscription<UserAccount?>? _viewerAccountSub;
 
   /// Seeds `_imageStats` with page-level content fields (`text`, `youtubeId`, `isGame`, `isIndiciaPage`)
   /// so first-paint toolbar button visibility (`Text`, `Entities`, `YouTube`, `Terminal`)
@@ -155,6 +228,39 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
       _listenToPagesDoc();
     }
     _setupLikesPipeline();
+    _listenToViewerAccount();
+  }
+
+  @override
+  void didUpdateComponent(FanzineReaderPage oldComponent) {
+    super.didUpdateComponent(oldComponent);
+    if (!kIsWeb) return;
+    if (oldComponent.authState?.user?.uid != component.authState?.user?.uid ||
+        oldComponent.authState?.status != component.authState?.status) {
+      _listenToViewerAccount();
+    }
+  }
+
+  void _listenToViewerAccount() {
+    if (!kIsWeb) return;
+    final uid = component.authState?.user?.uid ?? getCurrentUserId();
+    if (uid == null || uid.isEmpty) {
+      _viewerAccountSub?.cancel();
+      _viewerAccountSub = null;
+      _checkedUid = null;
+      if (mounted && _viewerAccount != null) {
+        setState(() => _viewerAccount = null);
+      }
+      return;
+    }
+    if (uid == _checkedUid && _viewerAccountSub != null) return;
+    _viewerAccountSub?.cancel();
+    _checkedUid = uid;
+    _viewerAccountSub = createUserRepository().watchUserAccount(uid).listen((account) {
+      if (mounted) {
+        setState(() => _viewerAccount = account);
+      }
+    });
   }
 
   void _setupLikesPipeline() {
@@ -162,6 +268,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
       _listenToUserLikes();
       onAuthStateChangedListener((uid, email) {
         _listenToUserLikes();
+        _listenToViewerAccount();
       });
     }
   }
@@ -354,6 +461,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
 
   @override
   void dispose() {
+    _viewerAccountSub?.cancel();
     _cancelSubscription(_likesUnsub);
     _cancelSubscription(_fanzineUnsub);
     _cancelSubscription(_pagesUnsub);
@@ -642,12 +750,53 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
     }
     final String fanzineType = _fanzine!['type'] ?? 'ingested';
     final String? shortCode = _fanzine!['shortCode'];
-    final ToolScope effectiveScope = component.activeScope ??
-        (component.isEditingMode
-            ? (fanzineType == 'folio' || fanzineType == 'calendar'
-            ? ToolScope.editor
-            : ToolScope.curator)
-            : ToolScope.reader);
+    final String? viewerUid = component.authState?.user?.uid ?? getCurrentUserId();
+    final bool isUnsavedTemp =
+        UnsavedFanzineRegistry.fanzines.containsKey(component.fanzineId);
+    final bool isDraft =
+        _fanzine!['isLive'] != true && _fanzine!['status'] != 'live';
+    final bool canEdit = FanzineReaderPage.canViewerEditFanzine(
+      fanzineId: component.fanzineId,
+      fanzineData: _fanzine!,
+      viewerUid: viewerUid,
+      viewerAccount: _viewerAccount,
+      isUnsavedTemp: isUnsavedTemp,
+    );
+
+    if (isDraft && !canEdit && !isUnsavedTemp && !component.fanzineId.startsWith('ugc_')) {
+      return div(
+        classes: 'flex flex-col items-center justify-center w-full px-4 text-center bg-gray-50',
+        attributes: const {'style': 'min-height: 100vh;'},
+        [
+          headComponent,
+          div(
+            classes: 'max-w-md w-full bg-white border border-gray-200 rounded-xl p-8 shadow-sm flex flex-col items-center',
+            [
+              div(classes: 'text-5xl mb-4', [Component.text('🔒')]),
+              h3(classes: 'text-xl font-bold text-gray-800 mb-2', [Component.text('This Fanzine is Private')]),
+              p(classes: 'text-gray-500 mb-6 text-sm', [
+                Component.text('The editor or curator has set this fanzine visibility to hidden. Only creators with management access can view it.')
+              ]),
+              a(
+                href: '/',
+                classes: 'inline-flex items-center justify-center px-5 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow transition duration-200',
+                [Component.text('Return Home')],
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
+    final ToolScope effectiveScope = FanzineReaderPage.resolveAuthorizedToolScope(
+      fanzineId: component.fanzineId,
+      fanzineData: _fanzine!,
+      isEditingMode: component.isEditingMode,
+      requestedScope: component.activeScope,
+      viewerUid: viewerUid,
+      viewerAccount: _viewerAccount,
+      isUnsavedTemp: isUnsavedTemp,
+    );
 
     final Component listHeader;
     if (effectiveScope == ToolScope.curator) {
