@@ -281,9 +281,9 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 - **Dependency:** Independent
 - **Where:** GCP Console + `cloudbuild.yaml`
 - **What to do:**
-  1. Set GCP Billing Budgets & email alerts (e.g., $15 / $50 / $100).
-  2. Set daily/per-minute quotas in GCP Console on Maps Geocoding API, Maps Static API, and Places API.
-  3. Add explicit `--max-instances` (e.g. `10`), `--concurrency` (e.g. `80`), `--memory`, and `--timeout` flags to `cloudbuild.yaml` (and decide whether `--min-instances 1` is worth the baseline cost during soft launch).
+  1. [ ] Set GCP Billing Budgets & email alerts (e.g., $15 / $50 / $100).
+  2. [ ] Set daily/per-minute quotas in GCP Console on Maps Geocoding API, Maps Static API, and Places API.
+  3. [x] Add explicit `--max-instances` (`10`), `--concurrency` (`80`), `--memory` (`512Mi`), `--cpu` (`1`), and `--timeout` (`60s`) flags to `cloudbuild.yaml` (override `_MIN_INSTANCES=0` if you prefer scale-to-zero over 1 warm instance during soft launch).
 
 #### Carry-Over 3 — Enforce Firebase App Check on Backends *(2-Step Chain — from v1 Step 9B + SSR Prerequisite)*
 

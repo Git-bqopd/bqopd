@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:jaspr_router/jaspr_router.dart';
@@ -8,7 +9,6 @@ import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
 import '../../services/profile_search_service.dart';
 import '../editor/modals/confirm_modal.dart';
-import './account_security_panel.dart';
 import './settings_social_buttons_page.dart';
 
 /// Unified utility to normalize handles consistently across settings, curator, and entities directory.
@@ -104,6 +104,17 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   bool get _isViewerModerator => component.viewerAccount?.isModerator ?? false;
   bool get _isModOrAdmin => _isViewerAdmin || _isViewerModerator;
 
+  List<Map<String, dynamic>> get _visibleManagedProfiles {
+    if (_isViewerAdmin) return _managedProfiles;
+    return _managedProfiles
+        .where((p) =>
+            p['isManaged'] == true && p['createdFromBusiness'] == true)
+        .toList();
+  }
+
+  bool get _canSeeManagedProfilesTab =>
+      _isViewerAdmin || _visibleManagedProfiles.isNotEmpty;
+
   @override
   void initState() {
     super.initState();
@@ -130,24 +141,22 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   void _resolveActiveSubTab() {
     final String subName = (component.initialSubTabName ?? '').trim().toLowerCase();
     if (!_isModOrAdmin) {
-      if ((subName == 'account' || subName == 'security' || component.initialSubTab == 4) &&
-          component.isMe) {
-        _activeSubTab = 4;
-      } else {
-        _activeSubTab = 1;
-      }
+      _activeSubTab = 1;
       return;
     }
+
+    final int defaultModOrAdminTab =
+        _isViewerAdmin ? (component.initialSubTab == 4 ? 1 : component.initialSubTab) : 2;
 
     if (subName.isNotEmpty) {
       switch (subName) {
         case 'shortcodes':
-          _activeSubTab = _isViewerAdmin ? 0 : 1;
+          _activeSubTab = _isViewerAdmin ? 0 : defaultModOrAdminTab;
           break;
         case 'managed_profiles':
         case 'managed-profiles':
         case 'managed':
-          _activeSubTab = 1;
+          _activeSubTab = _canSeeManagedProfilesTab ? 1 : defaultModOrAdminTab;
           break;
         case 'permissions':
         case 'users':
@@ -156,21 +165,17 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         case 'social_buttons':
         case 'social-buttons':
         case 'socials':
-          _activeSubTab = _isViewerAdmin ? 3 : 1;
-          break;
-        case 'account':
-        case 'security':
-          _activeSubTab = component.isMe ? 4 : 1;
+          _activeSubTab = _isViewerAdmin ? 3 : defaultModOrAdminTab;
           break;
         case 'reports':
         case 'moderation':
           _activeSubTab = 5;
           break;
         default:
-          _activeSubTab = _isViewerAdmin ? component.initialSubTab : 1;
+          _activeSubTab = defaultModOrAdminTab;
       }
     } else {
-      _activeSubTab = _isViewerAdmin ? component.initialSubTab : 1;
+      _activeSubTab = defaultModOrAdminTab;
     }
   }
 
@@ -186,15 +191,13 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         return 'social_buttons';
       case 5:
         return 'reports';
-      case 4:
       default:
-        return 'account';
+        return 'managed_profiles';
     }
   }
 
   void _selectSubTab(int index) {
-    final bool allowed = (index == 1) ||
-        (index == 4 && component.isMe) ||
+    final bool allowed = (index == 1 && _canSeeManagedProfilesTab) ||
         (index == 2 && _isModOrAdmin) ||
         (index == 5 && _isModOrAdmin) ||
         ((index == 0 || index == 3) && _isViewerAdmin);
@@ -305,6 +308,15 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
           if (mounted) {
             setState(() {
               _managedProfiles = profiles;
+              if (!_isViewerAdmin &&
+                  _activeSubTab == 1 &&
+                  _visibleManagedProfiles.isEmpty &&
+                  _isViewerModerator) {
+                _activeSubTab = 2;
+                if (_pagedUsers.isEmpty && !_loadingUsers) {
+                  _loadUsersPage(pageIndex: 0);
+                }
+              }
             });
           }
         } catch (e) {
@@ -462,7 +474,14 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
     }
   }
 
+  String _randomSuffix([int length = 5]) {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    final rng = Random.secure();
+    return List.generate(length, (_) => chars[rng.nextInt(chars.length)]).join();
+  }
+
   Future<void> _createManagedProfile() async {
+    if (!_isViewerAdmin) return;
     final String cleanDisplayName = _newManagedDisplayName.trim();
     final String baseHandle = HandleValidator.normalize(
       _newManagedUsername.replaceAll(' ', '-'),
@@ -502,7 +521,8 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         throw Exception('Username @$baseHandle is already taken.');
       }
 
-      final String uniqueId = 'managed_${DateTime.now().millisecondsSinceEpoch}';
+      final String uniqueId =
+          'managed_${DateTime.now().millisecondsSinceEpoch}_${_randomSuffix()}';
       final publicData = {
         'uid': uniqueId,
         'username': baseHandle,
@@ -518,18 +538,35 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         'followingCount': 0,
         'updatedAt': WebFieldValue.serverTimestamp()
       };
-      await fsSetDoc('profiles/$uniqueId', jsonEncode(publicData), true);
-      await fsSetDoc('usernames/$baseHandle', jsonEncode({
-        'uid': uniqueId,
-        'isManaged': true,
-        'createdAt': WebFieldValue.serverTimestamp()
-      }), true);
-      await fsSetDoc('shortcodes/${baseHandle.toUpperCase()}', jsonEncode({
-        'type': 'user',
-        'contentId': uniqueId,
-        'displayCode': baseHandle,
-        'createdAt': WebFieldValue.serverTimestamp()
-      }), true);
+      await fsBatchCommit(jsonEncode([
+        {
+          'op': 'set',
+          'path': 'profiles/$uniqueId',
+          'data': publicData,
+          'merge': true,
+        },
+        {
+          'op': 'set',
+          'path': 'usernames/$baseHandle',
+          'data': {
+            'uid': uniqueId,
+            'isManaged': true,
+            'createdAt': WebFieldValue.serverTimestamp(),
+          },
+          'merge': true,
+        },
+        {
+          'op': 'set',
+          'path': 'shortcodes/${baseHandle.toUpperCase()}',
+          'data': {
+            'type': 'user',
+            'contentId': uniqueId,
+            'displayCode': baseHandle,
+            'createdAt': WebFieldValue.serverTimestamp(),
+          },
+          'merge': true,
+        },
+      ]));
       if (!mounted) return;
       setState(() {
         _newManagedDisplayName = '';
@@ -551,7 +588,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   }
 
   Future<void> _deleteManagedProfile(String id, String username) async {
-    if (!mounted) return;
+    if (!mounted || !_isViewerAdmin) return;
     setState(() {
       _managedProfileFeedback = "Deleting managed profile @$username...";
       _isManagedProfileError = false;
@@ -724,80 +761,96 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   }
 
   Component _buildManagedProfilesSettingsView() {
+    final visibleProfiles = _visibleManagedProfiles;
     return div(
       [
-        div(
-          [
-            h3([Component.text("Create Managed Identity (Human or Estate)")], classes: 'font-bold text-sm text-black', attributes: const {'style': 'margin-top: 0;'}),
-            p([Component.text("Initialize dedicated gallery portfolios representing historical creators or archives you manage.")], classes: 'text-xs text-gray italic mb-2', attributes: const {'style': 'margin: 0 0 8px 0;'}),
-            div(
-              classes: 'flex-col gap-3 w-full',
-              attributes: const {'style': 'display: flex; flex-direction: column; gap: 12px; width: 100%; box-sizing: border-box;'},
-              [
-                div([
-                  span(
-                    [Component.text('Display Name')],
-                    classes: 'text-xs font-bold text-gray-600 block mb-1',
-                  ),
-                  input(
-                    key: ValueKey('new-managed-display-name-$_managedFormResetVersion'),
-                    attributes: {
-                      'type': 'text',
-                      'placeholder': 'Jane Doe',
-                      'value': _newManagedDisplayName,
-                      'style': 'margin-bottom: 0; background: white;',
-                    },
-                    events: {
-                      'input': (e) => setState(() => _newManagedDisplayName = getInputValue(e)),
-                    },
-                  ),
-                ]),
-                div([
-                  span(
-                    [Component.text('Username / Handle')],
-                    classes: 'text-xs font-bold text-gray-600 block mb-1',
-                  ),
-                  input(
-                    key: ValueKey('new-managed-username-$_managedFormResetVersion'),
-                    attributes: {
-                      'type': 'text',
-                      'placeholder': 'janedoe',
-                      'value': _newManagedUsername,
-                      'style': 'margin-bottom: 0; background: white;',
-                    },
-                    events: {
-                      'input': (e) => setState(() => _newManagedUsername = getInputValue(e)),
-                    },
-                  ),
-                ]),
-              ],
-            ),
-            if (_managedProfileFeedback != null)
-              p([Component.text(_managedProfileFeedback!)], attributes: {
-                'style': 'font-size: 12px; font-weight: bold; margin: 4px 0; color: ${_isManagedProfileError ? "#ef4444" : "#16a34a"}'
-              }),
-            button(
-              [Component.text(_isCreatingManagedProfile ? "initializing..." : "create profile")],
-              classes: 'btn-primary nav-pill',
-              attributes: _isCreatingManagedProfile
-                  ? const {'disabled': 'true', 'style': 'height: 36px; display: inline-flex; align-items: center; justify-content: center; width: 180px;'}
-                  : const {'style': 'height: 36px; display: inline-flex; align-items: center; justify-content: center; width: 180px; background-color: #6750A4; color: white; border-radius: 18px; border: none; font-weight: bold; cursor: pointer;'},
-              events: {'click': (e) => _createManagedProfile()},
-            )
-          ],
-          attributes: const {'style': 'border: 1px dashed #ccc; padding: 20px; border-radius: 8px; background-color: #fcfcfc; display: flex; flex-direction: column; gap: 12px; width: 100%; box-sizing: border-box;'},
-        ),
-        if (_managedProfiles.isNotEmpty) ...[
-          div([], attributes: const {'style': 'height: 24px;'}),
-          h3([Component.text("PROFILES CURRENTLY UNDER YOUR MANAGEMENT")], classes: 'font-bold text-xs text-gray mt-4', attributes: const {'style': 'margin-top: 0; margin-bottom: 8px;'}),
+        if (_isViewerAdmin)
           div(
             [
-              for (var p in _managedProfiles)
+              h3([Component.text("Create Managed Identity (Human or Estate)")], classes: 'font-bold text-sm text-black', attributes: const {'style': 'margin-top: 0;'}),
+              p([Component.text("Initialize dedicated gallery portfolios representing historical creators or archives you manage.")], classes: 'text-xs text-gray italic mb-2', attributes: const {'style': 'margin: 0 0 8px 0;'}),
+              div(
+                classes: 'flex-col gap-3 w-full',
+                attributes: const {'style': 'display: flex; flex-direction: column; gap: 12px; width: 100%; box-sizing: border-box;'},
+                [
+                  div([
+                    span(
+                      [Component.text('Display Name')],
+                      classes: 'text-xs font-bold text-gray-600 block mb-1',
+                    ),
+                    input(
+                      key: ValueKey('new-managed-display-name-$_managedFormResetVersion'),
+                      attributes: {
+                        'type': 'text',
+                        'placeholder': 'Jane Doe',
+                        'value': _newManagedDisplayName,
+                        'style': 'margin-bottom: 0; background: white;',
+                      },
+                      events: {
+                        'input': (e) => setState(() => _newManagedDisplayName = getInputValue(e)),
+                      },
+                    ),
+                  ]),
+                  div([
+                    span(
+                      [Component.text('Username / Handle')],
+                      classes: 'text-xs font-bold text-gray-600 block mb-1',
+                    ),
+                    input(
+                      key: ValueKey('new-managed-username-$_managedFormResetVersion'),
+                      attributes: {
+                        'type': 'text',
+                        'placeholder': 'janedoe',
+                        'value': _newManagedUsername,
+                        'style': 'margin-bottom: 0; background: white;',
+                      },
+                      events: {
+                        'input': (e) => setState(() => _newManagedUsername = getInputValue(e)),
+                      },
+                    ),
+                  ]),
+                ],
+              ),
+              if (_managedProfileFeedback != null)
+                p([Component.text(_managedProfileFeedback!)], attributes: {
+                  'style': 'font-size: 12px; font-weight: bold; margin: 4px 0; color: ${_isManagedProfileError ? "#ef4444" : "#16a34a"}'
+                }),
+              button(
+                [Component.text(_isCreatingManagedProfile ? "initializing..." : "create profile")],
+                classes: 'btn-primary nav-pill',
+                attributes: _isCreatingManagedProfile
+                    ? const {'disabled': 'true', 'style': 'height: 36px; display: inline-flex; align-items: center; justify-content: center; width: 180px;'}
+                    : const {'style': 'height: 36px; display: inline-flex; align-items: center; justify-content: center; width: 180px; background-color: #6750A4; color: white; border-radius: 18px; border: none; font-weight: bold; cursor: pointer;'},
+                events: {'click': (e) => _createManagedProfile()},
+              )
+            ],
+            attributes: const {'style': 'border: 1px dashed #ccc; padding: 20px; border-radius: 8px; background-color: #fcfcfc; display: flex; flex-direction: column; gap: 12px; width: 100%; box-sizing: border-box;'},
+          ),
+        if (visibleProfiles.isNotEmpty) ...[
+          if (_isViewerAdmin)
+            div([], attributes: const {'style': 'height: 24px;'}),
+          h3(
+            [
+              Component.text(_isViewerAdmin
+                  ? "PROFILES CURRENTLY UNDER YOUR MANAGEMENT"
+                  : "BUSINESS MANAGED PROFILE")
+            ],
+            classes: 'font-bold text-xs text-gray mt-4',
+            attributes: const {'style': 'margin-top: 0; margin-bottom: 8px;'},
+          ),
+          div(
+            [
+              for (var p in visibleProfiles)
                 _buildManagedProfileCard(p)
             ],
             attributes: const {'style': 'display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; width: 100%; box-sizing: border-box;'},
           )
-        ]
+        ] else if (!_isViewerAdmin)
+          p(
+            [Component.text("No business managed profile created yet.")],
+            classes: 'text-sm text-gray italic',
+            attributes: const {'style': 'margin: 0;'},
+          ),
       ],
       classes: 'bg-white rounded-lg p-6 shadow-sm flex-col gap-6',
       attributes: const {'style': 'display: flex; flex-direction: column; gap: 24px; padding: 24px; background: white; box-sizing: border-box;'},
@@ -831,40 +884,25 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
             'style': 'display: flex; flex-direction: column; padding: 14px 12px; text-decoration: none; border-radius: 6px;'
           },
         ),
-        div(
-          attributes: const {
-            'style': 'position: absolute; top: 8px; right: 8px; z-index: 10;'
-          },
-          [
-            button(
-              [
-                span(
-                  classes: 'material-symbols-outlined',
-                  attributes: const {'style': 'font-size: 20px; color: #666;'},
-                  [Component.text('more_vert')],
-                ),
-              ],
-              attributes: const {
-                'type': 'button',
-                'title': 'Options',
-                'style': 'border: none; background: transparent; border-radius: 50%; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #555; transition: background 0.15s; padding: 0;',
-              },
-              events: {
-                'click': (dynamic e) {
-                  try {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  } catch (_) {}
-                  setState(() {
-                    _openMenuProfileId = isMenuOpen ? null : profileDocId;
-                  });
-                }
-              },
-            ),
-            if (isMenuOpen) ...[
-              div(
+        if (!_isViewerAdmin)
+          div(
+            attributes: const {
+              'style': 'position: absolute; top: 8px; right: 8px; z-index: 10;'
+            },
+            [
+              a(
+                [
+                  span(
+                    classes: 'material-symbols-outlined',
+                    attributes: const {'style': 'font-size: 16px; color: #4b5563; margin-right: 4px;'},
+                    [Component.text('edit_note')],
+                  ),
+                  Component.text('edit'),
+                ],
+                href: editPath,
                 attributes: const {
-                  'style': 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99;',
+                  'title': 'Edit Business Profile',
+                  'style': 'display: inline-flex; align-items: center; padding: 4px 8px; font-size: 11px; font-weight: 600; color: #374151; background: white; border: 1px solid #d1d5db; border-radius: 4px; text-decoration: none;',
                 },
                 events: {
                   'click': (dynamic e) {
@@ -872,75 +910,123 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
                       e.preventDefault();
                       e.stopPropagation();
                     } catch (_) {}
-                    setState(() => _openMenuProfileId = null);
+                    Router.of(context).push(editPath);
                   }
                 },
-                [],
-              ),
-              div(
-                classes: 'three-dot-dropdown-menu',
-                attributes: const {
-                  'style': 'position: absolute; right: 0; top: calc(100% + 4px); background: white; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 100; min-width: 125px; overflow: hidden; display: flex; flex-direction: column;',
-                },
-                [
-                  a(
-                    [
-                      span(
-                        classes: 'material-symbols-outlined',
-                        attributes: const {'style': 'font-size: 16px; color: #4b5563; margin-right: 6px;'},
-                        [Component.text('edit_note')],
-                      ),
-                      Component.text('edit info'),
-                    ],
-                    href: editPath,
-                    attributes: const {
-                      'style': 'padding: 8px 12px; font-size: 12px; font-weight: 500; color: #374151; display: flex; align-items: center; text-decoration: none; transition: background 0.15s;',
-                    },
-                    events: {
-                      'click': (dynamic e) {
-                        try {
-                          e.preventDefault();
-                          e.stopPropagation();
-                        } catch (_) {}
-                        setState(() => _openMenuProfileId = null);
-                        Router.of(context).push(editPath);
-                      }
-                    },
-                  ),
-                  div(attributes: const {'style': 'height: 1px; background-color: #f3f4f6; margin: 0;'}, []),
-                  button(
-                    [
-                      span(
-                        classes: 'material-symbols-outlined',
-                        attributes: const {'style': 'font-size: 16px; color: #ef4444; margin-right: 6px;'},
-                        [Component.text('delete')],
-                      ),
-                      Component.text('delete'),
-                    ],
-                    attributes: const {
-                      'type': 'button',
-                      'style': 'background: transparent; border: none; cursor: pointer; padding: 8px 12px; display: flex; align-items: center; width: 100%; text-align: left; font-size: 12px; font-weight: bold; color: #ef4444; transition: background 0.15s;',
-                    },
-                    events: {
-                      'click': (dynamic e) {
-                        try {
-                          e.preventDefault();
-                          e.stopPropagation();
-                        } catch (_) {}
-                        setState(() {
-                          _openMenuProfileId = null;
-                          _pendingDeleteProfileId = profileDocId;
-                          _pendingDeleteProfileUsername = username;
-                          _pendingDeleteProfileDisplayName = displayName;
-                        });
-                      }
-                    },
-                  ),
-                ],
               ),
             ],
-          ],
-        ),
+          )
+        else
+          div(
+            attributes: const {
+              'style': 'position: absolute; top: 8px; right: 8px; z-index: 10;'
+            },
+            [
+              button(
+                [
+                  span(
+                    classes: 'material-symbols-outlined',
+                    attributes: const {'style': 'font-size: 20px; color: #666;'},
+                    [Component.text('more_vert')],
+                  ),
+                ],
+                attributes: const {
+                  'type': 'button',
+                  'title': 'Options',
+                  'style': 'border: none; background: transparent; border-radius: 50%; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #555; transition: background 0.15s; padding: 0;',
+                },
+                events: {
+                  'click': (dynamic e) {
+                    try {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    } catch (_) {}
+                    setState(() {
+                      _openMenuProfileId = isMenuOpen ? null : profileDocId;
+                    });
+                  }
+                },
+              ),
+              if (isMenuOpen) ...[
+                div(
+                  attributes: const {
+                    'style': 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99;',
+                  },
+                  events: {
+                    'click': (dynamic e) {
+                      try {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      } catch (_) {}
+                      setState(() => _openMenuProfileId = null);
+                    }
+                  },
+                  [],
+                ),
+                div(
+                  classes: 'three-dot-dropdown-menu',
+                  attributes: const {
+                    'style': 'position: absolute; right: 0; top: calc(100% + 4px); background: white; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 100; min-width: 125px; overflow: hidden; display: flex; flex-direction: column;',
+                  },
+                  [
+                    a(
+                      [
+                        span(
+                          classes: 'material-symbols-outlined',
+                          attributes: const {'style': 'font-size: 16px; color: #4b5563; margin-right: 6px;'},
+                          [Component.text('edit_note')],
+                        ),
+                        Component.text('edit info'),
+                      ],
+                      href: editPath,
+                      attributes: const {
+                        'style': 'padding: 8px 12px; font-size: 12px; font-weight: 500; color: #374151; display: flex; align-items: center; text-decoration: none; transition: background 0.15s;',
+                      },
+                      events: {
+                        'click': (dynamic e) {
+                          try {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          } catch (_) {}
+                          setState(() => _openMenuProfileId = null);
+                          Router.of(context).push(editPath);
+                        }
+                      },
+                    ),
+                    div(attributes: const {'style': 'height: 1px; background-color: #f3f4f6; margin: 0;'}, []),
+                    button(
+                      [
+                        span(
+                          classes: 'material-symbols-outlined',
+                          attributes: const {'style': 'font-size: 16px; color: #ef4444; margin-right: 6px;'},
+                          [Component.text('delete')],
+                        ),
+                        Component.text('delete'),
+                      ],
+                      attributes: const {
+                        'type': 'button',
+                        'style': 'background: transparent; border: none; cursor: pointer; padding: 8px 12px; display: flex; align-items: center; width: 100%; text-align: left; font-size: 12px; font-weight: bold; color: #ef4444; transition: background 0.15s;',
+                      },
+                      events: {
+                        'click': (dynamic e) {
+                          try {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          } catch (_) {}
+                          setState(() {
+                            _openMenuProfileId = null;
+                            _pendingDeleteProfileId = profileDocId;
+                            _pendingDeleteProfileUsername = username;
+                            _pendingDeleteProfileDisplayName = displayName;
+                          });
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
       ],
     );
   }
@@ -1316,7 +1402,8 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
   Component build(BuildContext context) {
     final bool isViewerAdmin = _isViewerAdmin;
     final bool isModOrAdmin = _isModOrAdmin;
-    if (!component.isMe && !isModOrAdmin) {
+    final bool canSeeManaged = _canSeeManagedProfilesTab;
+    if ((!component.isMe && !isModOrAdmin) || (!isModOrAdmin && !canSeeManaged)) {
       return div([]);
     }
 
@@ -1333,14 +1420,16 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       ));
     }
 
-    // 2. Managed Profiles segment (own profile or mod/admin)
-    subTabs.add(span(
-      [Component.text("managed profiles")],
-      classes: _activeSubTab == 1 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
-      events: {
-        'click': (e) => _selectSubTab(1),
-      },
-    ));
+    if (canSeeManaged) {
+      // 2. Managed Profiles segment (Admin always; non-admin only if they created a business managed profile)
+      subTabs.add(span(
+        [Component.text("managed profiles")],
+        classes: _activeSubTab == 1 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
+        events: {
+          'click': (e) => _selectSubTab(1),
+        },
+      ));
+    }
 
     if (isModOrAdmin) {
       // 3. Permissions / User Moderation segment (Admin + Moderator)
@@ -1373,17 +1462,6 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
       ));
     }
 
-    if (component.isMe) {
-      // 6. Account Security & Deletion segment (own account)
-      subTabs.add(span(
-        [Component.text("account")],
-        classes: _activeSubTab == 4 ? 'text-xs font-bold text-black border-b border-black cursor-pointer' : 'text-xs text-gray cursor-pointer',
-        events: {
-          'click': (e) => _selectSubTab(4),
-        },
-      ));
-    }
-
     final List<Component> navItems = [];
     for (int i = 0; i < subTabs.length; i++) {
       navItems.add(subTabs[i]);
@@ -1400,9 +1478,7 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
             classes: 'bg-white rounded-md p-4 shadow-sm',
             attributes: const {'style': 'display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; box-sizing: border-box; width: 100%; margin-bottom: 16px;'},
           ),
-        if (component.isMe && _activeSubTab == 4)
-          const AccountSecurityPanel()
-        else if (isModOrAdmin && _activeSubTab == 5)
+        if (isModOrAdmin && _activeSubTab == 5)
           _buildReportsSettingsView()
         else if (isViewerAdmin && _activeSubTab == 3)
           SettingsSocialButtonsPage(
@@ -1412,10 +1488,10 @@ class _ProfileSettingsTabState extends State<ProfileSettingsTab> {
         else if (isViewerAdmin && _activeSubTab == 0)
           _buildShortcodesSettingsView()
         else if (isModOrAdmin && _activeSubTab == 2)
-            _buildPermissionsSettingsView()
-          else
-            _buildManagedProfilesSettingsView(),
-        if (_pendingDeleteProfileId != null)
+          _buildPermissionsSettingsView()
+        else if (canSeeManaged)
+          _buildManagedProfilesSettingsView(),
+        if (_isViewerAdmin && _pendingDeleteProfileId != null)
           ConfirmModal(
             title: 'Delete Managed Profile?',
             message: 'Are you sure you want to delete the profile for "${_pendingDeleteProfileDisplayName}" (@${_pendingDeleteProfileUsername}) forever? This will delete their profile and release the handle.',

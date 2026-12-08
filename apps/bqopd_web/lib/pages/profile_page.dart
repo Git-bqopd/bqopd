@@ -53,6 +53,8 @@ class _ProfilePageState extends State<ProfilePage> {
   FirebaseSubscription? _rawImagesSub;
   StreamSubscription? _rawMentionsSub;
   FirebaseSubscription? _rawCommentsSub;
+  FirebaseSubscription? _businessManagedSub;
+  bool _hasBusinessManagedProfile = false;
 
   List<Map<String, dynamic>> _userWorks = [];
   int _publicWorksCount = 0;
@@ -205,7 +207,32 @@ class _ProfilePageState extends State<ProfilePage> {
 
     _listenToViewerAccount();
 
-    if (!_isMe) {
+    if (_isMe) {
+      _businessManagedSub = fsListenQuery(
+        'profiles',
+        'managers',
+        'array-contains',
+        jsonEncode(_targetUid),
+        '',
+        false,
+        (jsonStr) {
+          try {
+            final List decoded = jsonDecode(jsonStr);
+            final bool hasBiz = decoded.any((d) {
+              final data = d['data'];
+              return data is Map &&
+                  data['isManaged'] == true &&
+                  data['createdFromBusiness'] == true;
+            });
+            if (mounted && hasBiz != _hasBusinessManagedProfile) {
+              setState(() {
+                _hasBusinessManagedProfile = hasBiz;
+              });
+            }
+          } catch (_) {}
+        },
+      );
+    } else {
       _rawWorksSub =
           component.userRepository.watchUserWorks(_targetUid).listen((works) {
             if (mounted) {
@@ -300,6 +327,9 @@ class _ProfilePageState extends State<ProfilePage> {
     _rawMentionsSub = null;
     _rawCommentsSub?.callAsFunction();
     _rawCommentsSub = null;
+    _businessManagedSub?.callAsFunction();
+    _businessManagedSub = null;
+    _hasBusinessManagedProfile = false;
   }
 
   void _listenToViewerAccount() {
@@ -508,7 +538,15 @@ class _ProfilePageState extends State<ProfilePage> {
 
     for (var tab in originalTabs) {
       if (_isMe) {
-        // Profile owners see every tab regardless of contents
+        if (tab == 'settings') {
+          final bool isModOrAdmin =
+              (_viewerAccount?.isAdmin ?? false) ||
+              (_viewerAccount?.isModerator ?? false);
+          if (!isModOrAdmin && !_hasBusinessManagedProfile) {
+            continue;
+          }
+        }
+        // Profile owners see remaining tabs regardless of contents
         filteredTabs.add(tab);
       } else {
         // Guest/Viewer constraints: Hide empty workspaces

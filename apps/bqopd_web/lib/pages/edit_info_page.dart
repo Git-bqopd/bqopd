@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:jaspr_router/jaspr_router.dart';
@@ -99,6 +100,31 @@ class _EditInfoPageState extends State<EditInfoPage> {
     for (final day in kBusinessDaysOfWeek) day: 0,
   };
 
+  // Existing business managed profile (for personal EditInfoPage single-business limit)
+  Map<String, dynamic>? _existingBusinessProfile;
+  bool _checkingBusinessProfile = false;
+
+  // Separate form state for creating a managed business profile from personal EditInfoPage
+  String _bizDisplayName = '';
+  String _bizUsername = '';
+  String _bizBio = '';
+  String _bizPhotoUrl = '';
+  bool _bizIsOpenToPublic = false;
+  Map<String, BusinessDayHours> _bizBusinessHours = createDefaultBusinessHours();
+  final Map<String, int> _bizDayResetVersion = {
+    for (final day in kBusinessDaysOfWeek) day: 0,
+  };
+  String _bizXHandle = '';
+  String _bizInstagramHandle = '';
+  String _bizGithubHandle = '';
+  String _bizStreet1 = '';
+  String _bizStreet2 = '';
+  String _bizCity = '';
+  String _bizState = '';
+  String _bizZipCode = '';
+  String _bizCountry = '';
+  String _bizAddressVisibility = 'private';
+
   // Managed Profile Managers State (bounded prefix search + hydrated chip map)
   List<String> _managers = [];
   bool _managerDropdownOpen = false;
@@ -135,6 +161,18 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
   String get _editingUid =>
       component.targetUserId ?? component.authState?.user?.uid ?? getCurrentUserId() ?? '';
+
+  bool get _isCreatingBusinessManagedProfile =>
+      !_isManaged && _profileType == 'business';
+
+  bool get _activeIsOpenToPublic =>
+      _isCreatingBusinessManagedProfile ? _bizIsOpenToPublic : _isOpenToPublic;
+
+  Map<String, BusinessDayHours> get _activeBusinessHours =>
+      _isCreatingBusinessManagedProfile ? _bizBusinessHours : _businessHours;
+
+  Map<String, int> get _activeDayResetVersion =>
+      _isCreatingBusinessManagedProfile ? _bizDayResetVersion : _dayResetVersion;
 
   @override
   void initState() {
@@ -252,7 +290,9 @@ class _EditInfoPageState extends State<EditInfoPage> {
               _addressVisibility = 'city';
             }
 
-            if (data.containsKey('profileType') || data.containsKey('isBusiness')) {
+            final bool docIsManaged = data['isManaged'] == true;
+            if (docIsManaged &&
+                (data.containsKey('profileType') || data.containsKey('isBusiness'))) {
               _profileType = (data['profileType']?.toString() == 'business' ||
                   data['isBusiness'] == true)
                   ? 'business'
@@ -324,7 +364,9 @@ class _EditInfoPageState extends State<EditInfoPage> {
           _githubHandle = profile.githubHandle ?? '';
           _isManaged = profile.isManaged;
           _managers = List<String>.from(profile.managers);
-          _profileType = profile.profileType;
+          if (profile.isManaged) {
+            _profileType = profile.profileType;
+          }
           _isOpenToPublic = profile.isOpenToPublic;
           _businessHours = profile.businessHours.isNotEmpty
               ? Map<String, BusinessDayHours>.from(profile.businessHours)
@@ -336,6 +378,8 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
         if (profile.isManaged && profile.managers.isNotEmpty) {
           _hydrateManagerChips();
+        } else if (!profile.isManaged && hasPermission) {
+          _loadExistingBusinessProfile(uid);
         }
 
         // Upgrade legacy /edit-info paths to canonical vanity /@handle/edit-info
@@ -453,7 +497,8 @@ class _EditInfoPageState extends State<EditInfoPage> {
         }
       }
 
-      final bool isBusiness = _profileType == 'business';
+      final String effectiveProfileType = _isManaged ? _profileType : 'person';
+      final bool isBusiness = effectiveProfileType == 'business';
       final bool effectiveOpenToPublic = isBusiness && _isOpenToPublic;
       final serializedBusinessHours = serializeBusinessHours(_businessHours);
 
@@ -463,7 +508,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
         'displayNameLower': trimmedDisplayName.toLowerCase(),
         'bio': _bio.trim(),
         'photoUrl': _photoUrl.trim(),
-        'profileType': _profileType,
+        'profileType': effectiveProfileType,
         'isBusiness': isBusiness,
         'isOpenToPublic': effectiveOpenToPublic,
         'businessHours': serializedBusinessHours,
@@ -582,7 +627,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
           'isAddressPublic': _addressVisibility != 'private',
           'preferences.addressVisibility': _addressVisibility,
           'preferences.isAddressPublic': _addressVisibility != 'private',
-          'profileType': _profileType,
+          'profileType': effectiveProfileType,
           'isBusiness': isBusiness,
           'isOpenToPublic': effectiveOpenToPublic,
           if (geoMeta != null) 'geo': geoMeta,
@@ -615,6 +660,326 @@ class _EditInfoPageState extends State<EditInfoPage> {
         setState(() {
           _saving = false;
           _statusMessage = 'Failed to save: ${e.toString().replaceAll('Exception:', '').trim()}';
+          _isError = true;
+        });
+      }
+    }
+  }
+
+  String _randomSuffix([int length = 5]) {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    final rng = Random.secure();
+    return List.generate(length, (_) => chars[rng.nextInt(chars.length)]).join();
+  }
+
+  Future<Map<String, dynamic>?> _findExistingBusinessProfile(String uid) async {
+    final res = await fsQuery(
+      'profiles',
+      'managers',
+      'array-contains',
+      jsonEncode(uid),
+      '',
+    );
+    final List decoded = jsonDecode(res) as List;
+    for (final entry in decoded) {
+      final rawData = entry['data'];
+      if (rawData is! Map) continue;
+      final data = Map<String, dynamic>.from(rawData);
+      data['id'] = (entry['id'] ?? data['uid'] ?? '').toString();
+      data['uid'] = (data['uid'] ?? data['id'] ?? '').toString();
+      if (data['isManaged'] == true && data['createdFromBusiness'] == true) {
+        return data;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _loadExistingBusinessProfile(String uid) async {
+    if (!kIsWeb || uid.isEmpty) return;
+    setState(() => _checkingBusinessProfile = true);
+    try {
+      final found = await _findExistingBusinessProfile(uid);
+      if (mounted) {
+        setState(() {
+          _existingBusinessProfile = found;
+          _checkingBusinessProfile = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _checkingBusinessProfile = false);
+      }
+    }
+  }
+
+  Future<void> _createBusinessManagedProfile() async {
+    final uid = _editingUid;
+    if (uid.isEmpty || _saving || !_isAuthorized || _isManaged) return;
+
+    if (getCurrentUserId() == uid && !isCurrentUserEmailVerified()) {
+      setState(() {
+        _statusMessage =
+            'Please verify your email address before creating a business managed profile.';
+        _isError = true;
+      });
+      return;
+    }
+
+    final cleanBizName = _bizDisplayName.trim();
+    if (cleanBizName.isEmpty) {
+      setState(() {
+        _statusMessage = 'Business / Display Name is required.';
+        _isError = true;
+      });
+      return;
+    }
+
+    final bizHandle = HandleValidator.normalize(_bizUsername.replaceAll(' ', '-'));
+    final handleError = HandleValidator.validate(bizHandle);
+    if (handleError != null) {
+      setState(() {
+        _statusMessage = handleError;
+        _isError = true;
+      });
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _statusMessage = 'Creating business managed profile...';
+      _isError = false;
+    });
+
+    try {
+      // Enforce single business managed profile per person
+      final existing = await _findExistingBusinessProfile(uid);
+      if (existing != null) {
+        if (mounted) {
+          setState(() {
+            _existingBusinessProfile = existing;
+            _saving = false;
+            _statusMessage = 'You have already created a business managed profile.';
+            _isError = true;
+          });
+        }
+        return;
+      }
+
+      // Check handle availability
+      final checks = await Future.wait([
+        fsGetDoc('usernames/$bizHandle'),
+        fsGetDoc('shortcodes/${bizHandle.toUpperCase()}'),
+        fsGetDoc('shortcodes/$bizHandle'),
+      ]);
+      final userDoc = jsonDecode(checks[0]);
+      final upperShortDoc = jsonDecode(checks[1]);
+      final lowerShortDoc = jsonDecode(checks[2]);
+      if (userDoc['exists'] == true ||
+          upperShortDoc['exists'] == true ||
+          lowerShortDoc['exists'] == true) {
+        throw Exception('Username @$bizHandle is already taken.');
+      }
+
+      // Build address query for server geocoding
+      final geoQueryParts = [
+        if (_bizStreet1.trim().isNotEmpty) _bizStreet1.trim(),
+        if (_bizCity.trim().isNotEmpty) _bizCity.trim(),
+        if (_bizState.trim().isNotEmpty) _bizState.trim(),
+        if (_bizZipCode.trim().isNotEmpty) _bizZipCode.trim(),
+      ];
+      final geoQuery = geoQueryParts.join(', ');
+
+      Map<String, dynamic>? geoMeta;
+      if (geoQuery.isNotEmpty) {
+        try {
+          final geoJson = await geocodeAddress(geoQuery);
+          if (geoJson != null && geoJson.isNotEmpty) {
+            final decoded = jsonDecode(geoJson);
+            if (decoded is Map && decoded['lat'] != null && decoded['lng'] != null) {
+              final double lat = (decoded['lat'] as num).toDouble();
+              final double lng = (decoded['lng'] as num).toDouble();
+              final String gh = decoded['geohash']?.toString() ?? _encodeGeohashLocal(lat, lng, 6);
+              geoMeta = {
+                'lat': lat,
+                'lng': lng,
+                'geohash': gh,
+                'geohash_3': decoded['geohash_3']?.toString() ?? (gh.length >= 3 ? gh.substring(0, 3) : gh),
+                'geohash_2': decoded['geohash_2']?.toString() ?? (gh.length >= 2 ? gh.substring(0, 2) : gh),
+                'formatted': decoded['formatted']?.toString() ?? geoQuery,
+                'city': decoded['city']?.toString() ?? _bizCity.trim(),
+                'state': decoded['state']?.toString() ?? _bizState.trim(),
+                'country': decoded['country']?.toString() ?? _bizCountry.trim(),
+              };
+            }
+          }
+        } catch (e) {
+          print('[EditInfoPage] Business geocode error for "$geoQuery": $e');
+        }
+      }
+
+      final String uniqueId =
+          'managed_${DateTime.now().millisecondsSinceEpoch}_${_randomSuffix()}';
+      final serializedBusinessHours = serializeBusinessHours(_bizBusinessHours);
+
+      final publicData = <String, dynamic>{
+        'uid': uniqueId,
+        'username': bizHandle,
+        'displayName': cleanBizName,
+        'displayNameLower': cleanBizName.toLowerCase(),
+        'bio': _bizBio.trim(),
+        'photoUrl': _bizPhotoUrl.trim(),
+        'isManaged': true,
+        'createdFromBusiness': true,
+        'businessOwnerUid': uid,
+        'managers': [uid],
+        'profileType': 'business',
+        'isBusiness': true,
+        'isOpenToPublic': _bizIsOpenToPublic,
+        'businessHours': serializedBusinessHours,
+        'xHandle': _cleanHandle(_bizXHandle),
+        'instagramHandle': _cleanHandle(_bizInstagramHandle),
+        'githubHandle': _cleanHandle(_bizGithubHandle),
+        'addressVisibility': _bizAddressVisibility,
+        'isAddressPublic': _bizAddressVisibility != 'private',
+        'followerCount': 0,
+        'followingCount': 0,
+        'createdAt': WebFieldValue.serverTimestamp(),
+        'updatedAt': WebFieldValue.serverTimestamp(),
+      };
+
+      switch (_bizAddressVisibility) {
+        case 'address':
+          publicData['street1'] = _bizStreet1.trim();
+          publicData['street2'] = _bizStreet2.trim();
+          publicData['city'] = _bizCity.trim();
+          publicData['state'] = _bizState.trim();
+          publicData['zipCode'] = _bizZipCode.trim();
+          publicData['country'] = _bizCountry.trim();
+          if (geoMeta != null) {
+            publicData['geo'] = geoMeta;
+          }
+          break;
+        case 'city':
+          publicData['street1'] = '';
+          publicData['street2'] = '';
+          publicData['city'] = _bizCity.trim();
+          publicData['state'] = _bizState.trim();
+          publicData['zipCode'] = '';
+          publicData['country'] = _bizCountry.trim();
+          if (geoMeta != null) {
+            final String gh3 = geoMeta['geohash_3']?.toString() ?? (geoMeta['geohash']?.toString().substring(0, 3) ?? '');
+            final String gh2 = geoMeta['geohash_2']?.toString() ?? (geoMeta['geohash']?.toString().substring(0, 2) ?? '');
+            final String cityStateFormatted = [
+              if (_bizCity.trim().isNotEmpty) _bizCity.trim(),
+              if (_bizState.trim().isNotEmpty) _bizState.trim(),
+              if (_bizCountry.trim().isNotEmpty) _bizCountry.trim(),
+            ].join(', ');
+            publicData['geo'] = {
+              'geohash_3': gh3,
+              'geohash_2': gh2,
+              'formatted': cityStateFormatted,
+              'city': _bizCity.trim(),
+              'state': _bizState.trim(),
+              'country': _bizCountry.trim(),
+            };
+          }
+          break;
+        case 'state':
+          publicData['street1'] = '';
+          publicData['street2'] = '';
+          publicData['city'] = '';
+          publicData['state'] = _bizState.trim();
+          publicData['zipCode'] = '';
+          publicData['country'] = _bizCountry.trim();
+          if (geoMeta != null) {
+            final String gh2 = geoMeta['geohash_2']?.toString() ?? (geoMeta['geohash']?.toString().substring(0, 2) ?? '');
+            final String stateFormatted = [
+              if (_bizState.trim().isNotEmpty) _bizState.trim(),
+              if (_bizCountry.trim().isNotEmpty) _bizCountry.trim(),
+            ].join(', ');
+            publicData['geo'] = {
+              'geohash_2': gh2,
+              'formatted': stateFormatted,
+              'state': _bizState.trim(),
+              'country': _bizCountry.trim(),
+            };
+          }
+          break;
+        case 'private':
+        default:
+          publicData['street1'] = '';
+          publicData['street2'] = '';
+          publicData['city'] = '';
+          publicData['state'] = '';
+          publicData['zipCode'] = '';
+          publicData['country'] = '';
+          publicData['location'] = '';
+          break;
+      }
+
+      if (_bizAddressVisibility != 'private') {
+        final locParts = [
+          if (_bizCity.trim().isNotEmpty && _bizAddressVisibility != 'state') _bizCity.trim(),
+          if (_bizState.trim().isNotEmpty) _bizState.trim(),
+        ];
+        if (locParts.isNotEmpty) {
+          publicData['location'] = locParts.join(', ');
+        }
+      }
+
+      await fsBatchCommit(jsonEncode([
+        {
+          'op': 'set',
+          'path': 'profiles/$uniqueId',
+          'data': publicData,
+          'merge': true,
+        },
+        {
+          'op': 'set',
+          'path': 'usernames/$bizHandle',
+          'data': {
+            'uid': uniqueId,
+            'isManaged': true,
+            'createdAt': WebFieldValue.serverTimestamp(),
+          },
+          'merge': true,
+        },
+        {
+          'op': 'set',
+          'path': 'shortcodes/${bizHandle.toUpperCase()}',
+          'data': {
+            'type': 'user',
+            'contentId': uniqueId,
+            'displayCode': bizHandle,
+            'createdAt': WebFieldValue.serverTimestamp(),
+          },
+          'merge': true,
+        },
+      ]));
+
+      if (mounted) {
+        setState(() {
+          _existingBusinessProfile = publicData;
+          _saving = false;
+          _statusMessage = 'Business managed profile @$bizHandle created!';
+          _isError = false;
+        });
+
+        Future.delayed(const Duration(milliseconds: 800), () {
+          if (mounted) {
+            final targetPath = _initialUsername.isNotEmpty
+                ? '/@$_initialUsername/settings/managed_profiles'
+                : '/@$bizHandle';
+            Router.of(context).push(targetPath);
+          }
+        });
+      }
+    } catch (e) {
+      print('[EDIT INFO ERROR] Business creation failed: $e');
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _statusMessage = 'Failed to create business profile: ${e.toString().replaceAll('Exception:', '').trim()}';
           _isError = true;
         });
       }
@@ -734,6 +1099,8 @@ class _EditInfoPageState extends State<EditInfoPage> {
                           onSelectionChanged: (val) {
                             setState(() {
                               _profileType = val;
+                              _statusMessage = null;
+                              _isError = false;
                             });
                           },
                         ),
@@ -743,6 +1110,251 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         (getCurrentUserId() == _editingUid) &&
                         (getCurrentUserEmail() ?? '').isNotEmpty)
                       _buildEmailVerificationCard(),
+                    if (_isCreatingBusinessManagedProfile) ...[
+                      if (_checkingBusinessProfile)
+                        p(
+                          [Component.text('Checking existing business profile...')],
+                          classes: 'text-xs text-gray italic',
+                          attributes: const {'style': 'margin: 12px 0;'},
+                        )
+                      else if (_existingBusinessProfile != null)
+                        _buildExistingBusinessNoticeCard()
+                      else ...[
+                        div(
+                          attributes: const {
+                            'style': 'padding: 10px 12px; margin-bottom: 16px; border-radius: 8px; background: rgba(232, 222, 248, 0.35); border: 1px solid #D0BCFF; font-size: 12px; color: #1D192B; line-height: 1.45;'
+                          },
+                          [
+                            Component.text(
+                              'Switching to Business creates a separate managed Business profile accessible from Profile → Settings → Managed Profiles. Your personal profile (${_initialUsername.isNotEmpty ? "@$_initialUsername" : "this account"}) remains a Person profile.',
+                            ),
+                          ],
+                        ),
+                        div(classes: 'flex-col gap-3 w-full mb-6', [
+                          div([
+                            span(
+                              [Component.text('Business / Display Name')],
+                              classes: 'text-xs font-bold text-gray-600 block mb-1',
+                            ),
+                            input(
+                              key: const ValueKey('biz-display-name'),
+                              attributes: {
+                                'type': 'text',
+                                'placeholder': 'Acme Zine Shop',
+                                'value': _bizDisplayName,
+                                'style': 'margin-bottom: 0; background: white;',
+                              },
+                              events: {'input': (e) => setState(() => _bizDisplayName = getInputValue(e))},
+                            )
+                          ]),
+                          div([
+                            span([Component.text('Business Username / Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            input(
+                              key: const ValueKey('biz-username'),
+                              attributes: {
+                                'type': 'text',
+                                'placeholder': 'acmezineshop',
+                                'value': _bizUsername,
+                                'style': 'margin-bottom: 0; background: white;',
+                              },
+                              events: {'input': (e) => setState(() => _bizUsername = getInputValue(e))},
+                            )
+                          ]),
+                          div([
+                            span([Component.text('Biography')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            textarea(
+                                key: const ValueKey('biz-bio'),
+                                classes: 'border border-gray-300 rounded-md',
+                                attributes: const {
+                                  'placeholder': 'Tell the community about your business...',
+                                  'style': 'width: 100%; min-height: 70px; font-size: 13px; background: white; margin-bottom: 0;',
+                                },
+                                events: {'input': (e) => setState(() => _bizBio = getInputValue(e))},
+                                [Component.text(_bizBio)]
+                            )
+                          ]),
+                          div([
+                            span([Component.text('Profile Photo URL')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            input(
+                              key: const ValueKey('biz-photo-url'),
+                              attributes: {
+                                'type': 'text',
+                                'placeholder': 'https://example.com/logo.jpg',
+                                'value': _bizPhotoUrl,
+                                'style': 'margin-bottom: 0; background: white;',
+                              },
+                              events: {'input': (e) => setState(() => _bizPhotoUrl = getInputValue(e))},
+                            )
+                          ]),
+                        ]),
+                        div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 16px 0;'}),
+                        _buildBusinessHoursSection(),
+                        div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 16px 0;'}),
+                        h2([Component.text('EXTERNAL SOCIALS')], classes: 'text-xs font-bold text-gray uppercase tracking-wider mb-3 mt-0'),
+                        div(classes: 'flex-col gap-3 w-full mb-6', [
+                          div([
+                            span([Component.text('X / Twitter Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            input(
+                              key: const ValueKey('biz-x-handle'),
+                              attributes: {'type': 'text', 'placeholder': '@handle', 'value': _bizXHandle, 'style': 'margin-bottom: 0; background: white;'},
+                              events: {'input': (e) => setState(() => _bizXHandle = getInputValue(e))},
+                            )
+                          ]),
+                          div([
+                            span([Component.text('Instagram Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            input(
+                              key: const ValueKey('biz-ig-handle'),
+                              attributes: {'type': 'text', 'placeholder': '@handle', 'value': _bizInstagramHandle, 'style': 'margin-bottom: 0; background: white;'},
+                              events: {'input': (e) => setState(() => _bizInstagramHandle = getInputValue(e))},
+                            )
+                          ]),
+                          div([
+                            span([Component.text('GitHub Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            input(
+                              key: const ValueKey('biz-gh-handle'),
+                              attributes: {'type': 'text', 'placeholder': 'username', 'value': _bizGithubHandle, 'style': 'margin-bottom: 0; background: white;'},
+                              events: {'input': (e) => setState(() => _bizGithubHandle = getInputValue(e))},
+                            )
+                          ]),
+                        ]),
+                        div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 16px 0;'}),
+                        div(
+                          classes: 'flex-row justify-between items-center mb-3 mt-0',
+                          attributes: const {
+                            'style': 'display: flex; flex-direction: row; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 8px;'
+                          },
+                          [
+                            h2(
+                              [
+                                Component.text(
+                                  () {
+                                    switch (_bizAddressVisibility) {
+                                      case 'address':
+                                        return 'BUSINESS & MAILING DETAILS - FULL ADDRESS PUBLIC';
+                                      case 'city':
+                                        return 'BUSINESS & MAILING DETAILS - CITY & STATE PUBLIC';
+                                      case 'state':
+                                        return 'BUSINESS & MAILING DETAILS - STATE PUBLIC';
+                                      case 'private':
+                                      default:
+                                        return 'BUSINESS & MAILING DETAILS - NOT DISPLAYED PUBLICLY';
+                                    }
+                                  }(),
+                                )
+                              ],
+                              classes: 'text-xs font-bold text-gray uppercase tracking-wider mb-0 mt-0',
+                              attributes: const {'style': 'margin: 0; font-size: 11px;'},
+                            ),
+                            SegmentedButton<String>(
+                              segments: const ['address', 'city', 'state', 'private'],
+                              selected: _bizAddressVisibility,
+                              labelBuilder: (val) => val,
+                              showSelectedCheckmark: true,
+                              onSelectionChanged: (val) {
+                                setState(() {
+                                  _bizAddressVisibility = val;
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                        div(classes: 'flex-col gap-3 w-full mb-6', [
+                          div([
+                            span([Component.text('Street Address Line 1')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            input(
+                              key: const ValueKey('biz-street1'),
+                              attributes: {'type': 'text', 'placeholder': '123 Main St', 'value': _bizStreet1, 'style': 'margin-bottom: 0; background: white;'},
+                              events: {'input': (e) => setState(() => _bizStreet1 = getInputValue(e))},
+                            )
+                          ]),
+                          div([
+                            span([Component.text('Street Address Line 2')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                            input(
+                              key: const ValueKey('biz-street2'),
+                              attributes: {'type': 'text', 'placeholder': 'Suite / Unit', 'value': _bizStreet2, 'style': 'margin-bottom: 0; background: white;'},
+                              events: {'input': (e) => setState(() => _bizStreet2 = getInputValue(e))},
+                            )
+                          ]),
+                          div(classes: 'flex-row gap-2', attributes: const {'style': 'display: flex; gap: 8px; width: 100%;'}, [
+                            div(classes: 'flex-1', [
+                              span([Component.text('City')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                              input(
+                                key: const ValueKey('biz-city'),
+                                attributes: {'type': 'text', 'placeholder': 'City', 'value': _bizCity, 'style': 'margin-bottom: 0; background: white;'},
+                                events: {'input': (e) => setState(() => _bizCity = getInputValue(e))},
+                              )
+                            ]),
+                            div(classes: 'flex-1', [
+                              span([Component.text('State / Province')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                              input(
+                                key: const ValueKey('biz-state'),
+                                attributes: {'type': 'text', 'placeholder': 'State', 'value': _bizState, 'style': 'margin-bottom: 0; background: white;'},
+                                events: {'input': (e) => setState(() => _bizState = getInputValue(e))},
+                              )
+                            ]),
+                          ]),
+                          div(classes: 'flex-row gap-2', attributes: const {'style': 'display: flex; gap: 8px; width: 100%;'}, [
+                            div(classes: 'flex-1', [
+                              span([Component.text('ZIP / Postal Code')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                              input(
+                                key: const ValueKey('biz-zip'),
+                                attributes: {'type': 'text', 'placeholder': 'ZIP Code', 'value': _bizZipCode, 'style': 'margin-bottom: 0; background: white;'},
+                                events: {'input': (e) => setState(() => _bizZipCode = getInputValue(e))},
+                              )
+                            ]),
+                            div(classes: 'flex-1', [
+                              span([Component.text('Country')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
+                              input(
+                                key: const ValueKey('biz-country'),
+                                attributes: {'type': 'text', 'placeholder': 'Country', 'value': _bizCountry, 'style': 'margin-bottom: 0; background: white;'},
+                                events: {'input': (e) => setState(() => _bizCountry = getInputValue(e))},
+                              )
+                            ]),
+                          ]),
+                        ]),
+                        if (_statusMessage != null)
+                          p(
+                            [Component.text(_statusMessage!)],
+                            classes: _isError ? 'text-xs font-bold text-red-500 mb-3' : 'text-xs font-bold text-green-600 mb-3',
+                            attributes: {
+                              'style': 'color: ${_isError ? "#ef4444" : "#16a34a"}; margin-bottom: 12px; font-weight: bold; text-align: center;'
+                            },
+                          ),
+                        div(
+                          classes: 'flex-row justify-end gap-3 mt-4',
+                          attributes: const {'style': 'display: flex; justify-content: flex-end; gap: 12px; margin-top: 16px;'},
+                          [
+                            button(
+                              [Component.text('cancel')],
+                              classes: 'profile-btn',
+                              attributes: const {
+                                'type': 'button',
+                                'style': 'padding: 10px 20px; font-size: 12px; font-weight: bold; border: 1px solid #ccc; background: white; cursor: pointer;'
+                              },
+                              events: {
+                                'click': (e) => setState(() {
+                                  _profileType = 'person';
+                                  _statusMessage = null;
+                                  _isError = false;
+                                }),
+                              },
+                            ),
+                            button(
+                              [Component.text(_saving ? 'creating...' : 'create business profile')],
+                              classes: 'btn-primary nav-pill mb-0',
+                              attributes: {
+                                'type': 'button',
+                                'style': 'padding: 10px 24px; font-size: 12px; font-weight: bold; background-color: #6750A4; border: none; border-radius: 50px; color: white; cursor: pointer;',
+                                if (_saving) 'disabled': 'true',
+                              },
+                              events: {
+                                'click': (e) => _createBusinessManagedProfile(),
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ] else ...[
                     div(classes: 'flex-col gap-3 w-full mb-6', [
                       div([
                         span(
@@ -750,6 +1362,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                           classes: 'text-xs font-bold text-gray-600 block mb-1',
                         ),
                         input(
+                          key: const ValueKey('main-display-name'),
                           attributes: {
                             'type': 'text',
                             'placeholder': _profileType == 'business' ? 'Acme Zine Shop' : 'Jane Doe',
@@ -762,6 +1375,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('Username / Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         input(
+                          key: const ValueKey('main-username'),
                           attributes: {'type': 'text', 'placeholder': 'janedoe', 'value': _username, 'style': 'margin-bottom: 0; background: white;'},
                           events: {'input': (e) => setState(() => _username = getInputValue(e))},
                         )
@@ -769,6 +1383,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('Biography')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         textarea(
+                            key: const ValueKey('main-bio'),
                             classes: 'border border-gray-300 rounded-md',
                             attributes: {
                               'placeholder': _profileType == 'business'
@@ -783,6 +1398,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('Profile Photo URL')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         input(
+                          key: const ValueKey('main-photo-url'),
                           attributes: {'type': 'text', 'placeholder': 'https://example.com/avatar.jpg', 'value': _photoUrl, 'style': 'margin-bottom: 0; background: white;'},
                           events: {'input': (e) => setState(() => _photoUrl = getInputValue(e))},
                         )
@@ -808,6 +1424,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('X / Twitter Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         input(
+                          key: const ValueKey('main-x-handle'),
                           attributes: {'type': 'text', 'placeholder': '@handle', 'value': _xHandle, 'style': 'margin-bottom: 0; background: white;'},
                           events: {'input': (e) => setState(() => _xHandle = getInputValue(e))},
                         )
@@ -815,6 +1432,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('Instagram Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         input(
+                          key: const ValueKey('main-ig-handle'),
                           attributes: {'type': 'text', 'placeholder': '@handle', 'value': _instagramHandle, 'style': 'margin-bottom: 0; background: white;'},
                           events: {'input': (e) => setState(() => _instagramHandle = getInputValue(e))},
                         )
@@ -822,6 +1440,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('GitHub Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         input(
+                          key: const ValueKey('main-gh-handle'),
                           attributes: {'type': 'text', 'placeholder': 'username', 'value': _githubHandle, 'style': 'margin-bottom: 0; background: white;'},
                           events: {'input': (e) => setState(() => _githubHandle = getInputValue(e))},
                         )
@@ -880,6 +1499,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         div(classes: 'flex-1', [
                           span([Component.text('First Name')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                           input(
+                            key: const ValueKey('main-first-name'),
                             attributes: {'type': 'text', 'placeholder': 'First Name', 'value': _firstName, 'style': 'margin-bottom: 0; background: white;'},
                             events: {'input': (e) => setState(() => _firstName = getInputValue(e))},
                           )
@@ -887,6 +1507,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         div(classes: 'flex-1', [
                           span([Component.text('Last Name')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                           input(
+                            key: const ValueKey('main-last-name'),
                             attributes: {'type': 'text', 'placeholder': 'Last Name', 'value': _lastName, 'style': 'margin-bottom: 0; background: white;'},
                             events: {'input': (e) => setState(() => _lastName = getInputValue(e))},
                           )
@@ -895,6 +1516,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('Street Address Line 1')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         input(
+                          key: const ValueKey('main-street1'),
                           attributes: {'type': 'text', 'placeholder': '123 Main St', 'value': _street1, 'style': 'margin-bottom: 0; background: white;'},
                           events: {'input': (e) => setState(() => _street1 = getInputValue(e))},
                         )
@@ -902,6 +1524,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                       div([
                         span([Component.text('Street Address Line 2')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                         input(
+                          key: const ValueKey('main-street2'),
                           attributes: {'type': 'text', 'placeholder': 'Apt / Suite / Unit', 'value': _street2, 'style': 'margin-bottom: 0; background: white;'},
                           events: {'input': (e) => setState(() => _street2 = getInputValue(e))},
                         )
@@ -910,6 +1533,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         div(classes: 'flex-1', [
                           span([Component.text('City')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                           input(
+                            key: const ValueKey('main-city'),
                             attributes: {'type': 'text', 'placeholder': 'City', 'value': _city, 'style': 'margin-bottom: 0; background: white;'},
                             events: {'input': (e) => setState(() => _city = getInputValue(e))},
                           )
@@ -917,6 +1541,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         div(classes: 'flex-1', [
                           span([Component.text('State / Province')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                           input(
+                            key: const ValueKey('main-state'),
                             attributes: {'type': 'text', 'placeholder': 'State', 'value': _state, 'style': 'margin-bottom: 0; background: white;'},
                             events: {'input': (e) => setState(() => _state = getInputValue(e))},
                           )
@@ -926,6 +1551,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         div(classes: 'flex-1', [
                           span([Component.text('ZIP / Postal Code')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                           input(
+                            key: const ValueKey('main-zip'),
                             attributes: {'type': 'text', 'placeholder': 'ZIP Code', 'value': _zipCode, 'style': 'margin-bottom: 0; background: white;'},
                             events: {'input': (e) => setState(() => _zipCode = getInputValue(e))},
                           )
@@ -933,6 +1559,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         div(classes: 'flex-1', [
                           span([Component.text('Country')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
                           input(
+                            key: const ValueKey('main-country'),
                             attributes: {'type': 'text', 'placeholder': 'Country', 'value': _country, 'style': 'margin-bottom: 0; background: white;'},
                             events: {'input': (e) => setState(() => _country = getInputValue(e))},
                           )
@@ -986,6 +1613,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         )
                       ],
                     ),
+                    ],
                     if (!_isManaged && getCurrentUserId() == _editingUid) ...[
                       div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 24px 0 8px 0;'}),
                       const AccountSecurityPanel(),
@@ -1216,7 +1844,94 @@ class _EditInfoPageState extends State<EditInfoPage> {
     );
   }
 
+  Component _buildExistingBusinessNoticeCard() {
+    final biz = _existingBusinessProfile!;
+    final String bizUid = (biz['uid'] ?? biz['id'] ?? '').toString();
+    final String bizUsername = (biz['username'] ?? '').toString().trim();
+    final String bizDisplayName =
+        (biz['displayName'] ?? bizUsername).toString().trim();
+    final String bizEditPath = bizUsername.isNotEmpty
+        ? '/@$bizUsername/edit-info'
+        : '/edit-info?userId=$bizUid';
+
+    return div(
+      attributes: const {
+        'style': 'border: 1px solid #D0BCFF; border-radius: 8px; padding: 16px; background: rgba(232, 222, 248, 0.2); display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;'
+      },
+      [
+        h3(
+          [Component.text('Business Managed Profile Already Created')],
+          attributes: const {'style': 'margin: 0; font-size: 14px; font-weight: bold; color: #1D192B;'},
+        ),
+        p(
+          [
+            Component.text(
+              'You already have a managed business profile: $bizDisplayName (@$bizUsername). Only one business managed profile can be created per account.',
+            ),
+          ],
+          attributes: const {'style': 'margin: 0; font-size: 12px; color: #4b5563; line-height: 1.45;'},
+        ),
+        div(
+          attributes: const {'style': 'display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px;'},
+          [
+            a(
+              [Component.text('edit @$bizUsername')],
+              href: bizEditPath,
+              classes: 'btn-primary nav-pill mb-0',
+              attributes: const {
+                'style': 'display: inline-flex; align-items: center; padding: 8px 16px; font-size: 12px; font-weight: bold; background-color: #6750A4; border: none; border-radius: 50px; color: white; text-decoration: none; cursor: pointer;',
+              },
+              events: {
+                'click': (dynamic e) {
+                  try {
+                    e.preventDefault();
+                  } catch (_) {}
+                  Router.of(context).push(bizEditPath);
+                },
+              },
+            ),
+            if (_initialUsername.isNotEmpty)
+              a(
+                [Component.text('view in managed profiles')],
+                href: '/@$_initialUsername/settings/managed_profiles',
+                classes: 'profile-btn',
+                attributes: const {
+                  'style': 'display: inline-flex; align-items: center; padding: 8px 14px; font-size: 12px; font-weight: bold; border: 1px solid #ccc; background: white; color: #374151; text-decoration: none; cursor: pointer;',
+                },
+                events: {
+                  'click': (dynamic e) {
+                    try {
+                      e.preventDefault();
+                    } catch (_) {}
+                    Router.of(context).push('/@$_initialUsername/settings/managed_profiles');
+                  },
+                },
+              ),
+            button(
+              [Component.text('back to person profile')],
+              classes: 'profile-btn',
+              attributes: const {
+                'type': 'button',
+                'style': 'padding: 8px 14px; font-size: 12px; font-weight: bold; border: 1px solid #ccc; background: white; color: #374151; cursor: pointer;',
+              },
+              events: {
+                'click': (_) => setState(() {
+                  _profileType = 'person';
+                  _statusMessage = null;
+                  _isError = false;
+                }),
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Component _buildBusinessHoursSection() {
+    final bool isOpenToPublic = _activeIsOpenToPublic;
+    final String keyPrefix = _isCreatingBusinessManagedProfile ? 'biz' : 'main';
+
     return div(
       classes: 'flex-col w-full mb-2',
       attributes: const {'style': 'width: 100%; box-sizing: border-box;'},
@@ -1229,26 +1944,30 @@ class _EditInfoPageState extends State<EditInfoPage> {
           attributes: {
             'style':
             'display: flex; align-items: center; gap: 8px; padding: 10px 12px; '
-                'border: 1px solid ${_isOpenToPublic ? "#D0BCFF" : "#e5e7eb"}; '
+                'border: 1px solid ${isOpenToPublic ? "#D0BCFF" : "#e5e7eb"}; '
                 'border-radius: 8px; '
-                'background-color: ${_isOpenToPublic ? "rgba(232, 222, 248, 0.25)" : "#fafafa"}; '
-                'margin-bottom: ${_isOpenToPublic ? "14px" : "0"}; '
+                'background-color: ${isOpenToPublic ? "rgba(232, 222, 248, 0.25)" : "#fafafa"}; '
+                'margin-bottom: ${isOpenToPublic ? "14px" : "0"}; '
                 'box-sizing: border-box;',
           },
           [
             input(
-              key: ValueKey('open-to-public-check-$_isOpenToPublic'),
+              key: ValueKey('$keyPrefix-open-to-public-check-$isOpenToPublic'),
               type: InputType.checkbox,
               attributes: {
                 'id': 'edit-info-open-to-public-checkbox',
-                if (_isOpenToPublic) 'checked': 'true',
+                if (isOpenToPublic) 'checked': 'true',
                 'style':
                 'width: 16px; height: 16px; margin: 0; padding: 0; cursor: pointer; accent-color: #6750A4; flex-shrink: 0;',
               },
               events: {
                 'change': (e) {
                   setState(() {
-                    _isOpenToPublic = !_isOpenToPublic;
+                    if (_isCreatingBusinessManagedProfile) {
+                      _bizIsOpenToPublic = !_bizIsOpenToPublic;
+                    } else {
+                      _isOpenToPublic = !_isOpenToPublic;
+                    }
                   });
                 },
               },
@@ -1263,7 +1982,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
             ),
           ],
         ),
-        if (_isOpenToPublic)
+        if (isOpenToPublic)
           div(
             attributes: const {
               'style':
@@ -1315,10 +2034,13 @@ class _EditInfoPageState extends State<EditInfoPage> {
   }
 
   Component _buildBusinessDayRow(String day) {
-    final dayHours = _businessHours[day] ?? const BusinessDayHours();
+    final hoursMap = _activeBusinessHours;
+    final resetMap = _activeDayResetVersion;
+    final String keyPrefix = _isCreatingBusinessManagedProfile ? 'biz' : 'main';
+    final dayHours = hoursMap[day] ?? const BusinessDayHours();
     final dayLabel = kBusinessDayLabels[day] ?? day;
-    final resetVer = _dayResetVersion[day] ?? 0;
-    final checkboxId = 'biz-hours-day-$day';
+    final resetVer = resetMap[day] ?? 0;
+    final checkboxId = '$keyPrefix-biz-hours-day-$day';
 
     return div(
       attributes: const {
@@ -1332,7 +2054,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
           },
           [
             input(
-              key: ValueKey('biz-day-check-$day-${dayHours.isOpen}'),
+              key: ValueKey('$keyPrefix-biz-day-check-$day-${dayHours.isOpen}'),
               type: InputType.checkbox,
               attributes: {
                 'id': checkboxId,
@@ -1345,14 +2067,14 @@ class _EditInfoPageState extends State<EditInfoPage> {
                   setState(() {
                     final nextOpen = !dayHours.isOpen;
                     if (!nextOpen) {
-                      _businessHours[day] = const BusinessDayHours(
+                      hoursMap[day] = const BusinessDayHours(
                         isOpen: false,
                         open: '',
                         close: '',
                       );
-                      _dayResetVersion[day] = resetVer + 1;
+                      resetMap[day] = resetVer + 1;
                     } else {
-                      _businessHours[day] = dayHours.copyWith(isOpen: true);
+                      hoursMap[day] = dayHours.copyWith(isOpen: true);
                     }
                   });
                 },
@@ -1370,7 +2092,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
           ],
         ),
         input(
-          key: ValueKey('biz-day-open-$day-$resetVer'),
+          key: ValueKey('$keyPrefix-biz-day-open-$day-$resetVer'),
           attributes: {
             'type': 'text',
             'placeholder': dayHours.isOpen ? '9:00 AM' : 'Closed',
@@ -1385,8 +2107,8 @@ class _EditInfoPageState extends State<EditInfoPage> {
             'input': (e) {
               final val = getInputValue(e);
               setState(() {
-                final current = _businessHours[day] ?? const BusinessDayHours();
-                _businessHours[day] = current.copyWith(
+                final current = hoursMap[day] ?? const BusinessDayHours();
+                hoursMap[day] = current.copyWith(
                   open: val,
                   isOpen: current.isOpen || val.trim().isNotEmpty,
                 );
@@ -1395,7 +2117,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
           },
         ),
         input(
-          key: ValueKey('biz-day-close-$day-$resetVer'),
+          key: ValueKey('$keyPrefix-biz-day-close-$day-$resetVer'),
           attributes: {
             'type': 'text',
             'placeholder': dayHours.isOpen ? '5:00 PM' : 'Closed',
@@ -1410,8 +2132,8 @@ class _EditInfoPageState extends State<EditInfoPage> {
             'input': (e) {
               final val = getInputValue(e);
               setState(() {
-                final current = _businessHours[day] ?? const BusinessDayHours();
-                _businessHours[day] = current.copyWith(
+                final current = hoursMap[day] ?? const BusinessDayHours();
+                hoursMap[day] = current.copyWith(
                   close: val,
                   isOpen: current.isOpen || val.trim().isNotEmpty,
                 );
