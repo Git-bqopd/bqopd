@@ -218,7 +218,10 @@ class WebGameService implements IGameService {
 
   @override
   Future<void> saveBattleLog(BattleLog log) async {
-    await fsAddDoc(_battlePath, jsonEncode(log.toMap()));
+    final uid = getCurrentUserId();
+    if (uid == null || uid.isEmpty) return;
+    final payload = Map<String, dynamic>.from(log.toMap())..['ownerId'] = uid;
+    await fsAddDoc(_battlePath, jsonEncode(payload));
 
     if (log.winnerId == log.attackerId && log.attackerId.isNotEmpty) {
       await fsUpdateDoc(

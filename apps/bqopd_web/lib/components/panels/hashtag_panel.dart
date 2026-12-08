@@ -82,15 +82,22 @@ class _HashtagRowPanelState extends State<HashtagRowPanel> {
       return;
     }
     final cleanTag = tag.toLowerCase().replaceAll('#', '').trim();
+    if (cleanTag.isEmpty) return;
     if (isSelected) {
       await fsUpdateDoc(
         'images/${component.imageId}',
-        jsonEncode({'tags.$cleanTag': WebFieldValue.arrayRemove([uid])}),
+        jsonEncode({
+          'tags.$cleanTag': WebFieldValue.arrayRemove([uid]),
+          'lastVotedTag': cleanTag,
+        }),
       );
     } else {
       await fsUpdateDoc(
         'images/${component.imageId}',
-        jsonEncode({'tags.$cleanTag': WebFieldValue.arrayUnion([uid])}),
+        jsonEncode({
+          'tags.$cleanTag': WebFieldValue.arrayUnion([uid]),
+          'lastVotedTag': cleanTag,
+        }),
       );
     }
   }
@@ -108,7 +115,10 @@ class _HashtagRowPanelState extends State<HashtagRowPanel> {
     }
     await fsUpdateDoc(
       'images/${component.imageId}',
-      jsonEncode({'tags.$text': WebFieldValue.arrayUnion([uid])}),
+      jsonEncode({
+        'tags.$text': WebFieldValue.arrayUnion([uid]),
+        'lastVotedTag': text,
+      }),
     );
     setState(() {
       _newTagText = "";
@@ -287,15 +297,22 @@ class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
       return;
     }
     final cleanTag = tag.toLowerCase().replaceAll('#', '').trim();
+    if (cleanTag.isEmpty) return;
     if (isSelected) {
       await fsUpdateDoc(
         'images/${component.imageId}',
-        jsonEncode({'tags.$cleanTag': WebFieldValue.arrayRemove([uid])}),
+        jsonEncode({
+          'tags.$cleanTag': WebFieldValue.arrayRemove([uid]),
+          'lastVotedTag': cleanTag,
+        }),
       );
     } else {
       await fsUpdateDoc(
         'images/${component.imageId}',
-        jsonEncode({'tags.$cleanTag': WebFieldValue.arrayUnion([uid])}),
+        jsonEncode({
+          'tags.$cleanTag': WebFieldValue.arrayUnion([uid]),
+          'lastVotedTag': cleanTag,
+        }),
       );
     }
   }
@@ -313,7 +330,10 @@ class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
     }
     await fsUpdateDoc(
       'images/${component.imageId}',
-      jsonEncode({'tags.$text': WebFieldValue.arrayUnion([uid])}),
+      jsonEncode({
+        'tags.$text': WebFieldValue.arrayUnion([uid]),
+        'lastVotedTag': text,
+      }),
     );
     setState(() {
       _newTagText = "";

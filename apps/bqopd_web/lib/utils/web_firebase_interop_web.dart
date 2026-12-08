@@ -1535,6 +1535,7 @@ external JSFunction _fsListenQuery(
     JSString? orderBy,
     JSBoolean? desc,
     JSFunction callback,
+    JSFunction? onError,
     );
 FirebaseSubscription fsListenQuery(
     String path,
@@ -1543,8 +1544,9 @@ FirebaseSubscription fsListenQuery(
     String? valueJson,
     String? orderBy,
     bool? desc,
-    void Function(String) callback,
-    ) {
+    void Function(String) callback, {
+    void Function(String)? onError,
+    }) {
   final jsFunc = _fsListenQuery(
     path.toJS,
     field?.toJS,
@@ -1552,6 +1554,54 @@ FirebaseSubscription fsListenQuery(
     valueJson?.toJS,
     orderBy?.toJS,
     desc?.toJS,
+    ((JSString str) => callback(str.toDart)).toJS,
+    onError == null ? null : ((JSString err) => onError(err.toDart)).toJS,
+  );
+  return WebSubscription(jsFunc);
+}
+
+@JS('fsListenQueryMulti')
+external JSFunction _fsListenQueryMulti(
+    JSString path,
+    JSString filtersJson,
+    JSString? orderBy,
+    JSBoolean desc,
+    JSFunction callback,
+    JSFunction? onError,
+    );
+FirebaseSubscription fsListenQueryMulti(
+    String path,
+    List<Map<String, dynamic>> filters,
+    void Function(String) callback, {
+    String? orderBy,
+    bool desc = false,
+    void Function(String)? onError,
+    }) {
+  final jsFunc = _fsListenQueryMulti(
+    path.toJS,
+    jsonEncode(filters).toJS,
+    orderBy?.toJS,
+    desc.toJS,
+    ((JSString str) => callback(str.toDart)).toJS,
+    onError == null ? null : ((JSString err) => onError(err.toDart)).toJS,
+  );
+  return WebSubscription(jsFunc);
+}
+
+@JS('fsListenCommentsForImage')
+external JSFunction _fsListenCommentsForImage(
+    JSString imageId,
+    JSString currentUid,
+    JSFunction callback,
+    );
+FirebaseSubscription fsListenCommentsForImage(
+    String imageId,
+    String currentUid,
+    void Function(String) callback,
+    ) {
+  final jsFunc = _fsListenCommentsForImage(
+    imageId.toJS,
+    currentUid.toJS,
     ((JSString str) => callback(str.toDart)).toJS,
   );
   return WebSubscription(jsFunc);
@@ -1578,6 +1628,31 @@ Future<String> fsQuery(
     op.toJS,
     valueJson.toJS,
     orderBy.toJS,
+  ).toDart;
+  return (jsRes as JSString).toDart;
+}
+
+@JS('fsQueryMulti')
+external JSPromise _fsQueryMulti(
+    JSString path,
+    JSString filtersJson,
+    JSString? orderBy,
+    JSBoolean desc,
+    JSNumber? limitCount,
+    );
+Future<String> fsQueryMulti(
+    String path,
+    List<Map<String, dynamic>> filters, {
+    String? orderBy,
+    bool desc = false,
+    int? limit,
+    }) async {
+  final jsRes = await _fsQueryMulti(
+    path.toJS,
+    jsonEncode(filters).toJS,
+    orderBy?.toJS,
+    desc.toJS,
+    limit?.toJS,
   ).toDart;
   return (jsRes as JSString).toDart;
 }

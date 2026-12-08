@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 
 class GameService implements IGameService {
@@ -58,7 +59,10 @@ class GameService implements IGameService {
 
   @override
   Future<void> saveBattleLog(BattleLog log) async {
-    await _publicCollection('game_battles').add(log.toMap());
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    final payload = Map<String, dynamic>.from(log.toMap())..['ownerId'] = uid;
+    await _publicCollection('game_battles').add(payload);
 
     if (log.winnerId == log.attackerId) {
       _publicCollection('game_characters').doc(log.attackerId).update({'wins': FieldValue.increment(1)});

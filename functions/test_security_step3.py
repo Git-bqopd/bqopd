@@ -76,6 +76,7 @@ class Step3XssTests(unittest.TestCase):
 
     with mock.patch.object(functions_main.firestore, "client", return_value=fake_db), \
          mock.patch.object(functions_main.storage, "bucket", return_value=mock.Mock()), \
+         mock.patch.object(functions_main, "_enforce_rate_limit"), \
          mock.patch.object(functions_main, "get_maps_api_key", return_value="test-server-key"), \
          mock.patch.object(functions_main, "download_remote_image", return_value=fake_map_img), \
          mock.patch.object(

@@ -52,7 +52,7 @@ class StubEngagementRepository implements IEngagementRepository {
   @override
   Stream<List<Map<String, dynamic>>> watchImageComments(String imageId) => Stream.value([]);
   @override
-  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? fanzineShortCode, String? displayName, String? username}) async {}
+  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? fanzineShortCode, String? displayName, String? username, String? replyToCommentId}) async {}
   @override
   Future<void> deleteComment(String commentId, String imageId) async {}
   @override
@@ -117,7 +117,11 @@ class StubUserRepository implements IUserRepository {
   @override
   Future<void> updateProfile(String uid, Map<String, dynamic> data) async {}
   @override
-  Stream<List<Map<String, dynamic>>> watchUserWorks(String uid) => Stream.value([]);
+  Stream<List<Map<String, dynamic>>> watchUserWorks(
+    String uid, {
+    bool includeDrafts = false,
+  }) =>
+      Stream.value([]);
   @override
   Stream<List<Map<String, dynamic>>> watchUserMentions(String uid) => Stream.value([]);
   @override

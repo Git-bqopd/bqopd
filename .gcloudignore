@@ -21,3 +21,12 @@ venv/
 .idea/
 .vscode/
 *.iml
+
+# Ignore local environment files, secrets, Firebase CLI caches, and Cloud Functions
+*.local
+.env
+.env.*
+**/.env
+**/.env.*
+functions/
+.firebase/

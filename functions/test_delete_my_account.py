@@ -42,7 +42,9 @@ class _FakeDocRef:
   def update(self, updates):
     curr = dict(self._store.docs.get(self.path, {}))
     for k, v in updates.items():
-      if type(v).__name__ == "ArrayRemove":
+      if v is functions_main.firestore.DELETE_FIELD:
+        curr.pop(k, None)
+      elif type(v).__name__ == "ArrayRemove":
         existing = list(curr.get(k, []))
         curr[k] = [item for item in existing if item not in v.values]
       else:
@@ -218,6 +220,7 @@ class DeleteMyAccountTests(unittest.TestCase):
         "shortcodes/DRAFT11": {"type": "fanzine", "contentId": "fz_draft"},
         "fanzines/fz_live": {
             "ownerId": "other_owner",
+            "editorId": uid,
             "isLive": True,
             "editors": [uid, "other_owner"],
         },
@@ -236,12 +239,42 @@ class DeleteMyAccountTests(unittest.TestCase):
             "fileUrl": community_url,
             "creators": [{"uid": uid, "name": "Alice", "role": "Artist"}],
         },
+        "artifacts/bqopd/public/data/comments/c_user": {
+            "authorUid": uid,
+            "userId": uid,
+            "displayName": "Alice Secret",
+            "username": "alice",
+            "location": "123 Secret Ln, Madison, WI",
+            "city": "Madison",
+            "state": "WI",
+            "geo": {"lat": 43.07, "lng": -89.4},
+            "text": "Hello!",
+        },
+        "artifacts/bqopd/public/data/comments/c_letter": {
+            "sourceType": "letter_column",
+            "authorUid": uid,
+            "userId": "managed_historical_1",
+            "displayName": "Historical Author",
+            "location": "La Crosse, WI",
+            "geo": {"lat": 43.8, "lng": -91.2},
+            "text": "Archival letter",
+        },
+        "artifacts/bqopd/public/data/game_characters/char_1": {
+            "ownerId": uid,
+            "name": "AliceRunner",
+        },
+        "artifacts/bqopd/public/data/game_characters/char_other": {
+            "ownerId": "other_user",
+            "name": "OtherRunner",
+        },
     })
     bucket = _FakeBucket(
         "bqopd-9ce06.appspot.com",
         [
             f"uploads/{uid}/folio_assets/fz_live/img_live/original.webp",
             f"uploads/{uid}/draft_upload.jpg",
+            "fanzines/fz_draft/cover/cover.webp",
+            "fanzines/fz_live/cover/cover.webp",
         ],
     )
 
@@ -274,20 +307,48 @@ class DeleteMyAccountTests(unittest.TestCase):
     self.assertNotIn("images/img_draft", db.docs)
     self.assertNotIn("shortcodes/IMGDRFT", db.docs)
 
+    # Non-owned live fanzine editorId cleared
+    self.assertEqual(db.docs["fanzines/fz_live"]["editorId"], "")
+    self.assertNotIn(uid, db.docs["fanzines/fz_live"]["editors"])
+
     # Follow graph decremented safely
     self.assertEqual(db.docs["profiles/user_b"]["followerCount"], 3)
     self.assertNotIn(f"profiles/user_b/followers/{uid}", db.docs)
     self.assertEqual(db.docs["profiles/user_c"]["followingCount"], 1)
     self.assertNotIn(f"profiles/user_c/following/{uid}", db.docs)
 
-    # Community live image anonymized & its blob preserved; draft blob deleted
+    # Community live image anonymized & its blob preserved; draft blobs (uploads + draft fanzine) deleted
     self.assertEqual(db.docs["images/img_live"]["uploaderId"], "deleted_user")
     self.assertTrue(db.docs["images/img_live"]["uploaderDeleted"])
     self.assertEqual(db.docs["images/img_live"]["creators"][0]["name"], "Deleted User")
-    self.assertEqual(
+    self.assertCountEqual(
         bucket.deleted,
-        [f"uploads/{uid}/draft_upload.jpg"],
+        [
+            f"uploads/{uid}/draft_upload.jpg",
+            "fanzines/fz_draft/cover/cover.webp",
+        ],
     )
+
+    # User-authored comment PII anonymized & geo stripped; archival letter writer preserved
+    c_user = db.docs["artifacts/bqopd/public/data/comments/c_user"]
+    self.assertEqual(c_user["authorUid"], "deleted_user")
+    self.assertEqual(c_user["userId"], "deleted_user")
+    self.assertEqual(c_user["displayName"], "Deleted User")
+    self.assertEqual(c_user["username"], "deleted_user")
+    self.assertEqual(c_user["location"], "")
+    self.assertEqual(c_user["city"], "")
+    self.assertEqual(c_user["state"], "")
+    self.assertNotIn("geo", c_user)
+
+    c_letter = db.docs["artifacts/bqopd/public/data/comments/c_letter"]
+    self.assertEqual(c_letter["authorUid"], "deleted_user")
+    self.assertEqual(c_letter["userId"], "managed_historical_1")
+    self.assertEqual(c_letter["displayName"], "Historical Author")
+    self.assertIn("geo", c_letter)
+
+    # Game characters owned by uid deleted; others untouched
+    self.assertNotIn("artifacts/bqopd/public/data/game_characters/char_1", db.docs)
+    self.assertIn("artifacts/bqopd/public/data/game_characters/char_other", db.docs)
 
     # Audit log contains zero PII
     audit_entries = [v for k, v in db.docs.items() if k.startswith("audit_log/")]

@@ -4,6 +4,7 @@ import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
+import '../utils/server_response.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/firebase_mocks.dart';
 import '../utils/unsaved_fanzine_registry.dart';
@@ -408,11 +409,22 @@ class _PublisherPageState extends State<PublisherPage> {
 
   @override
   Component build(BuildContext context) {
+    if (!kIsWeb) {
+      setServerHeader(context, 'Cache-Control', 'no-store');
+    }
+    final headComponent = Document.head(
+      title: 'Publisher Desk | bqopd',
+      meta: const {'robots': 'noindex'},
+    );
+
     if (!_authCheckCompleted || _loading) {
       return div(
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh;'},
-        [p([Component.text('Loading publisher session...')])],
+        [
+          headComponent,
+          p([Component.text('Loading publisher session...')]),
+        ],
       );
     }
 
@@ -421,6 +433,7 @@ class _PublisherPageState extends State<PublisherPage> {
         classes: 'flex-col items-center justify-center w-full p-8',
         attributes: const {'style': 'min-height: 100vh; text-align: center;'},
         [
+          headComponent,
           h2([Component.text('Publisher Desk Access Restricted')], classes: 'font-bold text-lg text-black mb-2'),
           p([Component.text('The /publisher workspace is restricted to Admins and Moderators.')], classes: 'text-sm text-gray mb-4'),
           a(
@@ -468,6 +481,7 @@ class _PublisherPageState extends State<PublisherPage> {
     return div(
       classes: 'w-full h-full',
       [
+        headComponent,
         FanzineLayout(
           fanzineId: _activeFanzineId,
           shortCode: _fanzineData?['shortCode'],

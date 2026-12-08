@@ -408,8 +408,12 @@ def resolve_or_cache_geocode(
           f" '{clean_loc}': {_redact_secrets(e)}"
       )
 
-  # 3. Fallback to Nominatim if Google Geocoding was unavailable
-  if not resolved:
+  # 3. Optional Nominatim fallback (dev-only; disabled in production when MAPS_API_KEY is used)
+  if (
+      not resolved
+      and not active_key
+      and os.environ.get("ALLOW_NOMINATIM_FALLBACK", "").lower() == "true"
+  ):
     try:
       encoded = urllib.parse.quote(clean_loc)
       url = (
@@ -1770,6 +1774,87 @@ def _is_staff_claims(token: Dict[str, Any]) -> bool:
   )
 
 
+MAX_GEOCODE_ADDRESS_CHARS = 300
+MAX_FOLIO_COMPILE_PAGES = 64
+MAX_FOLIO_FULL_TEXT_BYTES = 250 * 1024
+MAX_DISPLAY_LIST_BYTES = 2 * 1024 * 1024
+
+
+def _execute_rate_limit_tx(
+    transaction: Any,
+    db: firestore.Client,
+    *,
+    uid: str,
+    bucket_key: str,
+    max_requests: int,
+    window_seconds: int,
+    now_epoch: float,
+) -> int:
+  """Sliding-window per-UID rate limiter stored in `rate_limits/{uid}`."""
+  ref = db.collection("rate_limits").document(uid)
+  snap = ref.get(transaction=transaction)
+  data = (snap.to_dict() or {}) if snap.exists else {}
+  buckets = dict(data.get("buckets") or {})
+  raw_stamps = buckets.get(bucket_key) or []
+  cutoff = now_epoch - float(window_seconds)
+  recent = [
+      float(ts)
+      for ts in raw_stamps
+      if isinstance(ts, (int, float)) and float(ts) > cutoff
+  ]
+  if len(recent) >= max_requests:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+        message=(
+            f"Rate limit exceeded for {bucket_key}. "
+            "Please wait a moment and try again."
+        ),
+    )
+  recent.append(now_epoch)
+  buckets[bucket_key] = recent
+  transaction.set(
+      ref,
+      {
+          "buckets": buckets,
+          "updatedAt": firestore.SERVER_TIMESTAMP,
+      },
+      merge=True,
+  )
+  return len(recent)
+
+
+def _enforce_rate_limit(
+    caller_uid: str,
+    caller_token: Dict[str, Any],
+    bucket_key: str,
+    *,
+    max_requests: int,
+    window_seconds: int = 60,
+    db: Optional[firestore.Client] = None,
+) -> None:
+  """Enforces a per-UID sliding-window rate limit (5x headroom for staff)."""
+  effective_max = (
+      max_requests * 5 if _is_staff_claims(caller_token) else max_requests
+  )
+  client = db if db is not None else firestore.client()
+  now_epoch = time.time()
+  transaction = client.transaction()
+
+  @firestore.transactional
+  def _run(tx: Any) -> int:
+    return _execute_rate_limit_tx(
+        tx,
+        client,
+        uid=caller_uid,
+        bucket_key=bucket_key,
+        max_requests=effective_max,
+        window_seconds=window_seconds,
+        now_epoch=now_epoch,
+    )
+
+  _run(transaction)
+
+
 def _validate_safe_id(value: Any, field_name: str) -> str:
   """Validates Firestore/Storage document identifiers against path traversal."""
   if not isinstance(value, str):
@@ -2017,7 +2102,7 @@ def _stamp_printed_comments_on_page(
 @https_fn.on_call(secrets=[MAPS_API_KEY])
 def geocode_address(req: https_fn.CallableRequest) -> Dict[str, Any]:
   """Server-side verified address geocoding with Firestore caching."""
-  _require_auth(req)
+  caller_uid, caller_token = _require_auth(req)
 
   data = req.data or {}
   raw_address = data.get("address", "")
@@ -2026,8 +2111,26 @@ def geocode_address(req: https_fn.CallableRequest) -> Dict[str, Any]:
         https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
         "An 'address' string parameter is required.",
     )
+  clean_address = raw_address.strip()
+  if len(clean_address) > MAX_GEOCODE_ADDRESS_CHARS:
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        f"'address' must be {MAX_GEOCODE_ADDRESS_CHARS} characters or fewer.",
+    )
 
-  res = resolve_or_cache_geocode(raw_address.strip(), api_key=get_maps_api_key())
+  db = firestore.client()
+  _enforce_rate_limit(
+      caller_uid,
+      caller_token,
+      "geocode_address",
+      max_requests=30,
+      window_seconds=60,
+      db=db,
+  )
+
+  res = resolve_or_cache_geocode(
+      clean_address, db=db, api_key=get_maps_api_key()
+  )
   if res:
     return {
         "status": "success",
@@ -2037,7 +2140,7 @@ def geocode_address(req: https_fn.CallableRequest) -> Dict[str, Any]:
   return {
       "status": "error",
       "message": (
-          f"Could not resolve geographic coordinates for '{raw_address}'."
+          f"Could not resolve geographic coordinates for '{clean_address}'."
       ),
   }
 
@@ -2051,7 +2154,7 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
   Uses inscribed-circle boundary checks so rectangular geohash rings never
   exclude closer East-West letters in favor of farther North-South letters.
   """
-  _require_auth(req)
+  caller_uid, caller_token = _require_auth(req)
 
   data = req.data or {}
   try:
@@ -2062,12 +2165,32 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
         https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
         "Valid numeric 'lat' and 'lng' parameters are required.",
     )
+  if not (-90.0 <= target_lat <= 90.0 and -180.0 <= target_lng <= 180.0):
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        "'lat' and 'lng' must be valid geographic coordinates.",
+    )
 
-  limit = int(data.get("limit", 20))
+  try:
+    limit = int(data.get("limit", 20))
+    max_radius = float(data.get("max_radius_miles", 5000.0))
+  except (TypeError, ValueError):
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        "'limit' and 'max_radius_miles' must be numeric.",
+    )
   limit = max(1, min(limit, 480))
-  max_radius = float(data.get("max_radius_miles", 5000.0))
+  max_radius = max(0.0, min(max_radius, 25000.0))
 
   db = firestore.client()
+  _enforce_rate_limit(
+      caller_uid,
+      caller_token,
+      "query_nearest_letters",
+      max_requests=30,
+      window_seconds=60,
+      db=db,
+  )
   comments_col = (
       db.collection("artifacts")
       .document("bqopd")
@@ -2091,6 +2214,8 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
     doc_id = doc.id
     seen_ids.add(doc_id)
     doc_data = doc.to_dict() or {}
+    if doc_data.get("printStatus", "printed") != "printed":
+      continue
     geo = doc_data.get("geo") or {}
     l_lat = geo.get("lat")
     l_lng = geo.get("lng")
@@ -2127,6 +2252,8 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
         continue
       seen_ids.add(doc_id)
       doc_data = doc.to_dict() or {}
+      if doc_data.get("printStatus", "printed") != "printed":
+        continue
       geo = doc_data.get("geo") or {}
       l_lat = geo.get("lat")
       l_lng = geo.get("lng")
@@ -2166,6 +2293,8 @@ def query_nearest_letters(req: https_fn.CallableRequest) -> Dict[str, Any]:
         continue
       seen_ids.add(doc_id)
       doc_data = doc.to_dict() or {}
+      if doc_data.get("printStatus", "printed") != "printed":
+        continue
       geo = doc_data.get("geo") or {}
       l_lat = geo.get("lat")
       l_lng = geo.get("lng")
@@ -2255,7 +2384,7 @@ def _build_static_map_url(
 @https_fn.on_call(secrets=[MAPS_API_KEY])
 def fetch_static_map(req: https_fn.CallableRequest) -> Dict[str, Any]:
   """Fetches an official Google Maps Static API image server-side."""
-  _require_auth(req)
+  caller_uid, caller_token = _require_auth(req)
 
   data = req.data or {}
   markers = data.get("markers", [])
@@ -2280,6 +2409,14 @@ def fetch_static_map(req: https_fn.CallableRequest) -> Dict[str, Any]:
         https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
         "Google Maps API key is not configured on the server.",
     )
+
+  _enforce_rate_limit(
+      caller_uid,
+      caller_token,
+      "fetch_static_map",
+      max_requests=20,
+      window_seconds=60,
+  )
 
   url = _build_static_map_url(
       api_key=api_key,
@@ -2341,34 +2478,66 @@ def compile_publisher_folio(req: https_fn.CallableRequest) -> Dict[str, Any]:
   template_id = data.get("templateId", "basic_text")
   start_page_number = int(data.get("startPageNumber", 1))
 
+  if isinstance(full_text, str) and len(full_text.encode("utf-8")) > MAX_FOLIO_FULL_TEXT_BYTES:
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        f"'fullText' exceeds maximum {MAX_FOLIO_FULL_TEXT_BYTES} byte limit.",
+    )
+  if isinstance(display_list_raw, str) and len(display_list_raw.encode("utf-8")) > MAX_DISPLAY_LIST_BYTES:
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        "'displayList' exceeds maximum payload size.",
+    )
+
+  display_list: Dict[str, Any] = {}
+  if display_list_raw:
+    if isinstance(display_list_raw, str):
+      try:
+        parsed_dl = json.loads(display_list_raw)
+        display_list = parsed_dl if isinstance(parsed_dl, dict) else {}
+      except Exception:
+        display_list = {}
+    elif isinstance(display_list_raw, dict):
+      display_list = display_list_raw
+    dl_pages = display_list.get("pages", [])
+    if isinstance(dl_pages, list) and len(dl_pages) > MAX_FOLIO_COMPILE_PAGES:
+      raise https_fn.HttpsError(
+          https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+          f"Cannot compile more than {MAX_FOLIO_COMPILE_PAGES} pages per request.",
+      )
+  elif not (isinstance(full_text, str) and full_text.strip()):
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        "Either 'displayList' or non-empty 'fullText' must be provided.",
+    )
+
   db = firestore.client()
   bucket = storage.bucket()
   fz_data, _ = _verify_fanzine_write_access(
       db, fanzine_id, caller_uid, caller_token
+  )
+  _enforce_rate_limit(
+      caller_uid,
+      caller_token,
+      "compile_publisher_folio",
+      max_requests=10,
+      window_seconds=60,
+      db=db,
   )
   image_status = _status_from_fanzine_data(fz_data)
 
   # 1. Primary: Use pre-calculated PageDisplayList from Dart layout engine
   pages_and_text: List[Tuple[Image.Image, str, str]] = []
   if display_list_raw:
-    if isinstance(display_list_raw, str):
-      try:
-        display_list = json.loads(display_list_raw)
-      except Exception:
-        display_list = {}
-    elif isinstance(display_list_raw, dict):
-      display_list = display_list_raw
-    else:
-      display_list = {}
     pages_and_text = rasterize_display_list(display_list)
-  elif full_text and full_text.strip():
-    raw_pages = render_publisher_pages_internal(full_text)
-    pages_and_text = [(canvas, text, "") for canvas, text in raw_pages]
   else:
-    raise https_fn.HttpsError(
-        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-        "Either 'displayList' or non-empty 'fullText' must be provided.",
-    )
+    raw_pages = render_publisher_pages_internal(full_text)
+    if len(raw_pages) > MAX_FOLIO_COMPILE_PAGES:
+      raise https_fn.HttpsError(
+          https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+          f"Cannot compile more than {MAX_FOLIO_COMPILE_PAGES} pages per request.",
+      )
+    pages_and_text = [(canvas, text, "") for canvas, text in raw_pages]
 
   if not pages_and_text:
     return {"status": "success", "count": 0, "pages": []}
@@ -2513,6 +2682,17 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
   title_param = data.get("title")
   page_number_param = data.get("pageNumber")
 
+  if isinstance(text, str) and len(text.encode("utf-8")) > MAX_FOLIO_FULL_TEXT_BYTES:
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        f"'text' exceeds maximum {MAX_FOLIO_FULL_TEXT_BYTES} byte limit.",
+    )
+  if isinstance(display_list_raw, str) and len(display_list_raw.encode("utf-8")) > MAX_DISPLAY_LIST_BYTES:
+    raise https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        "'displayList' exceeds maximum payload size.",
+    )
+
   db = firestore.client()
   bucket = storage.bucket()
   fz_data, fz_exists = _verify_fanzine_write_access(
@@ -2520,6 +2700,14 @@ def compile_publisher_page(req: https_fn.CallableRequest) -> Dict[str, Any]:
   )
   doc_exists = _verify_image_write_access(
       db, image_id, fanzine_id, caller_uid, caller_token, fz_exists
+  )
+  _enforce_rate_limit(
+      caller_uid,
+      caller_token,
+      "compile_publisher_page",
+      max_requests=60,
+      window_seconds=60,
+      db=db,
   )
   image_status = _status_from_fanzine_data(fz_data)
 
@@ -2780,6 +2968,14 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
   _verify_image_write_access(
       db, cover_image_id, fanzine_id, caller_uid, caller_token, fz_exists
   )
+  _enforce_rate_limit(
+      caller_uid,
+      caller_token,
+      "compile_map_cover",
+      max_requests=15,
+      window_seconds=60,
+      db=db,
+  )
   image_status = _status_from_fanzine_data(fz_data)
   api_key = get_maps_api_key()
 
@@ -2856,8 +3052,8 @@ def compile_map_cover(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   cover_title = str(
       data.get("title") or f"Letters near {center.get('address', '')}"
-  )
-  center_addr = str(center.get("address", "") or "")
+  )[:300]
+  center_addr = str(center.get("address", "") or "")[:300]
   escaped_cover_title = html.escape(cover_title, quote=True)
   escaped_center_addr = html.escape(center_addr, quote=True)
   cover_text = f"Map Cover: {cover_title}\nCenter: {center_addr}\nLetters: {len(letters)}"
@@ -3118,6 +3314,8 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "anonymizedFanzines": 0,
       "deletedImages": 0,
       "anonymizedImages": 0,
+      "anonymizedComments": 0,
+      "deletedGameCharacters": 0,
       "deletedStorageObjects": 0,
       "preservedCommunityAssets": 0,
   }
@@ -3221,10 +3419,21 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
     if not fz_live:
       sc = (fz_data.get("shortCode") or "").strip()
       if sc:
-        sc_ref = db.collection("shortcodes").document(sc)
-        if sc_ref.get().exists:
-          sc_ref.delete()
-          counts["shortcodes"] += 1
+        for sc_key in dict.fromkeys((sc.upper(), sc)):
+          sc_ref = db.collection("shortcodes").document(sc_key)
+          if sc_ref.get().exists:
+            sc_ref.delete()
+            counts["shortcodes"] += 1
+      for blob in bucket.list_blobs(prefix=f"fanzines/{fz_doc.id}/"):
+        blob_name = getattr(blob, "name", "") or ""
+        if blob_name:
+          try:
+            blob.delete()
+            counts["deletedStorageObjects"] += 1
+          except Exception as e:
+            print(
+                f"[delete_my_account] Warning deleting draft fanzine blob '{blob_name}': {e}"
+            )
       _recursive_delete_doc(db, fz_doc.reference)
       counts["draftFanzines"] += 1
     else:
@@ -3237,6 +3446,11 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
         updates["editorId"] = ""
       fz_doc.reference.update(updates)
       counts["anonymizedFanzines"] += 1
+
+  for fz_doc in db.collection("fanzines").where(
+      filter=firestore.FieldFilter("editorId", "==", uid)
+  ).stream():
+    fz_doc.reference.update({"editorId": ""})
 
   for fz_doc in db.collection("fanzines").where(
       filter=firestore.FieldFilter("editors", "array_contains", uid)
@@ -3309,7 +3523,58 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   counts["preservedCommunityAssets"] = len(preserved_blob_paths)
 
-  # 5. Delete unreferenced Storage objects under uploads/{uid}/
+  # 5. Anonymize public comments authored by uid & remove game_characters
+  public_data_ref = (
+      db.collection("artifacts")
+      .document("bqopd")
+      .collection("public")
+      .document("data")
+  )
+  seen_comment_docs = {}
+  for c_field in ("authorUid", "userId"):
+    for c_doc in public_data_ref.collection("comments").where(
+        filter=firestore.FieldFilter(c_field, "==", uid)
+    ).stream():
+      seen_comment_docs[c_doc.id] = c_doc
+
+  for c_doc in seen_comment_docs.values():
+    c_data = c_doc.to_dict() or {}
+    is_archival_letter = (
+        c_data.get("sourceType") == "letter_column"
+        and c_data.get("userId") != uid
+    )
+    if is_archival_letter:
+      c_updates: Dict[str, Any] = {
+          "authorUid": "deleted_user",
+      }
+      if "authorName" in c_data:
+        c_updates["authorName"] = "Deleted User"
+    else:
+      c_updates = {
+          "authorUid": "deleted_user",
+          "userId": "deleted_user",
+          "displayName": "Deleted User",
+          "username": "deleted_user",
+          "location": "",
+          "userDeleted": True,
+          "geo": firestore.DELETE_FIELD,
+      }
+      if "authorName" in c_data:
+        c_updates["authorName"] = "Deleted User"
+      if "city" in c_data:
+        c_updates["city"] = ""
+      if "state" in c_data:
+        c_updates["state"] = ""
+    c_doc.reference.update(c_updates)
+    counts["anonymizedComments"] += 1
+
+  for char_doc in public_data_ref.collection("game_characters").where(
+      filter=firestore.FieldFilter("ownerId", "==", uid)
+  ).stream():
+    char_doc.reference.delete()
+    counts["deletedGameCharacters"] += 1
+
+  # 6. Delete unreferenced Storage objects under uploads/{uid}/
   upload_prefix = f"uploads/{uid}/"
   for blob in bucket.list_blobs(prefix=upload_prefix):
     blob_name = getattr(blob, "name", "") or ""
@@ -3320,7 +3585,7 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
       except Exception as e:
         print(f"[delete_my_account] Warning deleting blob '{blob_name}': {e}")
 
-  # 6. Delete Users/{uid}, profiles/{uid}, and roles/{uid}
+  # 7. Delete Users/{uid}, profiles/{uid}, and roles/{uid}
   if roles_ref.get().exists:
     roles_ref.delete()
   if user_snap.exists:
@@ -3328,13 +3593,13 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
   if profile_snap.exists:
     counts["profilesDocs"] = _recursive_delete_doc(db, profile_ref)
 
-  # 7. Delete Firebase Auth record (revokes refresh tokens & disables sign-in)
+  # 8. Delete Firebase Auth record (revokes refresh tokens & disables sign-in)
   try:
     auth.delete_user(uid)
   except auth.UserNotFoundError:
     pass
 
-  # 8. Append-only audit log (zero PII stored)
+  # 9. Append-only audit log (zero PII stored)
   uid_hash = hashlib.sha256(uid.encode("utf-8")).hexdigest()[:16]
   db.collection("audit_log").add({
       "action": "delete_my_account",
@@ -3444,3 +3709,279 @@ def set_user_disabled_status(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "uid": target_uid,
       "disabled": disabled,
   }
+
+
+# ---------------------------------------------------------------------------
+# Atomic Handle Renaming (Pre-Launch v2 Step 3)
+# ---------------------------------------------------------------------------
+
+_RESERVED_HANDLES = frozenset({
+    "login", "register", "signup", "signin", "logout", "signout",
+    "profile", "edit-info", "edit_info", "reader", "editor", "curator",
+    "maker", "publisher", "terminal", "home", "index", "search",
+    "explore", "discover", "feed", "upload", "create", "settings",
+    "account", "auth", "oauth", "bqopd", "bqopd2026", "admin",
+    "administrator", "root", "system", "staff", "mod", "moderator",
+    "official", "verified", "support", "help", "contact", "about",
+    "faq", "privacy", "privacy-policy", "terms", "tos", "dmca",
+    "legal", "security", "status", "api", "assets", "static",
+    "public", "web", "app", "www", "mail", "email", "noreply",
+    "postmaster", "webmaster", "robots", "sitemap", "favicon",
+    "well-known", "manifest", "null", "undefined", "anonymous",
+    "guest", "me", "you", "everyone", "all",
+})
+_HANDLE_FORMAT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,28}[a-z0-9]$")
+
+
+def _validate_and_normalize_handle(raw_handle: Any) -> str:
+  """Normalizes and validates a handle matching `HandleValidator` & `firestore.rules`."""
+  if not isinstance(raw_handle, str):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="Please enter a valid handle.",
+    )
+  clean = raw_handle.strip().lower().lstrip("@")
+  if not clean:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="Please enter a valid handle (letters, numbers, hyphens, or underscores).",
+    )
+  if len(clean) < 3:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="Handle must be at least 3 characters.",
+    )
+  if len(clean) > 30:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="Handle must be 30 characters or fewer.",
+    )
+  if not _HANDLE_FORMAT_RE.match(clean):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="Handle must use letters, numbers, hyphens, or underscores, and start and end with a letter or number.",
+    )
+  if clean in _RESERVED_HANDLES:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message=f"Handle @{clean} is reserved. Please choose another.",
+    )
+  return clean
+
+
+def _execute_handle_change_tx(
+    transaction: Any,
+    db: firestore.Client,
+    *,
+    caller_uid: str,
+    caller_token: Dict[str, Any],
+    target_uid: str,
+    new_handle: str,
+    extra_old_handles: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+  """Executes atomic handle rename reads & writes inside a Firestore transaction."""
+  profile_ref = db.collection("profiles").document(target_uid)
+  user_ref = db.collection("Users").document(target_uid)
+
+  profile_snap = profile_ref.get(transaction=transaction)
+  user_snap = user_ref.get(transaction=transaction)
+
+  profile_data = (profile_snap.to_dict() or {}) if profile_snap.exists else {}
+  user_data = (user_snap.to_dict() or {}) if user_snap.exists else {}
+
+  is_caller_admin = bool(caller_token.get("admin"))
+  if target_uid != caller_uid:
+    managers = profile_data.get("managers") or []
+    can_manage = (
+        profile_snap.exists
+        and profile_data.get("isManaged") is True
+        and isinstance(managers, list)
+        and caller_uid in managers
+    )
+    if not (is_caller_admin or can_manage):
+      raise https_fn.HttpsError(
+          code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+          message="You do not have permission to rename this profile's handle.",
+      )
+
+  is_managed = bool(profile_data.get("isManaged", False)) or (
+      target_uid != caller_uid
+  )
+
+  # Check target handle availability
+  new_username_ref = db.collection("usernames").document(new_handle)
+  new_upper_sc_ref = db.collection("shortcodes").document(new_handle.upper())
+  new_lower_sc_ref = db.collection("shortcodes").document(new_handle)
+
+  new_username_snap = new_username_ref.get(transaction=transaction)
+  new_upper_sc_snap = new_upper_sc_ref.get(transaction=transaction)
+  new_lower_sc_snap = new_lower_sc_ref.get(transaction=transaction)
+
+  if new_username_snap.exists:
+    un_data = new_username_snap.to_dict() or {}
+    if un_data.get("isAlias") is True or un_data.get("uid") != target_uid:
+      raise https_fn.HttpsError(
+          code=https_fn.FunctionsErrorCode.ALREADY_EXISTS,
+          message=f"Username @{new_handle} is already taken.",
+      )
+
+  for sc_snap in (new_upper_sc_snap, new_lower_sc_snap):
+    if sc_snap.exists:
+      sc_data = sc_snap.to_dict() or {}
+      if sc_data.get("type") != "user" or sc_data.get("contentId") != target_uid:
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.ALREADY_EXISTS,
+            message=f"Username @{new_handle} is already taken.",
+        )
+
+  # Gather all existing handles belonging to target_uid and read them before writing
+  old_handles_set = set()
+  for raw_old in (
+      profile_data.get("username"),
+      None if is_managed else user_data.get("username"),
+      *(extra_old_handles or []),
+  ):
+    if isinstance(raw_old, str):
+      cleaned_old = raw_old.strip().lower().lstrip("@")
+      if cleaned_old and cleaned_old != new_handle:
+        old_handles_set.add(cleaned_old)
+
+  old_handle_refs: List[Tuple[str, Any, Any, Any, Any, Any, Any]] = []
+  for old_h in sorted(old_handles_set):
+    old_un_ref = db.collection("usernames").document(old_h)
+    old_up_ref = db.collection("shortcodes").document(old_h.upper())
+    old_lo_ref = db.collection("shortcodes").document(old_h)
+    old_un_snap = old_un_ref.get(transaction=transaction)
+    old_up_snap = old_up_ref.get(transaction=transaction)
+    old_lo_snap = old_lo_ref.get(transaction=transaction)
+    old_handle_refs.append((
+        old_h,
+        old_un_ref,
+        old_un_snap,
+        old_up_ref,
+        old_up_snap,
+        old_lo_ref,
+        old_lo_snap,
+    ))
+
+  # ---- All writes below after all reads ----
+  deleted_handles: List[str] = []
+  for (
+      old_h,
+      old_un_ref,
+      old_un_snap,
+      old_up_ref,
+      old_up_snap,
+      old_lo_ref,
+      old_lo_snap,
+  ) in old_handle_refs:
+    removed_any = False
+    if old_un_snap.exists:
+      d = old_un_snap.to_dict() or {}
+      if d.get("uid") == target_uid and d.get("isAlias") is not True:
+        transaction.delete(old_un_ref)
+        removed_any = True
+    if old_up_snap.exists:
+      d = old_up_snap.to_dict() or {}
+      if d.get("type") == "user" and d.get("contentId") == target_uid:
+        transaction.delete(old_up_ref)
+        removed_any = True
+    if old_lo_snap.exists:
+      d = old_lo_snap.to_dict() or {}
+      if d.get("type") == "user" and d.get("contentId") == target_uid:
+        transaction.delete(old_lo_ref)
+        removed_any = True
+    if removed_any:
+      deleted_handles.append(old_h)
+
+  username_payload: Dict[str, Any] = {
+      "uid": target_uid,
+      "isManaged": is_managed,
+      "updatedAt": firestore.SERVER_TIMESTAMP,
+  }
+  if not new_username_snap.exists:
+    username_payload["createdAt"] = firestore.SERVER_TIMESTAMP
+  transaction.set(new_username_ref, username_payload, merge=True)
+
+  sc_payload: Dict[str, Any] = {
+      "type": "user",
+      "contentId": target_uid,
+      "displayCode": new_handle,
+      "updatedAt": firestore.SERVER_TIMESTAMP,
+  }
+  if not new_upper_sc_snap.exists:
+    sc_payload["createdAt"] = firestore.SERVER_TIMESTAMP
+  transaction.set(new_upper_sc_ref, sc_payload, merge=True)
+
+  transaction.set(
+      profile_ref,
+      {
+          "username": new_handle,
+          "updatedAt": firestore.SERVER_TIMESTAMP,
+      },
+      merge=True,
+  )
+
+  if not is_managed and user_snap.exists:
+    transaction.update(
+        user_ref,
+        {
+            "username": new_handle,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        },
+    )
+
+  return {
+      "status": "success",
+      "uid": target_uid,
+      "handle": new_handle,
+      "releasedHandles": deleted_handles,
+  }
+
+
+@https_fn.on_call(memory=256, timeout_sec=30)
+def change_my_handle(req: https_fn.CallableRequest) -> Dict[str, Any]:
+  """Atomically renames a user's (or managed profile's) `@handle` in a transaction.
+
+  Validates the new handle, verifies availability across `usernames/` and
+  `shortcodes/`, deletes any old `usernames/{old}` and `shortcodes/{OLD}` docs
+  owned by the target UID, claims the new lookup docs, and updates both
+  `profiles/{uid}.username` and `Users/{uid}.username`.
+  """
+  caller_uid, caller_token = _require_auth(req)
+
+  data = req.data or {}
+  new_handle = _validate_and_normalize_handle(data.get("newHandle"))
+
+  raw_target_uid = data.get("targetUid")
+  if isinstance(raw_target_uid, str) and raw_target_uid.strip():
+    target_uid = _validate_safe_id(raw_target_uid, "targetUid")
+  else:
+    target_uid = caller_uid
+
+  db = firestore.client()
+
+  # Discover any pre-existing handle docs pointing to target_uid (for orphaned cleanup)
+  extra_old_handles: List[str] = []
+  for doc in db.collection("usernames").where(
+      filter=firestore.FieldFilter("uid", "==", target_uid)
+  ).stream():
+    d = doc.to_dict() or {}
+    if d.get("isAlias") is not True:
+      extra_old_handles.append(doc.id)
+
+  transaction = db.transaction()
+
+  @firestore.transactional
+  def _run_in_tx(tx: Any) -> Dict[str, Any]:
+    return _execute_handle_change_tx(
+        tx,
+        db,
+        caller_uid=caller_uid,
+        caller_token=caller_token,
+        target_uid=target_uid,
+        new_handle=new_handle,
+        extra_old_handles=extra_old_handles,
+    )
+
+  return _run_in_tx(transaction)

@@ -49,10 +49,12 @@ class _RecordingEngagementRepository implements IEngagementRepository {
     String? fanzineShortCode,
     String? displayName,
     String? username,
+    String? replyToCommentId,
   }) async {
     recordedComments.add({
       'imageId': imageId,
       'text': text,
+      'replyToCommentId': replyToCommentId,
       'context': {
         'fanzineId': fanzineId,
         'fanzineTitle': fanzineTitle,
@@ -187,7 +189,7 @@ void main() {
       expect(bloc.state.errorMessage, isNull);
     });
 
-    test('forwards fanzineShortCode through AddCommentRequested to repository context', () async {
+    test('forwards fanzineShortCode and replyToCommentId through AddCommentRequested', () async {
       bloc.add(
         AddCommentRequested(
           imageId: 'img_ugc_42',
@@ -197,6 +199,7 @@ void main() {
           fanzineShortCode: 'ORIG1',
           displayName: 'Alice',
           username: 'alice',
+          replyToCommentId: 'cmt_root_1',
         ),
       );
       await Future<void>.delayed(Duration.zero);
@@ -209,6 +212,10 @@ void main() {
           'fanzineTitle': 'Origin Fanzine',
           'fanzineShortCode': 'ORIG1',
         }),
+      );
+      expect(
+        recordingRepo.recordedComments.first['replyToCommentId'],
+        equals('cmt_root_1'),
       );
       expect(bloc.state.errorMessage, isNull);
     });

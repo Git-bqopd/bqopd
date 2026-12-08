@@ -718,19 +718,33 @@ class _ShareSpreadOptionsBodyState extends State<_ShareSpreadOptionsBody> {
 
     setState(() => _loadingComments = true);
     try {
-      final res = await fsQuery(
-        'artifacts/bqopd/public/data/comments',
-        'contentId',
-        '==',
-        jsonEncode(imageId),
-        '',
-      );
-      final List decoded = jsonDecode(res) as List;
-      final List<Map<String, dynamic>> loaded = decoded.map((d) {
-        final data = Map<String, dynamic>.from(d['data'] as Map? ?? {});
-        data['_id'] = d['id'];
-        return data;
-      }).toList();
+      const col = 'artifacts/bqopd/public/data/comments';
+      final results = await Future.wait([
+        fsQueryMulti(col, [
+          {'field': 'printedImageIds', 'op': 'array-contains', 'value': imageId},
+          {'field': 'printStatus', 'op': '==', 'value': 'printed'},
+        ]),
+        fsQueryMulti(col, [
+          {'field': 'aboutImageId', 'op': '==', 'value': imageId},
+          {'field': 'printStatus', 'op': '==', 'value': 'printed'},
+        ]),
+        fsQueryMulti(col, [
+          {'field': 'contentId', 'op': '==', 'value': imageId},
+          {'field': 'printStatus', 'op': '==', 'value': 'printed'},
+        ]),
+      ]);
+      final Map<String, Map<String, dynamic>> merged = {};
+      for (final res in results) {
+        final List decoded = jsonDecode(res) as List;
+        for (final d in decoded) {
+          final id = (d['id'] ?? '').toString();
+          if (id.isEmpty) continue;
+          final data = Map<String, dynamic>.from(d['data'] as Map? ?? {});
+          data['_id'] = id;
+          merged[id] = data;
+        }
+      }
+      final List<Map<String, dynamic>> loaded = merged.values.toList();
 
       loaded.sort((a, b) {
         final aT = (a['createdAt'] ?? a['timestamp'] ?? '').toString();

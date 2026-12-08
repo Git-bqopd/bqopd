@@ -118,8 +118,19 @@ FirebaseSubscription fsListenQuery(
     String? valueJson,
     String? orderBy,
     bool? desc,
-    void Function(String) dartCallback,
-    ) =>
+    void Function(String) dartCallback, {
+    void Function(String)? onError,
+    }) =>
+    StubSubscription();
+
+FirebaseSubscription fsListenQueryMulti(
+    String path,
+    List<Map<String, dynamic>> filters,
+    void Function(String) dartCallback, {
+    String? orderBy,
+    bool desc = false,
+    void Function(String)? onError,
+    }) =>
     StubSubscription();
 
 FirebaseSubscription fsListenPublishedFanzineImages(
@@ -129,6 +140,13 @@ FirebaseSubscription fsListenPublishedFanzineImages(
     }) =>
     StubSubscription();
 
+FirebaseSubscription fsListenCommentsForImage(
+    String imageId,
+    String currentUid,
+    void Function(String) dartCallback,
+    ) =>
+    StubSubscription();
+
 Future<String> fsQuery(
     String path,
     String field,
@@ -136,6 +154,15 @@ Future<String> fsQuery(
     String valueJson,
     String orderBy,
     ) async =>
+    '[]';
+
+Future<String> fsQueryMulti(
+    String path,
+    List<Map<String, dynamic>> filters, {
+    String? orderBy,
+    bool desc = false,
+    int? limit,
+    }) async =>
     '[]';
 
 Future<String> fsQueryLimit(

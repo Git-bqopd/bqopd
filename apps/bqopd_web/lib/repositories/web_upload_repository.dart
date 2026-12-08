@@ -16,9 +16,7 @@ class WebUploadRepository implements IUploadRepository {
     final String? email = getCurrentUserEmail();
     final bool useVanity =
         email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
-    final String shortCode = await WebShortcodeService.assignShortcode(
-          contentType: 'image',
-          contentId: imageId,
+    final String shortCode = await WebShortcodeService.reserveUniqueCode(
           isVanity: useVanity,
         ) ??
         imageId.substring(imageId.length - 7).toUpperCase();
@@ -28,6 +26,11 @@ class WebUploadRepository implements IUploadRepository {
     dataToSave['originShortCode'] = shortCode;
     dataToSave['timestamp'] = WebFieldValue.serverTimestamp();
     await fsSetDoc('images/$imageId', jsonEncode(dataToSave), true);
+    await WebShortcodeService.registerShortcode(
+      displayCode: shortCode,
+      contentType: 'image',
+      contentId: imageId,
+    );
   }
 
   @override

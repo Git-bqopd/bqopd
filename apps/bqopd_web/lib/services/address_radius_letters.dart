@@ -533,16 +533,24 @@ class AddressRadiusLetters {
       double maxRadius,
       ) async {
     print('[AddressRadiusLetters] Running fallback bounded letters query over pre-indexed geo data...');
-    final commentsRes = await fsQuery(
-      'artifacts/bqopd/public/data/comments',
-      'sourceType',
-      '==',
-      jsonEncode('letter_column'),
-      '',
+    const col = 'artifacts/bqopd/public/data/comments';
+    final commentsRes = await fsQueryMulti(
+      col,
+      const [
+        {'field': 'sourceType', 'op': '==', 'value': 'letter_column'},
+        {'field': 'printStatus', 'op': '==', 'value': 'printed'},
+      ],
+      limit: 480,
     );
     List decodedComments = jsonDecode(commentsRes) as List;
     if (decodedComments.isEmpty) {
-      final fallbackRes = await fsQuery('artifacts/bqopd/public/data/comments', '', '', '', '');
+      final fallbackRes = await fsQueryMulti(
+        col,
+        const [
+          {'field': 'printStatus', 'op': '==', 'value': 'printed'},
+        ],
+        limit: 200,
+      );
       decodedComments = jsonDecode(fallbackRes) as List;
     }
     final List<Map<String, dynamic>> matchingLetters = [];
@@ -662,6 +670,15 @@ class AddressRadiusLetters {
       } else if (line == '{{NO_GAP}}' || line == '[[NO_GAP]]') {
         // Cancels the trailing blank grid row of the preceding text/heading line
         totalHeight -= rowHeight;
+      } else if (line == '{{/COMMENT}}' || line == '{{/REPLY}}') {
+        // Closing tag takes 0 height
+        continue;
+      } else if (RegExp(r'^\{\{\s*COMMENT\s*:', caseSensitive: false).hasMatch(line)) {
+        // Synthesized 5-row author header + divider
+        totalHeight += 5.0 * rowHeight;
+      } else if (RegExp(r'^\{\{\s*REPLY\s*:', caseSensitive: false).hasMatch(line)) {
+        // Synthesized reply attribution header + divider
+        totalHeight += 3.0 * rowHeight;
       } else if (hrRegex.hasMatch(line)) {
         // Horizontal rule occupies 1 exact baseline row
         totalHeight += rowHeight;
@@ -853,7 +870,22 @@ class AddressRadiusLetters {
       buffer.writeln();
     }
 
-    // 5. 5-Row Letter Author Header + Letter Body Text
+    final String bodyText = _unwrapStandaloneLocationWikilinks(
+      entry.letterText,
+      entry,
+    );
+
+    if (entry.commentId.trim().isNotEmpty) {
+      buffer.writeln(
+        CommentMarkupParser.formatBlock(
+          commentId: entry.commentId.trim(),
+          body: bodyText,
+        ),
+      );
+      return buffer.toString();
+    }
+
+    // Fallback for synthetic entries without a commentId
     final String rawAuthorName = entry.authorName?.trim() ?? '';
     final String effectiveAuthorName = (resolvedAuthorDisplayName != null &&
         resolvedAuthorDisplayName.trim().isNotEmpty)
@@ -883,11 +915,6 @@ class AddressRadiusLetters {
       streetLine: effectiveStreet,
       cityStateZipLine: effectiveCityStateZip,
       fullMailingAddress: mailingAddress,
-    );
-
-    final String bodyText = _unwrapStandaloneLocationWikilinks(
-      entry.letterText,
-      entry,
     );
 
     buffer.writeln(bodyText);
@@ -904,10 +931,12 @@ class AddressRadiusLetters {
     return buffer.toString();
   }
 
-  /// Builds the 5-row letter author header + letter body + trailing horizontal divider (`---`)
-  /// used inside grouped Fanzine -> Page Scan containers.
+  /// Builds a paired `{{COMMENT: id}} ... {{/COMMENT}}` or `{{REPLY: id | to=parentId}} ... {{/REPLY}}`
+  /// block for a letter inside grouped Fanzine -> Page Scan containers (falling back to
+  /// inline header markdown only if `entry.commentId` is empty).
   static String _buildLetterBodyOnlyMarkdown(
       HistoricalLetterEntry entry, {
+        String? replyToCommentId,
         String? resolvedAuthorUid,
         String? resolvedAuthorUsername,
         String? resolvedAuthorDisplayName,
@@ -915,8 +944,23 @@ class AddressRadiusLetters {
         String? authorCityStateZipLine,
         String? profileMailingAddress,
       }) {
-    final buffer = StringBuffer();
+    final String bodyText = _unwrapStandaloneLocationWikilinks(
+      entry.letterText,
+      entry,
+    );
 
+    final String cleanCommentId = entry.commentId.trim();
+    final String cleanReplyTo = (replyToCommentId ?? '').trim();
+    if (cleanCommentId.isNotEmpty) {
+      return CommentMarkupParser.formatBlock(
+        commentId: cleanCommentId,
+        body: bodyText,
+        isReply: cleanReplyTo.isNotEmpty,
+        replyToCommentId: cleanReplyTo.isNotEmpty ? cleanReplyTo : null,
+      );
+    }
+
+    final buffer = StringBuffer();
     final String rawAuthorName = entry.authorName?.trim() ?? '';
     final String effectiveAuthorName = (resolvedAuthorDisplayName != null &&
         resolvedAuthorDisplayName.trim().isNotEmpty)
@@ -946,11 +990,6 @@ class AddressRadiusLetters {
       streetLine: effectiveStreet,
       cityStateZipLine: effectiveCityStateZip,
       fullMailingAddress: mailingAddress,
-    );
-
-    final String bodyText = _unwrapStandaloneLocationWikilinks(
-      entry.letterText,
-      entry,
     );
 
     buffer.writeln(bodyText);
@@ -1105,9 +1144,12 @@ class AddressRadiusLetters {
           buffer.writeln();
         }
 
-        for (final item in scanGroup.letters) {
+        final orderedScanLetters = orderScanLettersWithReplies(scanGroup.letters);
+        for (final item in orderedScanLetters) {
+          final replyToId = (item.raw['replyToCommentId'] ?? '').toString().trim();
           final letterBody = _buildLetterBodyOnlyMarkdown(
             item.entry,
+            replyToCommentId: replyToId.isNotEmpty ? replyToId : null,
             resolvedAuthorUid: item.author.uid,
             resolvedAuthorUsername: item.author.username,
             resolvedAuthorDisplayName: item.author.displayName,
@@ -1122,6 +1164,201 @@ class AddressRadiusLetters {
     }
 
     return buffer.toString().trim();
+  }
+
+  /// Orders letters within a single page scan so any 2-level reply (`replyToCommentId`)
+  /// appears immediately after its parent root comment.
+  static List<_SelectedRadiusLetter> orderScanLettersWithReplies(
+    List<_SelectedRadiusLetter> scanLetters,
+  ) {
+    final byId = <String, _SelectedRadiusLetter>{};
+    final repliesByParent = <String, List<_SelectedRadiusLetter>>{};
+    final roots = <_SelectedRadiusLetter>[];
+    final orphanReplies = <_SelectedRadiusLetter>[];
+
+    for (final item in scanLetters) {
+      final id = item.entry.commentId.trim();
+      if (id.isNotEmpty) {
+        byId[id] = item;
+      }
+    }
+
+    for (final item in scanLetters) {
+      final parentId = (item.raw['replyToCommentId'] ?? '').toString().trim();
+      if (parentId.isNotEmpty && byId.containsKey(parentId)) {
+        repliesByParent.putIfAbsent(parentId, () => []).add(item);
+      } else if (parentId.isNotEmpty) {
+        orphanReplies.add(item);
+      } else {
+        roots.add(item);
+      }
+    }
+
+    final ordered = <_SelectedRadiusLetter>[];
+    for (final root in roots) {
+      ordered.add(root);
+      final children = repliesByParent[root.entry.commentId.trim()];
+      if (children != null) {
+        ordered.addAll(children);
+      }
+    }
+    ordered.addAll(orphanReplies);
+    return ordered;
+  }
+
+  /// Builds a [CommentMarkupMetadata] map for [letters] so [PublisherLayoutEngine]
+  /// and [TextHtmlRenderer] synthesize 5-row headers and italicized replies.
+  static Map<String, CommentMarkupMetadata> _buildCommentMetadataForLetters(
+    List<_SelectedRadiusLetter> letters,
+  ) {
+    final map = <String, CommentMarkupMetadata>{};
+    for (final item in letters) {
+      final cid = item.entry.commentId.trim();
+      if (cid.isEmpty) continue;
+      final replyTo = (item.raw['replyToCommentId'] ?? '').toString().trim();
+      final displayName = item.author.displayName.isNotEmpty
+          ? item.author.displayName
+          : (item.entry.authorName?.trim() ?? '');
+      final username = (item.author.username ?? '').trim().isNotEmpty
+          ? item.author.username!.trim()
+          : (item.entry.authorHandle?.trim() ?? '');
+      final mailingAddress = item.author.fullMailingAddress.trim();
+      String street = item.author.streetLine.trim();
+      String cityStateZip = item.author.cityStateZipLine.trim();
+      if (street.isEmpty && cityStateZip.isEmpty && mailingAddress.isNotEmpty) {
+        final split = _splitFormattedAddress(mailingAddress);
+        street = split.streetLine;
+        cityStateZip = split.cityStateZipLine;
+      }
+
+      map[cid] = CommentMarkupMetadata(
+        commentId: cid,
+        displayName: displayName,
+        username: username,
+        authorUid: item.author.uid,
+        location: mailingAddress.isNotEmpty
+            ? mailingAddress
+            : item.entry.location,
+        streetLine: street,
+        cityStateZipLine: cityStateZip,
+        historicalDate: item.entry.publishedDate,
+        replyToCommentId: replyTo.isNotEmpty ? replyTo : null,
+        genesisImageId: item.raw['genesisImageId']?.toString(),
+        printStatus: item.raw['printStatus']?.toString() ?? 'printed',
+        canonicalText: item.entry.letterText,
+      );
+    }
+    return map;
+  }
+
+  /// Ensures any selected letter that is a 2-level reply (`replyToCommentId != null`)
+  /// has its parent root comment included directly above it in the assembled folio.
+  static Future<List<_SelectedRadiusLetter>> _ensureReplyParentsIncluded(
+    List<_SelectedRadiusLetter> letters, {
+    Map<String, Map<String, dynamic>>? imageMetadataCache,
+    Map<String, Map<String, dynamic>>? coverMetadataCache,
+  }) async {
+    final existingIds = letters
+        .map((l) => l.entry.commentId.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final missingParentIds = <String>[];
+    final childByParent = <String, _SelectedRadiusLetter>{};
+
+    for (final item in letters) {
+      final parentId = (item.raw['replyToCommentId'] ?? '').toString().trim();
+      if (parentId.isNotEmpty && !existingIds.contains(parentId)) {
+        if (!missingParentIds.contains(parentId)) {
+          missingParentIds.add(parentId);
+          childByParent[parentId] = item;
+        }
+      }
+    }
+    if (missingParentIds.isEmpty) return letters;
+
+    final fetchedRaw = <Map<String, dynamic>>[];
+    final fetchedDistances = <double>[];
+    for (final pid in missingParentIds) {
+      try {
+        final res = await fsGetDoc('artifacts/bqopd/public/data/comments/$pid');
+        final decoded = jsonDecode(res);
+        if (decoded is Map &&
+            decoded['exists'] == true &&
+            decoded['data'] is Map) {
+          final data = Map<String, dynamic>.from(
+            restoreTimestamps(decoded['data']) as Map,
+          );
+          data['_id'] = pid;
+          final childDist = childByParent[pid]?.distance ?? 0.0;
+          data['_calculatedDistanceMiles'] = childDist;
+          fetchedRaw.add(data);
+          fetchedDistances.add(childDist);
+        }
+      } catch (_) {}
+    }
+
+    if (fetchedRaw.isEmpty) return letters;
+
+    final parentEntries = await _resolveLetterEntriesBatch(
+      fetchedRaw,
+      imageMetadataCache: imageMetadataCache,
+      coverMetadataCache: coverMetadataCache,
+    );
+    final parentAuthors =
+        await _resolveAuthorIdentitiesBatch(parentEntries, fetchedRaw);
+
+    final parentsById = <String, _SelectedRadiusLetter>{};
+    for (int i = 0; i < parentEntries.length; i++) {
+      final entry = parentEntries[i];
+      final raw = fetchedRaw[i];
+      final author = parentAuthors[i];
+      final coverMeta = (entry.fanzineId.isNotEmpty && coverMetadataCache != null)
+          ? coverMetadataCache[entry.fanzineId]
+          : null;
+      final pageMeta = (entry.imageId != null && imageMetadataCache != null)
+          ? imageMetadataCache[entry.imageId]
+          : null;
+      final letterMd = buildLetterMarkdown(
+        entry,
+        coverMetadata: coverMeta,
+        pageMetadata: pageMeta,
+        resolvedAuthorUid: author.uid,
+        resolvedAuthorUsername: author.username,
+        resolvedAuthorDisplayName: author.displayName,
+        authorStreetLine: author.streetLine,
+        authorCityStateZipLine: author.cityStateZipLine,
+        profileMailingAddress: author.fullMailingAddress,
+      );
+      final pubDate = parseHistoricalDate(
+        (entry.publishedDate != null && entry.publishedDate!.trim().isNotEmpty)
+            ? entry.publishedDate!.trim()
+            : raw['historicalDate'],
+      );
+      parentsById[entry.commentId.trim()] = _SelectedRadiusLetter(
+        entry: entry,
+        raw: raw,
+        author: author,
+        markdown: letterMd,
+        distance: fetchedDistances[i],
+        publishedDate: pubDate,
+        estimatedHeight: estimateMarkdownHeight(letterMd),
+      );
+    }
+
+    final result = <_SelectedRadiusLetter>[];
+    final insertedParents = <String>{};
+    for (final item in letters) {
+      final parentId = (item.raw['replyToCommentId'] ?? '').toString().trim();
+      if (parentId.isNotEmpty &&
+          !existingIds.contains(parentId) &&
+          parentsById.containsKey(parentId) &&
+          !insertedParents.contains(parentId)) {
+        result.add(parentsById[parentId]!);
+        insertedParents.add(parentId);
+      }
+      result.add(item);
+    }
+    return result;
   }
 
   /// Assembles a unified [FolioManuscript] (`rawMarkdown` using `{{img01}}`, `{{img02}}`
@@ -1254,7 +1491,13 @@ class AddressRadiusLetters {
     final testMarkdown = testManuscript.expandAssetTags();
     if (testMarkdown.isEmpty) return 0;
     try {
-      return PublisherLayoutEngine.measurePageCount(testMarkdown);
+      final commentMetadata = _buildCommentMetadataForLetters(letters);
+      return PublisherLayoutEngine.compileToDisplayList(
+        fanzineId: '',
+        rawMarkdown: testMarkdown,
+        includeHtml: false,
+        commentMetadata: commentMetadata,
+      ).pageCount;
     } catch (e) {
       print('[_testRenderPageCount PublisherLayoutEngine Error] $e');
       try {
@@ -2302,10 +2545,20 @@ class AddressRadiusLetters {
       } catch (_) {}
     }
 
+    // Ensure any queued 2-level reply includes its parent root comment block directly above it
+    final List<_SelectedRadiusLetter> finalSelectedLetters =
+        await _ensureReplyParentsIncluded(
+      selectedLetters,
+      imageMetadataCache: imageMetadataCache,
+      coverMetadataCache: coverMetadataCache,
+    );
+    final Map<String, CommentMarkupMetadata> folioCommentMetadata =
+        _buildCommentMetadataForLetters(finalSelectedLetters);
+
     // Phase 3: Build grouped Fanzine -> Page Scan -> Letter cohesive FolioManuscript
     // (preserving {{img01}}, {{img02}} tags and shared asset metadata map)
     final FolioManuscript draftManuscript = _buildGroupedFolioManuscript(
-      selectedLetters,
+      finalSelectedLetters,
       coverMetadataCache: coverMetadataCache,
       imageMetadataCache: imageMetadataCache,
       targetMaxPages: contentPagesCount,
@@ -2518,6 +2771,7 @@ class AddressRadiusLetters {
       userHandles: userHandlesMap,
       userNames: userNamesMap,
       addressMap: addressMap,
+      commentMetadata: folioCommentMetadata,
       onProgress: (progress) {
         if (progress.currentPageNumber != null &&
             progress.dirtySheetsTotal > 0) {

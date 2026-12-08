@@ -394,6 +394,12 @@ class WebFanzineRepository implements IFanzineRepository {
             isLive: updatedFz.isLive,
             knownPages: pages,
           );
+          if (updatedFz.isLive) {
+            await fnCall(
+              'sync_fanzine_printed_comments',
+              jsonEncode({'fanzineId': fanzineId}),
+            ).catchError((_) => '');
+          }
         } catch (e) {
           print('[WebFanzineRepository] Image status sync warning: $e');
         }
@@ -423,6 +429,12 @@ class WebFanzineRepository implements IFanzineRepository {
         fanzineId: fanzineId,
         isLive: data['isLive'] == true,
       );
+      if (data['isLive'] == true) {
+        await fnCall(
+          'sync_fanzine_printed_comments',
+          jsonEncode({'fanzineId': fanzineId}),
+        ).catchError((_) => '');
+      }
     }
 
     if (data.containsKey('title') ||

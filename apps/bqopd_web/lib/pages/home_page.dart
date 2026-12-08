@@ -5,6 +5,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/src/blocs/auth/auth_bloc.dart';
 import '../components/fanzine_sticker.dart';
 import '../utils/server_firestore_client.dart';
+import '../utils/server_response.dart';
 import '../utils/web_firebase_interop.dart';
 
 /// Landing page for bqopd web application.
@@ -175,6 +176,13 @@ class _HomePageState extends State<HomePage>
 
   @override
   Component build(BuildContext context) {
+    if (!kIsWeb) {
+      setServerHeader(
+        context,
+        'Cache-Control',
+        'public, max-age=0, s-maxage=60, stale-while-revalidate=300',
+      );
+    }
     final headComponent = _buildDocumentHead();
 
     if (_loading) {

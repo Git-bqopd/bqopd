@@ -229,11 +229,15 @@ class EngagementService implements IEngagementService {
       updateData['tags.$cleanTag'] = FieldValue.arrayUnion([user.uid]);
       if (cleanTag == 'approved') {
         updateData['status'] = 'approved';
+      } else {
+        updateData['lastVotedTag'] = cleanTag;
       }
     } else {
       updateData['tags.$cleanTag'] = FieldValue.arrayRemove([user.uid]);
       if (cleanTag == 'approved') {
         updateData['status'] = 'pending';
+      } else {
+        updateData['lastVotedTag'] = cleanTag;
       }
     }
 

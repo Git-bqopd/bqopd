@@ -226,7 +226,10 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   /// Builds dynamic `<head>` / OpenGraph / Twitter Card tags for SSR link previews.
   /// Private/draft fanzines fall back to generic `bqopd` metadata so draft titles
   /// and cover art never leak in unfurled links.
-  Component _buildDocumentHead({bool isNotFound = false}) {
+  Component _buildDocumentHead({
+    bool isNotFound = false,
+    bool forceNoIndex = false,
+  }) {
     const String defaultTitle = 'bqopd';
     const String defaultDescription =
         'Those who cannot remember the past are condemned to repeat it: bqopd.';
@@ -352,6 +355,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       title: title,
       meta: {
         'description': description,
+        if (forceNoIndex) 'robots': 'noindex',
         'og:site_name': 'bqopd',
         'og:type': ogType,
         'og:title': title,
@@ -363,23 +367,27 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         'twitter:description': description,
         'twitter:image': imageUrl,
       },
-      children: [
-        link(rel: 'canonical', href: canonicalUrl),
-      ],
+      children: forceNoIndex
+          ? const []
+          : [
+              link(rel: 'canonical', href: canonicalUrl),
+            ],
     );
   }
 
   @override
   Component build(BuildContext context) {
     _logVerbose('[SHORTLINK RENDER] Render loop called. Mapped Fanzine: "$_targetFanzineId" | User: "$_targetUserId" | Status: "$_status"');
-    final headComponent = _buildDocumentHead();
 
     if (!_isResolved) {
+      if (!kIsWeb) {
+        setServerHeader(context, 'Cache-Control', 'no-store');
+      }
       return div(
           classes: 'flex-col items-center justify-center w-full',
           attributes: const {'style': 'min-height: 100vh;'},
           [
-            headComponent,
+            _buildDocumentHead(forceNoIndex: true),
             div(classes: 'text-lg font-bold', [Component.text(_status)]),
           ]);
     }
@@ -417,13 +425,27 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       final bool isViewerCurator = _viewerAccount?.isCuratorRole ?? (_viewerAccount?.isCurator ?? false);
       final bool canEdit = !isVirtualUgc && (isOwnerOrEditor || isViewerAdmin || isViewerModerator || isViewerCurator);
       final bool isDraft = _fanzineData?['isLive'] != true && _fanzineData?['status'] != 'live';
+      final bool isNonReaderWorkspace =
+          requestedWorkspace != null && requestedWorkspace != 'reader';
+      final bool isPubliclyCacheable =
+          !isDraft && !isNonReaderWorkspace && !isUnsavedTemp;
+      if (!kIsWeb) {
+        setServerHeader(
+          context,
+          'Cache-Control',
+          isPubliclyCacheable
+              ? 'public, max-age=0, s-maxage=60, stale-while-revalidate=300'
+              : 'no-store',
+        );
+      }
+      final fanzineHead = _buildDocumentHead(forceNoIndex: !isPubliclyCacheable);
 
       if (isDraft && !canEdit && !isUnsavedTemp && !(isVirtualUgc && isOwnerOrEditor)) {
         return div(
             classes: 'flex flex-col items-center justify-center w-full px-4 text-center bg-gray-50',
             attributes: const {'style': 'min-height: 100vh;'},
             [
-              headComponent,
+              fanzineHead,
               div(
                   classes: 'max-w-md w-full bg-white border border-gray-200 rounded-xl p-8 shadow-sm flex flex-col items-center',
                   [
@@ -469,7 +491,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
       return div(
         classes: 'w-full h-full',
         [
-          headComponent,
+          fanzineHead,
           FanzineReaderPage(
             key: ValueKey('$_targetFanzineId:${effectiveInitialPageNumber ?? 0}'),
             fanzineId: _targetFanzineId!,
@@ -494,7 +516,6 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         return div(
           classes: 'w-full h-full',
           [
-            headComponent,
             EditInfoPage(
               authState: component.authState,
               authBloc: component.authBloc!,
@@ -505,10 +526,17 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         );
       }
 
+      if (!kIsWeb) {
+        setServerHeader(
+          context,
+          'Cache-Control',
+          'public, max-age=0, s-maxage=60, stale-while-revalidate=300',
+        );
+      }
       return div(
         classes: 'w-full h-full',
         [
-          headComponent,
+          _buildDocumentHead(),
           ProfilePage(
             authState: component.authState,
             authBloc: component.authBloc!,
@@ -524,6 +552,7 @@ class _ShortLinkPageState extends State<ShortLinkPage>
 
     if (!kIsWeb) {
       setServerStatusCode(context, 404);
+      setServerHeader(context, 'Cache-Control', 'no-store');
     }
     final notFoundHead = _buildDocumentHead(isNotFound: true);
 

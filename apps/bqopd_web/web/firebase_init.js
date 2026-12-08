@@ -1007,7 +1007,7 @@ window.fsListenDoc = function(path, dartCallback) {
   return unsub;
 };
 
-window.fsListenQuery = function(path, field, op, valueJson, orderBy, desc, dartCallback) {
+window.fsListenQuery = function(path, field, op, valueJson, orderBy, desc, dartCallback, onErrorCallback) {
   let q = db.collection(path);
   if (field && op && valueJson) {
     q = q.where(field, op, JSON.parse(valueJson));
@@ -1023,7 +1023,59 @@ window.fsListenQuery = function(path, field, op, valueJson, orderBy, desc, dartC
       });
       dartCallback(JSON.stringify(docs));
     },
-    function(err) { console.error("fsListenQuery error on path " + path + ":", err); }
+    function(err) {
+      if (typeof onErrorCallback === 'function') {
+        onErrorCallback(err && err.message ? err.message : String(err));
+      } else {
+        console.error("fsListenQuery error on path " + path + ":", err);
+      }
+    }
+  );
+  unsub.callAsFunction = unsub;
+  return unsub;
+};
+
+function _applyMultiQueryFilters(colRef, filtersJson, orderBy, desc, limitCount) {
+  let q = colRef;
+  if (filtersJson) {
+    let filters = [];
+    try {
+      filters = JSON.parse(filtersJson);
+    } catch (_) {}
+    if (Array.isArray(filters)) {
+      for (let i = 0; i < filters.length; i++) {
+        const f = filters[i];
+        if (f && f.field && f.op && f.value !== undefined) {
+          q = q.where(f.field, f.op, f.value);
+        }
+      }
+    }
+  }
+  if (orderBy) {
+    q = q.orderBy(orderBy, desc ? 'desc' : 'asc');
+  }
+  if (limitCount && limitCount > 0) {
+    q = q.limit(limitCount);
+  }
+  return q;
+}
+
+window.fsListenQueryMulti = function(path, filtersJson, orderBy, desc, dartCallback, onErrorCallback) {
+  let q = _applyMultiQueryFilters(db.collection(path), filtersJson, orderBy, desc, 0);
+  var unsub = q.onSnapshot(
+    function(s) {
+      let docs = s.docs.map(function(d) {
+        return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+      });
+      dartCallback(JSON.stringify(docs));
+    },
+    function(err) {
+      if (typeof onErrorCallback === 'function') {
+        onErrorCallback(err && err.message ? err.message : String(err));
+      } else {
+        console.error("fsListenQueryMulti error on path " + path + ":", err);
+      }
+    }
   );
   unsub.callAsFunction = unsub;
   return unsub;
@@ -1050,6 +1102,88 @@ window.fsListenPublishedFanzineImages = function(fanzineId, dartCallback, onErro
   );
   unsub.callAsFunction = unsub;
   return unsub;
+};
+
+window.fsListenCommentsForImage = function(imageId, currentUid, dartCallback) {
+  if (!imageId) {
+    dartCallback('[]');
+    var noop = function() {};
+    noop.callAsFunction = noop;
+    return noop;
+  }
+
+  var col = db.collection('artifacts').doc('bqopd').collection('public').doc('data').collection('comments');
+  var buckets = {};
+  var unsubs = [];
+  var disposed = false;
+
+  function emitMerged() {
+    if (disposed) return;
+    var merged = {};
+    Object.keys(buckets).forEach(function(bucketKey) {
+      (buckets[bucketKey] || []).forEach(function(docObj) {
+        if (docObj && docObj.id) {
+          merged[docObj.id] = docObj;
+        }
+      });
+    });
+    dartCallback(JSON.stringify(Object.keys(merged).map(function(k) { return merged[k]; })));
+  }
+
+  function attach(bucketKey, query) {
+    try {
+      var u = query.onSnapshot(
+        function(s) {
+          buckets[bucketKey] = s.docs.map(function(d) {
+            return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+          });
+          emitMerged();
+        },
+        function(err) {
+          console.warn('fsListenCommentsForImage (' + bucketKey + ') warning:', err && err.message ? err.message : err);
+        }
+      );
+      unsubs.push(u);
+    } catch (e) {
+      console.warn('fsListenCommentsForImage attach error (' + bucketKey + '):', e);
+    }
+  }
+
+  // 1. Public printed comments (printed on this page, about this page, or legacy contentId)
+  attach('printed', col.where('printedImageIds', 'array-contains', imageId).where('printStatus', '==', 'printed'));
+  attach('aboutPrinted', col.where('aboutImageId', '==', imageId).where('printStatus', '==', 'printed'));
+  attach('contentPrinted', col.where('contentId', '==', imageId).where('printStatus', '==', 'printed'));
+
+  // 2. Signed-in user's own queued comments/replies on this page
+  if (currentUid) {
+    attach('aboutOwn', col.where('aboutImageId', '==', imageId).where('authorUid', '==', currentUid));
+    attach('contentOwn', col.where('contentId', '==', imageId).where('authorUid', '==', currentUid));
+  }
+
+  // 3. Staff (Admin / Moderator / Curator) see all queued + legacy comments on this page
+  try {
+    var user = firebase.auth().currentUser;
+    if (user && typeof user.getIdTokenResult === 'function') {
+      user.getIdTokenResult().then(function(tokenRes) {
+        if (disposed || !tokenRes || !tokenRes.claims) return;
+        var c = tokenRes.claims;
+        if (c.admin === true || c.moderator === true || c.curator === true) {
+          attach('aboutStaff', col.where('aboutImageId', '==', imageId));
+          attach('contentStaff', col.where('contentId', '==', imageId));
+        }
+      }).catch(function() {});
+    }
+  } catch (_) {}
+
+  var masterUnsub = function() {
+    disposed = true;
+    unsubs.forEach(function(u) {
+      try { if (typeof u === 'function') u(); } catch (_) {}
+    });
+    unsubs = [];
+  };
+  masterUnsub.callAsFunction = masterUnsub;
+  return masterUnsub;
 };
 
 window.fsUpdateDoc = function(path, dataStr) {
@@ -1096,6 +1230,20 @@ window.fsQuery = function(path, field, op, valueJson, orderBy) {
     })
     .catch(function(err) {
       console.error("fsQuery error:", err);
+      return JSON.stringify([]);
+    });
+};
+
+window.fsQueryMulti = function(path, filtersJson, orderBy, desc, limitCount) {
+  let q = _applyMultiQueryFilters(db.collection(path), filtersJson, orderBy, desc, limitCount);
+  return q.get()
+    .then(function(s) {
+      return JSON.stringify(s.docs.map(function(d) {
+        return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+      }));
+    })
+    .catch(function(err) {
+      console.error("fsQueryMulti error on " + path + ":", err);
       return JSON.stringify([]);
     });
 };

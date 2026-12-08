@@ -57,11 +57,8 @@ class _NewFanzineModalState extends State<NewFanzineModal> {
       final newFanzineRef =
       FirebaseFirestore.instance.collection('fanzines').doc();
 
-      // Use the newly created Service
       final ShortcodeService shortcodeService = ShortcodeService();
-      final String? shortCode = await shortcodeService.assignShortcode(
-        contentType: 'fanzine',
-        contentId: newFanzineRef.id,
+      final String? shortCode = await shortcodeService.reserveUniqueCode(
         isVanity: useVanity,
       );
 
@@ -80,6 +77,11 @@ class _NewFanzineModalState extends State<NewFanzineModal> {
           'draftEntities': [],
           'isSoftPublished': false,
         });
+        await shortcodeService.registerShortcode(
+          displayCode: shortCode,
+          contentType: 'fanzine',
+          contentId: newFanzineRef.id,
+        );
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(

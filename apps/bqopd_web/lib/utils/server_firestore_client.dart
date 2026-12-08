@@ -289,28 +289,58 @@ class ServerFirestoreClient {
     return allDocs;
   }
 
+  static Map<String, dynamic> _encodeFirestoreValue(Object? val) {
+    if (val is bool) return {'booleanValue': val};
+    if (val is int) return {'integerValue': '$val'};
+    if (val is double) return {'doubleValue': val};
+    return {'stringValue': val?.toString() ?? ''};
+  }
+
   static Future<List<Map<String, dynamic>>> runQuery({
     required String collectionId,
     required String fieldPath,
     required String value,
+    Map<String, Object>? extraEquals,
     http.Client? client,
   }) async {
     final stopwatch = Stopwatch()..start();
     final httpClient = client ?? _sharedClient;
     try {
       final url = Uri.parse('$baseUrl:runQuery${_getQueryString()}');
+      final Map<String, dynamic> primaryFilter = {
+        'fieldFilter': {
+          'field': {'fieldPath': fieldPath},
+          'op': 'EQUAL',
+          'value': {'stringValue': value}
+        }
+      };
+      final Map<String, dynamic> whereClause;
+      if (extraEquals != null && extraEquals.isNotEmpty) {
+        whereClause = {
+          'compositeFilter': {
+            'op': 'AND',
+            'filters': [
+              primaryFilter,
+              for (final entry in extraEquals.entries)
+                {
+                  'fieldFilter': {
+                    'field': {'fieldPath': entry.key},
+                    'op': 'EQUAL',
+                    'value': _encodeFirestoreValue(entry.value),
+                  }
+                },
+            ],
+          }
+        };
+      } else {
+        whereClause = primaryFilter;
+      }
       final body = {
         'structuredQuery': {
           'from': [
             {'collectionId': collectionId}
           ],
-          'where': {
-            'fieldFilter': {
-              'field': {'fieldPath': fieldPath},
-              'op': 'EQUAL',
-              'value': {'stringValue': value}
-            }
-          },
+          'where': whereClause,
           'limit': 1
         }
       };
@@ -773,17 +803,32 @@ class ServerFirestoreClient {
             (resolvedImageId == null || resolvedImageId.isEmpty)) {
           List fzDocs = [];
           try {
-            var fzRes = await fsQuery(
-                'fanzines', 'shortCode', '==', jsonEncode(cleanCode), '');
+            var fzRes = await fsQueryMulti(
+              'fanzines',
+              [
+                {'field': 'shortCode', 'op': '==', 'value': cleanCode},
+                {'field': 'isLive', 'op': '==', 'value': true},
+              ],
+            );
             fzDocs = jsonDecode(fzRes);
             if (fzDocs.isEmpty && cleanCode != codeUpper) {
-              fzRes = await fsQuery(
-                  'fanzines', 'shortCode', '==', jsonEncode(codeUpper), '');
+              fzRes = await fsQueryMulti(
+                'fanzines',
+                [
+                  {'field': 'shortCode', 'op': '==', 'value': codeUpper},
+                  {'field': 'isLive', 'op': '==', 'value': true},
+                ],
+              );
               fzDocs = jsonDecode(fzRes);
             }
             if (fzDocs.isEmpty) {
-              fzRes = await fsQuery(
-                  'fanzines', 'shortCodeKey', '==', jsonEncode(codeUpper), '');
+              fzRes = await fsQueryMulti(
+                'fanzines',
+                [
+                  {'field': 'shortCodeKey', 'op': '==', 'value': codeUpper},
+                  {'field': 'isLive', 'op': '==', 'value': true},
+                ],
+              );
               fzDocs = jsonDecode(fzRes);
             }
           } catch (_) {
@@ -860,12 +905,12 @@ class ServerFirestoreClient {
             ];
             for (final q in imageFallbackQueries) {
               try {
-                final imgQueryRes = await fsQuery(
+                final imgQueryRes = await fsQueryMulti(
                   'images',
-                  q['field']!,
-                  '==',
-                  jsonEncode(q['value']),
-                  '',
+                  [
+                    {'field': q['field']!, 'op': '==', 'value': q['value']!},
+                    {'field': 'status', 'op': '==', 'value': 'published'},
+                  ],
                 );
                 final List imgDocs = jsonDecode(imgQueryRes);
                 if (imgDocs.isNotEmpty) {
@@ -1125,14 +1170,26 @@ class ServerFirestoreClient {
               '[RESOLVE REST] Successfully mapped code "$cleanCode" (type: $type) to contentId: "$contentId"');
         } else {
           var fzDocs = await runQuery(
-              collectionId: 'fanzines',
-              fieldPath: 'shortCode',
-              value: cleanCode);
+            collectionId: 'fanzines',
+            fieldPath: 'shortCode',
+            value: cleanCode,
+            extraEquals: const {'isLive': true},
+          );
           if (fzDocs.isEmpty && cleanCode != codeUpper) {
             fzDocs = await runQuery(
-                collectionId: 'fanzines',
-                fieldPath: 'shortCode',
-                value: codeUpper);
+              collectionId: 'fanzines',
+              fieldPath: 'shortCode',
+              value: codeUpper,
+              extraEquals: const {'isLive': true},
+            );
+          }
+          if (fzDocs.isEmpty) {
+            fzDocs = await runQuery(
+              collectionId: 'fanzines',
+              fieldPath: 'shortCodeKey',
+              value: codeUpper,
+              extraEquals: const {'isLive': true},
+            );
           }
           if (fzDocs.isNotEmpty) {
             payload['targetFanzineId'] = fzDocs.first['id'];
@@ -1153,6 +1210,7 @@ class ServerFirestoreClient {
                 collectionId: 'images',
                 fieldPath: q['field']!,
                 value: q['value']!,
+                extraEquals: const {'status': 'published'},
               );
               if (imgDocs.isNotEmpty) {
                 resolvedImageDoc = imgDocs.first;

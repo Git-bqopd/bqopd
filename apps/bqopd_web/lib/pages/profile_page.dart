@@ -221,25 +221,30 @@ class _ProfilePageState extends State<ProfilePage> {
             }
           });
 
-      _rawImagesSub = fsListenQuery(
-          'images', 'uploaderId', '==', jsonEncode(_targetUid), '', false,
-              (jsonStr) {
-            try {
-              final List decoded = jsonDecode(jsonStr);
-              int publishedCount = 0;
-              for (var d in decoded) {
-                final data = d['data'] as Map<String, dynamic>? ?? {};
-                if (data['status'] == 'published') {
-                  publishedCount++;
-                }
-              }
-              if (mounted) {
-                setState(() {
-                  _publicImagesCount = publishedCount;
-                });
-              }
-            } catch (_) {}
-          });
+      _rawImagesSub = fsListenQueryMulti(
+        'images',
+        [
+          {'field': 'uploaderId', 'op': '==', 'value': _targetUid},
+          {'field': 'status', 'op': '==', 'value': 'published'},
+        ],
+        (jsonStr) {
+          try {
+            final List decoded = jsonDecode(jsonStr);
+            if (mounted) {
+              setState(() {
+                _publicImagesCount = decoded.length;
+              });
+            }
+          } catch (_) {}
+        },
+        onError: (_) {
+          if (mounted) {
+            setState(() {
+              _publicImagesCount = 0;
+            });
+          }
+        },
+      );
 
       _rawMentionsSub = component.userRepository
           .watchUserMentions(_targetUid)
@@ -251,17 +256,30 @@ class _ProfilePageState extends State<ProfilePage> {
         }
       });
 
-      _rawCommentsSub = fsListenQuery('artifacts/bqopd/public/data/comments',
-          'userId', '==', jsonEncode(_targetUid), '', false, (jsonStr) {
-            try {
-              final List decoded = jsonDecode(jsonStr);
-              if (mounted) {
-                setState(() {
-                  _publicCommentsCount = decoded.length;
-                });
-              }
-            } catch (_) {}
-          });
+      _rawCommentsSub = fsListenQueryMulti(
+        'artifacts/bqopd/public/data/comments',
+        [
+          {'field': 'userId', 'op': '==', 'value': _targetUid},
+          {'field': 'printStatus', 'op': '==', 'value': 'printed'},
+        ],
+        (jsonStr) {
+          try {
+            final List decoded = jsonDecode(jsonStr);
+            if (mounted) {
+              setState(() {
+                _publicCommentsCount = decoded.length;
+              });
+            }
+          } catch (_) {}
+        },
+        onError: (_) {
+          if (mounted) {
+            setState(() {
+              _publicCommentsCount = 0;
+            });
+          }
+        },
+      );
     }
   }
 

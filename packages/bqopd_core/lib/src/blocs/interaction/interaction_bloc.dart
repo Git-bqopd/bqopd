@@ -34,7 +34,8 @@ class AddCommentRequested extends InteractionEvent {
   final String? fanzineShortCode;
   final String? displayName;
   final String? username;
-  AddCommentRequested({required this.imageId, required this.text, this.fanzineId, this.fanzineTitle, this.fanzineShortCode, this.displayName, this.username});
+  final String? replyToCommentId;
+  AddCommentRequested({required this.imageId, required this.text, this.fanzineId, this.fanzineTitle, this.fanzineShortCode, this.displayName, this.username, this.replyToCommentId});
 }
 
 class DeleteCommentRequested extends InteractionEvent {
@@ -125,6 +126,7 @@ class InteractionBloc extends Bloc<InteractionEvent, InteractionState> {
         fanzineShortCode: event.fanzineShortCode,
         displayName: event.displayName,
         username: event.username,
+        replyToCommentId: event.replyToCommentId,
       );
     } catch (e) {
       emit(state.copyWith(errorMessage: e.toString()));

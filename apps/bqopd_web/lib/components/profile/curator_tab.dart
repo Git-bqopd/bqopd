@@ -435,9 +435,7 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
       final String? email = createAuthRepository().currentUser?.email;
       final bool useVanity =
           email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
-      final shortCode = await WebShortcodeService.assignShortcode(
-        contentType: 'fanzine',
-        contentId: fanzineId,
+      final shortCode = await WebShortcodeService.reserveUniqueCode(
         isVanity: useVanity,
       ) ??
           ShortcodeGenerator.generateStandardCode();
@@ -462,6 +460,11 @@ class _ProfileCuratorTabState extends State<ProfileCuratorTab> {
         'masterCreators': [],
       };
       await fsSetDoc('fanzines/$fanzineId', jsonEncode(data), true);
+      await WebShortcodeService.registerShortcode(
+        displayCode: shortCode,
+        contentType: 'fanzine',
+        contentId: fanzineId,
+      );
       if (mounted) {
         setState(() => _loadingWorks = false);
         Router.of(context).push('/$shortCode/curator');

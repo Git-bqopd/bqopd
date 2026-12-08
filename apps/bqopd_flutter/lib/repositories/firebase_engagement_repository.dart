@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:bqopd_core/bqopd_core.dart';
@@ -35,22 +36,104 @@ class FirebaseEngagementRepository implements IEngagementRepository {
 
   @override
   Stream<List<Map<String, dynamic>>> watchImageComments(String imageId) {
-    return _commentsCol.where('contentId', isEqualTo: imageId).snapshots().map((s) => s.docs.map((d) {
-      final data = d.data() as Map<String, dynamic>;
-      data['_id'] = d.id;
-      return data;
-    }).toList());
+    if (imageId.isEmpty) return Stream.value(const []);
+    final controller = StreamController<List<Map<String, dynamic>>>();
+    final buckets = <String, List<Map<String, dynamic>>>{};
+    final subs = <StreamSubscription>[];
+
+    void emitMerged() {
+      if (controller.isClosed) return;
+      final merged = <String, Map<String, dynamic>>{};
+      for (final list in buckets.values) {
+        for (final item in list) {
+          final id = (item['_id'] ?? '').toString();
+          if (id.isNotEmpty) merged[id] = item;
+        }
+      }
+      controller.add(merged.values.toList());
+    }
+
+    void attach(String key, Query query) {
+      subs.add(
+        query.snapshots().listen(
+          (snap) {
+            buckets[key] = snap.docs.map((d) {
+              final data = Map<String, dynamic>.from(d.data() as Map);
+              data['_id'] = d.id;
+              return data;
+            }).toList();
+            emitMerged();
+          },
+          onError: (_) {
+            buckets.putIfAbsent(key, () => const []);
+            emitMerged();
+          },
+        ),
+      );
+    }
+
+    attach(
+      'printed',
+      _commentsCol
+          .where('printedImageIds', arrayContains: imageId)
+          .where('printStatus', isEqualTo: 'printed'),
+    );
+    attach(
+      'aboutPrinted',
+      _commentsCol
+          .where('aboutImageId', isEqualTo: imageId)
+          .where('printStatus', isEqualTo: 'printed'),
+    );
+    attach(
+      'contentPrinted',
+      _commentsCol
+          .where('contentId', isEqualTo: imageId)
+          .where('printStatus', isEqualTo: 'printed'),
+    );
+
+    final uid = _auth.currentUser?.uid;
+    if (uid != null && uid.isNotEmpty) {
+      attach(
+        'aboutOwn',
+        _commentsCol
+            .where('aboutImageId', isEqualTo: imageId)
+            .where('authorUid', isEqualTo: uid),
+      );
+      attach(
+        'contentOwn',
+        _commentsCol
+            .where('contentId', isEqualTo: imageId)
+            .where('authorUid', isEqualTo: uid),
+      );
+    }
+
+    controller.onCancel = () async {
+      for (final sub in subs) {
+        await sub.cancel();
+      }
+    };
+    return controller.stream;
   }
 
   @override
-  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? fanzineShortCode, String? displayName, String? username}) async {
+  Future<void> addComment({required String imageId, required String text, String? fanzineId, String? fanzineTitle, String? fanzineShortCode, String? displayName, String? username, String? replyToCommentId}) async {
     final user = _auth.currentUser;
     if (user == null || text.trim().isEmpty) return;
     final batch = _db.batch();
     final doc = _commentsCol.doc();
+    final cleanReplyTo = (replyToCommentId ?? '').trim();
     batch.set(doc, {
-      'contentId': imageId, 'userId': user.uid, 'text': text.trim(), 'createdAt': FieldValue.serverTimestamp(),
-      'displayName': displayName, 'username': username, 'likeCount': 0,
+      'contentId': imageId,
+      'aboutImageId': imageId,
+      'authorUid': user.uid,
+      'userId': user.uid,
+      'text': text.trim(),
+      'printStatus': 'queued',
+      if (cleanReplyTo.isNotEmpty) 'replyToCommentId': cleanReplyTo,
+      'createdAt': FieldValue.serverTimestamp(),
+      'displayName': displayName,
+      'username': username,
+      'likeCount': 0,
       'context': {'fanzineId': fanzineId, 'fanzineTitle': fanzineTitle, 'fanzineShortCode': fanzineShortCode}
     });
     if (imageId.isNotEmpty) batch.update(_db.collection('images').doc(imageId), {'commentCount': FieldValue.increment(1)});

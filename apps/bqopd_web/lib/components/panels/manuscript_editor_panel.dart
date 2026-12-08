@@ -209,6 +209,7 @@ class _UnifiedManuscriptEditor extends StatefulComponent {
 class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
   String _rawMarkdown = '';
   Map<String, FolioManuscriptAsset> _assets = {};
+  Map<String, CommentMarkupMetadata> _commentMetadata = {};
   String _templateId = 'basic_text';
   int _targetMaxPages = 24;
   bool _showRunningHeaders = false;
@@ -391,6 +392,15 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
       _hasUnsavedChanges = false;
       _diffPreview = null;
       _totalGridLines = 0;
+
+      final referencedIds =
+          CommentMarkupParser.extractReferencedCommentIds(_rawMarkdown);
+      if (referencedIds.isNotEmpty) {
+        _commentMetadata = await PublisherCompiler.fetchCommentMetadataMap(
+          referencedIds,
+          preloaded: _commentMetadata,
+        );
+      }
 
       if (mounted) {
         setState(() {
@@ -613,18 +623,29 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
       fanzineId: component.fanzineId,
       manuscript: manuscript,
       existingPages: existingPages,
+      commentMetadata: _commentMetadata,
     );
     _diffPreview = preview;
     _totalGridLines = measureDisplayListGridLines(preview.displayList);
     return preview;
   }
 
+  Future<void> _ensureCommentMetadataHydrated(String markdown) async {
+    final ids = CommentMarkupParser.extractReferencedCommentIds(markdown);
+    final missing = ids.where((id) => !_commentMetadata.containsKey(id)).toList();
+    if (missing.isEmpty) return;
+    _commentMetadata = await PublisherCompiler.fetchCommentMetadataMap(
+      missing,
+      preloaded: _commentMetadata,
+    );
+  }
+
   /// Compiles on demand (or reuses cached sheets when stepping pages) and pushes
   /// ONLY the single active sheet to Column 2 for live in-memory canvas preview.
-  void _previewSheet({
+  Future<void> _previewSheet({
     int? overrideSheetIndex,
     bool reuseCachedDisplayList = false,
-  }) {
+  }) async {
     final text = _readLiveMarkdown();
     if (text.trim().isEmpty) {
       setState(() {
@@ -633,6 +654,11 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
       });
       _resetStatusTimer();
       return;
+    }
+
+    if (!reuseCachedDisplayList) {
+      await _ensureCommentMetadataHydrated(text);
+      if (!mounted) return;
     }
 
     final ManuscriptReconcileResult diff =
@@ -889,9 +915,7 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
         final String? email = createAuthRepository().currentUser?.email;
         final bool useVanity =
             email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
-        final String shortCode = await WebShortcodeService.assignShortcode(
-              contentType: 'image',
-              contentId: imageId,
+        final String shortCode = await WebShortcodeService.reserveUniqueCode(
               isVanity: useVanity,
             ) ??
             imageId.substring(imageId.length - 7).toUpperCase();
@@ -920,6 +944,11 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
         };
 
         await fsSetDoc('images/$imageId', jsonEncode(imgData), true);
+        await WebShortcodeService.registerShortcode(
+          displayCode: shortCode,
+          contentType: 'image',
+          contentId: imageId,
+        );
 
         final String nextKey = _allocateNextAssetKey(_assets);
         final newAsset = FolioManuscriptAsset(
@@ -1051,6 +1080,9 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
       return;
     }
 
+    await _ensureCommentMetadataHydrated(text);
+    if (!mounted) return;
+
     final diff = _computeOnDemandDiff();
     final manuscript = _buildCurrentManuscriptModel();
     final existingPages = _resolveExistingPages();
@@ -1072,6 +1104,7 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
         fanzineId: component.fanzineId,
         manuscript: manuscript,
         currentPages: existingPages.isNotEmpty ? existingPages : null,
+        commentMetadata: _commentMetadata,
         onProgress: (progress) {
           if (mounted) {
             setState(() {
@@ -1094,12 +1127,16 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
       }
 
       if (!mounted) return;
+      _commentMetadata = await PublisherCompiler.fetchCommentMetadataMap(
+        CommentMarkupParser.extractReferencedCommentIds(manuscript.rawMarkdown),
+      );
       _recycledImageIds =
           List<String>.from(result.manuscript.recycledManuscriptImageIds);
       _diffPreview = PublisherCompiler.previewManuscriptDiff(
         fanzineId: component.fanzineId,
         manuscript: result.manuscript,
         existingPages: result.pages,
+        commentMetadata: _commentMetadata,
       );
       _totalGridLines = measureDisplayListGridLines(result.displayList);
       _stopPreview();

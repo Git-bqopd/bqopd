@@ -261,9 +261,26 @@ class _UnifiedEditTextEditorState extends State<_UnifiedEditTextEditor> {
 
   Future<void> _persistPageText(String textToSave) async {
     final manualEntities = _extractManualEntities(textToSave);
+    final referencedCommentIds =
+        CommentMarkupParser.extractReferencedCommentIds(textToSave);
+    final commentMetadata = referencedCommentIds.isEmpty
+        ? const <String, CommentMarkupMetadata>{}
+        : await PublisherCompiler.fetchCommentMetadataMap(referencedCommentIds);
+
+    // Genesis write-back vs. Reprint local override for {{COMMENT}} / {{REPLY}} blocks
+    if (referencedCommentIds.isNotEmpty) {
+      await PublisherCompiler.syncCommentMarkupOnSave(
+        targetImageId: component.imageId,
+        markdown: textToSave,
+        knownMetadata: commentMetadata,
+      );
+    }
+
     final updates = <String, dynamic>{
+      'text': textToSave,
       'text_corrected': textToSave,
       'text_linked': textToSave,
+      'referencedCommentIds': referencedCommentIds,
       'detected_entities': manualEntities,
       'needs_linking': false,
     };
@@ -287,8 +304,22 @@ class _UnifiedEditTextEditorState extends State<_UnifiedEditTextEditor> {
         fanzineId: fanzineId,
         imageId: component.imageId,
         text: textToSave,
+        commentMetadata: commentMetadata,
       );
       updates.addAll(compiledUrls);
+    } else if (referencedCommentIds.isNotEmpty) {
+      final fanzineId = component.fanzineId ?? '';
+      final resolvedForHtml = await PublisherCompiler.prepareTextForCompilation(
+        fanzineId: fanzineId,
+        text: textToSave,
+      );
+      final rebuiltHtml = TextHtmlRenderer.renderToHtml(
+        resolvedForHtml,
+        commentMetadata: commentMetadata,
+      );
+      if (rebuiltHtml.isNotEmpty) {
+        updates['text_html'] = rebuiltHtml;
+      }
     }
 
     await fsUpdateDoc('images/${component.imageId}', jsonEncode(updates));

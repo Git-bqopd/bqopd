@@ -349,5 +349,45 @@ void main() {
       );
       expect(doc, isNull);
     });
+
+    test('runQuery sends compositeFilter with boolean/string extraEquals when provided', () async {
+      Map<String, dynamic>? capturedBody;
+      final mockClient = MockClient((request) async {
+        capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode([
+            {
+              'document': {
+                'name': 'projects/bqopd-9ce06/databases/(default)/documents/fanzines/fz_live',
+                'fields': {
+                  'shortCode': {'stringValue': 'LIVE123'},
+                  'isLive': {'booleanValue': true},
+                },
+              }
+            }
+          ]),
+          200,
+        );
+      });
+
+      final docs = await ServerFirestoreClient.runQuery(
+        collectionId: 'fanzines',
+        fieldPath: 'shortCode',
+        value: 'LIVE123',
+        extraEquals: const {'isLive': true},
+        client: mockClient,
+      );
+
+      expect(docs, hasLength(1));
+      expect(docs.first['id'], equals('fz_live'));
+      final where = capturedBody!['structuredQuery']['where'] as Map<String, dynamic>;
+      final composite = where['compositeFilter'] as Map<String, dynamic>;
+      expect(composite['op'], equals('AND'));
+      final filters = composite['filters'] as List;
+      expect(filters, hasLength(2));
+      expect(filters[0]['fieldFilter']['field']['fieldPath'], equals('shortCode'));
+      expect(filters[1]['fieldFilter']['field']['fieldPath'], equals('isLive'));
+      expect(filters[1]['fieldFilter']['value'], equals({'booleanValue': true}));
+    });
   });
 }

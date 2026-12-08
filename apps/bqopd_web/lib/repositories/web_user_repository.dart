@@ -222,17 +222,62 @@ class WebUserRepository implements IUserRepository {
   }
 
   @override
-  Stream<List<Map<String, dynamic>>> watchUserWorks(String uid) {
+  Stream<List<Map<String, dynamic>>> watchUserWorks(
+    String uid, {
+    bool includeDrafts = false,
+  }) {
     final controller = StreamController<List<Map<String, dynamic>>>();
-    final unsub = fsListenQuery('fanzines', 'editorId', '==', jsonEncode(uid), '', false, (String jsonStr) {
-      final List decoded = jsonDecode(jsonStr);
-      controller.add(decoded.map((d) {
-        final data = restoreTimestamps(d['data'] as Map<String, dynamic>);
-        data['id'] = d['id'];
-        return data;
-      }).toList());
-    });
-    controller.onCancel = () { unsub.callAsFunction(); };
+    if (uid.trim().isEmpty) {
+      scheduleMicrotask(() {
+        if (!controller.isClosed) controller.add(const []);
+      });
+      return controller.stream;
+    }
+
+    void handleSnapshot(String jsonStr) {
+      try {
+        final List decoded = jsonDecode(jsonStr);
+        if (!controller.isClosed) {
+          controller.add(decoded.map((d) {
+            final data = restoreTimestamps(d['data'] as Map<String, dynamic>);
+            data['id'] = d['id'];
+            return data;
+          }).toList());
+        }
+      } catch (e) {
+        print('[watchUserWorks parse error] $e');
+        if (!controller.isClosed) controller.add(const []);
+      }
+    }
+
+    void handleError(String err) {
+      print('[watchUserWorks query error] $err');
+      if (!controller.isClosed) controller.add(const []);
+    }
+
+    final unsub = includeDrafts
+        ? fsListenQuery(
+            'fanzines',
+            'editorId',
+            '==',
+            jsonEncode(uid),
+            '',
+            false,
+            handleSnapshot,
+            onError: handleError,
+          )
+        : fsListenQueryMulti(
+            'fanzines',
+            [
+              {'field': 'editorId', 'op': '==', 'value': uid},
+              {'field': 'isLive', 'op': '==', 'value': true},
+            ],
+            handleSnapshot,
+            onError: handleError,
+          );
+    controller.onCancel = () {
+      unsub.callAsFunction();
+    };
     return controller.stream;
   }
 
@@ -247,22 +292,21 @@ class WebUserRepository implements IUserRepository {
       return controller.stream;
     }
 
-    // Stream only fanzines whose `mentionedUsers` array contains `user:$uid`
-    final unsub = fsListenQuery(
+    // Stream only live fanzines whose `mentionedUsers` array contains `user:$uid`
+    final unsub = fsListenQueryMulti(
       'fanzines',
-      'mentionedUsers',
-      'array-contains',
-      jsonEncode('user:$uid'),
-      '',
-      false,
-          (String jsonStr) {
+      [
+        {'field': 'mentionedUsers', 'op': 'array-contains', 'value': 'user:$uid'},
+        {'field': 'isLive', 'op': '==', 'value': true},
+      ],
+      (String jsonStr) {
         try {
           final List decoded = jsonDecode(jsonStr);
           final List<Map<String, dynamic>> filtered = [];
 
           for (var item in decoded) {
             final Map<String, dynamic> data =
-            restoreTimestamps(item['data'] as Map<String, dynamic>?);
+                restoreTimestamps(item['data'] as Map<String, dynamic>?);
             data['id'] = item['id'];
 
             // GUARD: Only public/live fanzines are allowed to show up on the public profile page
@@ -283,6 +327,15 @@ class WebUserRepository implements IUserRepository {
           }
         } catch (e) {
           print('[watchUserMentions parse error] $e');
+          if (!controller.isClosed) {
+            controller.add(const []);
+          }
+        }
+      },
+      onError: (String err) {
+        print('[watchUserMentions query error] $err');
+        if (!controller.isClosed) {
+          controller.add(const []);
         }
       },
     );

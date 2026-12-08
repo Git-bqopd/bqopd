@@ -4,6 +4,7 @@ import 'package:jaspr/dom.dart';
 import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../repositories/repositories.dart';
+import '../utils/server_response.dart';
 import '../utils/web_firebase_interop.dart';
 import '../utils/unsaved_fanzine_registry.dart';
 import '../components/fanzine_header.dart';
@@ -232,11 +233,22 @@ class _TerminalAdminPageState extends State<TerminalAdminPage> {
 
   @override
   Component build(BuildContext context) {
+    if (!kIsWeb) {
+      setServerHeader(context, 'Cache-Control', 'no-store');
+    }
+    final headComponent = Document.head(
+      title: 'Terminal Admin | bqopd',
+      meta: const {'robots': 'noindex'},
+    );
+
     if (!_authCheckCompleted) {
       return div(
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh;'},
-        [p([Component.text('Verifying terminal GM credentials...')])],
+        [
+          headComponent,
+          p([Component.text('Verifying terminal GM credentials...')]),
+        ],
       );
     }
 
@@ -245,6 +257,7 @@ class _TerminalAdminPageState extends State<TerminalAdminPage> {
         classes: 'flex-col items-center justify-center w-full p-8',
         attributes: const {'style': 'min-height: 100vh; text-align: center;'},
         [
+          headComponent,
           h2([Component.text('Terminal GM Console Restricted')], classes: 'font-bold text-lg text-black mb-2'),
           p([Component.text('The /terminal workspace is restricted to users holding the terminalGM capability role.')], classes: 'text-sm text-gray mb-4'),
           a(
@@ -292,6 +305,7 @@ class _TerminalAdminPageState extends State<TerminalAdminPage> {
     return div(
       classes: 'w-full h-full',
       [
+        headComponent,
         FanzineLayout(
           fanzineId: _previewFanzineId,
           shortCode: _previewShortCode,

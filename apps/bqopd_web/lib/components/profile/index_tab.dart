@@ -41,6 +41,7 @@ class _ProfileIndexTabState extends State<ProfileIndexTab> {
   List<Map<String, dynamic>> _comments = [];
   bool _loadingComments = true;
   FirebaseSubscription? _commentsSub;
+  FirebaseSubscription? _ownCommentsSub;
 
   @override
   void initState() {
@@ -95,6 +96,7 @@ class _ProfileIndexTabState extends State<ProfileIndexTab> {
   void dispose() {
     _mentionsSub?.cancel();
     _commentsSub?.callAsFunction();
+    _ownCommentsSub?.callAsFunction();
     super.dispose();
   }
 
@@ -103,54 +105,106 @@ class _ProfileIndexTabState extends State<ProfileIndexTab> {
     setState(() => _loadingMentions = true);
     _mentionsSub = component.userRepository
         .watchUserMentions(component.targetUserId)
-        .listen((mentions) {
-      if (mounted) {
-        setState(() {
-          _mentions = mentions;
-          _loadingMentions = false;
-        });
-      }
-    });
+        .listen(
+      (mentions) {
+        if (mounted) {
+          setState(() {
+            _mentions = mentions;
+            _loadingMentions = false;
+          });
+        }
+      },
+      onError: (_) {
+        if (mounted) {
+          setState(() {
+            _mentions = [];
+            _loadingMentions = false;
+          });
+        }
+      },
+    );
   }
 
   void _listenToComments() {
     _commentsSub?.callAsFunction();
     _commentsSub = null;
+    _ownCommentsSub?.callAsFunction();
+    _ownCommentsSub = null;
     setState(() => _loadingComments = true);
-    _commentsSub = fsListenQuery(
-      'artifacts/bqopd/public/data/comments',
-      'userId',
-      '==',
-      jsonEncode(component.targetUserId),
-      '',
-      false,
-          (String jsonStr) {
-        try {
-          final List decoded = jsonDecode(jsonStr);
-          final list = decoded.map((d) {
-            final data = restoreTimestamps(d['data'] as Map<String, dynamic>);
-            data['_id'] = d['id'];
-            return data;
-          }).toList();
-          list.sort((a, b) {
-            final DateTime? tA = a['createdAt'] as DateTime?;
-            final DateTime? tB = b['createdAt'] as DateTime?;
-            if (tA == null) return 1;
-            if (tB == null) return -1;
-            return tB.compareTo(tA);
-          });
-          if (mounted) {
-            setState(() {
-              _comments = list;
-              _loadingComments = false;
-            });
-          }
-        } catch (e) {
-          print("Error parsing comments inside ProfileIndexTab: $e");
-          if (mounted) setState(() => _loadingComments = false);
+
+    final Map<String, Map<String, Map<String, dynamic>>> buckets = {};
+
+    void emitMerged() {
+      if (!mounted) return;
+      final merged = <String, Map<String, dynamic>>{};
+      for (final bucket in buckets.values) {
+        merged.addAll(bucket);
+      }
+      final list = merged.values.toList();
+      list.sort((a, b) {
+        final DateTime? tA = a['createdAt'] as DateTime?;
+        final DateTime? tB = b['createdAt'] as DateTime?;
+        if (tA == null) return 1;
+        if (tB == null) return -1;
+        return tB.compareTo(tA);
+      });
+      setState(() {
+        _comments = list;
+        _loadingComments = false;
+      });
+    }
+
+    void handleBucket(String bucketKey, String jsonStr) {
+      try {
+        final List decoded = jsonDecode(jsonStr);
+        final map = <String, Map<String, dynamic>>{};
+        for (final d in decoded) {
+          final id = (d['id'] ?? '').toString();
+          if (id.isEmpty) continue;
+          final data = restoreTimestamps(d['data'] as Map<String, dynamic>);
+          data['_id'] = id;
+          map[id] = data;
         }
+        buckets[bucketKey] = map;
+        emitMerged();
+      } catch (e) {
+        print("Error parsing comments inside ProfileIndexTab: $e");
+        if (mounted) setState(() => _loadingComments = false);
+      }
+    }
+
+    _commentsSub = fsListenQueryMulti(
+      'artifacts/bqopd/public/data/comments',
+      [
+        {'field': 'userId', 'op': '==', 'value': component.targetUserId},
+        {'field': 'printStatus', 'op': '==', 'value': 'printed'},
+      ],
+      (String jsonStr) => handleBucket('printed', jsonStr),
+      onError: (String err) {
+        print("ProfileIndexTab comments query warning: $err");
+        buckets.putIfAbsent('printed', () => {});
+        emitMerged();
       },
     );
+
+    // Profile owners also see their own queued / unprinted comments (`authorUid == uid`).
+    final currentUid = getCurrentUserId();
+    if (currentUid != null && currentUid == component.targetUserId) {
+      _ownCommentsSub = fsListenQuery(
+        'artifacts/bqopd/public/data/comments',
+        'authorUid',
+        '==',
+        jsonEncode(component.targetUserId),
+        '',
+        false,
+        (String jsonStr) => handleBucket('own', jsonStr),
+        onError: (String err) {
+          print("ProfileIndexTab own comments warning: $err");
+          buckets.putIfAbsent('own', () => {});
+          emitMerged();
+        },
+      );
+    }
   }
 
   Component _buildWorksGridSchema() {
@@ -779,8 +833,13 @@ class _MentionsWorkGridTileState extends State<MentionsWorkGridTile> {
         }
       }
 
-      final imagesRes = await fsQuery(
-          'images', 'folioContext', '==', jsonEncode(fanzineId), '');
+      final imagesRes = await fsQueryMulti(
+        'images',
+        [
+          {'field': 'folioContext', 'op': '==', 'value': fanzineId},
+          {'field': 'status', 'op': '==', 'value': 'published'},
+        ],
+      );
       final List decodedImages = jsonDecode(imagesRes);
       if (decodedImages.isNotEmpty) {
         decodedImages.sort((a, b) {

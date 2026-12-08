@@ -236,9 +236,7 @@ class _UploadTabState extends State<UploadTab> {
 
         final String? email = createAuthRepository().currentUser?.email;
         final bool useVanity = email != null && email.trim().toLowerCase() == 'kevin@712liberty.com';
-        final shortCode = await WebShortcodeService.assignShortcode(
-          contentType: 'image',
-          contentId: imageId,
+        final shortCode = await WebShortcodeService.reserveUniqueCode(
           isVanity: useVanity,
         ) ?? imageId.substring(imageId.length - 7).toUpperCase();
 
@@ -267,6 +265,11 @@ class _UploadTabState extends State<UploadTab> {
         };
 
         await fsSetDoc('images/$imageId', jsonEncode(imgData), true);
+        await WebShortcodeService.registerShortcode(
+          displayCode: shortCode,
+          contentType: 'image',
+          contentId: imageId,
+        );
 
         if (is5x8) {
           component.bloc.add(AddExistingImageRequested(imageId, downloadUrl, width: width, height: height));

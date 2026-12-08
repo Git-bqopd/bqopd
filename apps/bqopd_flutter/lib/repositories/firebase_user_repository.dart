@@ -71,12 +71,21 @@ class FirebaseUserRepository implements IUserRepository {
   }
 
   @override
-  Stream<List<Map<String, dynamic>>> watchUserWorks(String uid) {
-    return _db
-        .collection('fanzines')
-        .where('editorId', isEqualTo: uid)
-        .snapshots()
-        .map((s) => s.docs.map((d) => d.data()).toList());
+  Stream<List<Map<String, dynamic>>> watchUserWorks(
+    String uid, {
+    bool includeDrafts = false,
+  }) {
+    Query query = _db.collection('fanzines').where('editorId', isEqualTo: uid);
+    if (!includeDrafts) {
+      query = query.where('isLive', isEqualTo: true);
+    }
+    return query.snapshots().map(
+          (s) => s.docs.map((d) {
+            final data = Map<String, dynamic>.from(d.data() as Map);
+            data['id'] = d.id;
+            return data;
+          }).toList(),
+        );
   }
 
   @override
@@ -93,9 +102,12 @@ class FirebaseUserRepository implements IUserRepository {
         username = (pData['username'] ?? '').toString().trim();
       }
 
-      // 2. Perform an unindexed snapshot query and filter in-memory to prevent complex query crashes
-      final subscription =
-      _db.collection('fanzines').snapshots().listen((snapshot) {
+      // 2. Scope to live fanzines to satisfy Firestore security rules
+      final subscription = _db
+          .collection('fanzines')
+          .where('isLive', isEqualTo: true)
+          .snapshots()
+          .listen((snapshot) {
         final List<Map<String, dynamic>> filtered = [];
         for (var doc in snapshot.docs) {
           final data = doc.data();

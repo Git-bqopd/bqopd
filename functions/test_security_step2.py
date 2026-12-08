@@ -43,6 +43,7 @@ class Step2SecurityTest(unittest.TestCase):
   def test_fetch_static_map_never_leaks_api_key_or_fallback_url_on_error(self):
     secret_key = "SUPER_SECRET_MAPS_KEY_999"
     with mock.patch.object(functions_main, "get_maps_api_key", return_value=secret_key), \
+         mock.patch.object(functions_main, "_enforce_rate_limit"), \
          mock.patch.object(
              functions_main.urllib.request,
              "urlopen",
@@ -67,6 +68,7 @@ class Step2SecurityTest(unittest.TestCase):
       return FakeResponse(png_bytes)
 
     with mock.patch.object(functions_main, "get_maps_api_key", return_value="SERVER_KEY_ONLY"), \
+         mock.patch.object(functions_main, "_enforce_rate_limit"), \
          mock.patch.object(functions_main.urllib.request, "urlopen", side_effect=_fake_urlopen):
       res = inspect.unwrap(functions_main.fetch_static_map)(
           _make_req(
@@ -159,6 +161,7 @@ class Step2SecurityTest(unittest.TestCase):
     )
     with mock.patch.object(functions_main.firestore, "client", return_value=fake_db), \
          mock.patch.object(functions_main.storage, "bucket", return_value=mock.Mock()), \
+         mock.patch.object(functions_main, "_enforce_rate_limit"), \
          mock.patch.object(functions_main, "get_maps_api_key", return_value="server-key"), \
          mock.patch.object(functions_main, "download_remote_image", return_value=None) as dl_mock, \
          mock.patch.object(functions_main, "upload_three_webp_scales") as upload_mock:

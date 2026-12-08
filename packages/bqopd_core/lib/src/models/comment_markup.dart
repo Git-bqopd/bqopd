@@ -485,3 +485,265 @@ class CommentMarkupParser {
     return markdown;
   }
 }
+
+/// Structured badge describing where an app response (`aboutImageId`) was printed,
+/// or indicating `'Pending print'` when still queued.
+class CommentPrintBadge extends Equatable {
+  final String label;
+  final bool isQueued;
+  final String? fanzineId;
+  final String? shortCode;
+  final int? pageNumber;
+
+  const CommentPrintBadge({
+    required this.label,
+    required this.isQueued,
+    this.fanzineId,
+    this.shortCode,
+    this.pageNumber,
+  });
+
+  @override
+  List<Object?> get props => [label, isQueued, fanzineId, shortCode, pageNumber];
+}
+
+/// A 2-level thread group: one root comment plus its direct 2nd-level replies.
+class CommentThreadGroup extends Equatable {
+  final Map<String, dynamic> root;
+  final bool isPrintedHere;
+  final List<Map<String, dynamic>> replies;
+
+  const CommentThreadGroup({
+    required this.root,
+    required this.isPrintedHere,
+    this.replies = const [],
+  });
+
+  @override
+  List<Object?> get props => [root, isPrintedHere, replies];
+}
+
+/// Unified 2-section comment feed for a single fanzine/image page:
+/// 1. [printedHere] — letters/comments printed directly on this page (`PRINTED HERE`).
+/// 2. [aboutHere] — app responses written about this page (`Pending print` or `Printed in ...`).
+class UnifiedCommentFeed extends Equatable {
+  final List<CommentThreadGroup> printedHere;
+  final List<CommentThreadGroup> aboutHere;
+
+  const UnifiedCommentFeed({
+    this.printedHere = const [],
+    this.aboutHere = const [],
+  });
+
+  bool get isEmpty => printedHere.isEmpty && aboutHere.isEmpty;
+  int get totalCount =>
+      printedHere.fold<int>(0, (s, g) => s + 1 + g.replies.length) +
+      aboutHere.fold<int>(0, (s, g) => s + 1 + g.replies.length);
+
+  @override
+  List<Object?> get props => [printedHere, aboutHere];
+}
+
+/// Pure-Dart 2-level thread merger & badge resolver for [UnifiedCommentFeed].
+class CommentThreadBuilder {
+  /// Returns true if [comment] is printed on [currentImageId].
+  static bool isPrintedOnImage(
+    Map<String, dynamic> comment,
+    String currentImageId,
+  ) {
+    final cleanImgId = currentImageId.trim();
+    if (cleanImgId.isEmpty) return false;
+
+    final rawPrintedIds = comment['printedImageIds'];
+    if (rawPrintedIds is List &&
+        rawPrintedIds.any((e) => e?.toString().trim() == cleanImgId)) {
+      return true;
+    }
+
+    final genesisId = (comment['genesisImageId'] ?? '').toString().trim();
+    if (genesisId == cleanImgId) return true;
+
+    final sourceType = (comment['sourceType'] ?? '').toString().trim();
+    final contentId = (comment['contentId'] ?? '').toString().trim();
+    if (sourceType == 'letter_column' && contentId == cleanImgId) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /// Resolves the print badge for an app response (`!isPrintedOnImage`).
+  /// Returns `null` if the comment is printed on [currentImageId] or has no print metadata.
+  static CommentPrintBadge? resolvePrintBadge(
+    Map<String, dynamic> comment, {
+    required String currentImageId,
+  }) {
+    if (isPrintedOnImage(comment, currentImageId)) return null;
+
+    final status = (comment['printStatus'] ?? 'printed').toString().trim();
+    if (status == 'queued') {
+      return const CommentPrintBadge(
+        label: 'Pending print',
+        isQueued: true,
+      );
+    }
+
+    final rawAppearances = comment['printAppearances'];
+    if (rawAppearances is List && rawAppearances.isNotEmpty) {
+      Map<String, dynamic>? chosen;
+      for (final item in rawAppearances) {
+        if (item is Map) {
+          final m = Map<String, dynamic>.from(item);
+          if (m['isGenesis'] == true) {
+            chosen = m;
+            break;
+          }
+          chosen ??= m;
+        }
+      }
+      if (chosen != null) {
+        final title = (chosen['fanzineTitle'] ?? '').toString().trim();
+        final shortCode = (chosen['shortCode'] ?? '').toString().trim();
+        final fanzineId = (chosen['fanzineId'] ?? '').toString().trim();
+        final pageNum = (chosen['pageNumber'] as num?)?.toInt();
+        final displayTitle = title.isNotEmpty
+            ? title
+            : (shortCode.isNotEmpty ? shortCode : 'print issue');
+        final pageSuffix = pageNum != null && pageNum > 0 ? ' · p. $pageNum' : '';
+        return CommentPrintBadge(
+          label: 'Printed in $displayTitle$pageSuffix',
+          isQueued: false,
+          fanzineId: fanzineId.isNotEmpty ? fanzineId : null,
+          shortCode: shortCode.isNotEmpty ? shortCode : null,
+          pageNumber: pageNum,
+        );
+      }
+    }
+
+    final genesisId = (comment['genesisImageId'] ?? '').toString().trim();
+    if (genesisId.isNotEmpty) {
+      return const CommentPrintBadge(
+        label: 'Printed in another issue',
+        isQueued: false,
+      );
+    }
+
+    return null;
+  }
+
+  static DateTime _extractCreatedAt(Map<String, dynamic> comment) {
+    final raw = comment['createdAt'];
+    if (raw is DateTime) return raw;
+    if (raw is String) {
+      return DateTime.tryParse(raw) ?? DateTime.fromMillisecondsSinceEpoch(0);
+    }
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    return DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  /// Merges raw comments from `printedImageIds`, `aboutImageId`, and legacy `contentId`
+  /// into a deduplicated 2-level [UnifiedCommentFeed].
+  ///
+  /// - Deduplicates by `_id` (falling back to `id`).
+  /// - Enforces max depth = 2 (Root -> Reply).
+  /// - Places [printedHere] groups first (preserving [printedOrderIds] when provided,
+  ///   then chronological order), followed by [aboutHere] groups in chronological order.
+  static UnifiedCommentFeed buildUnifiedFeed({
+    required String currentImageId,
+    required List<Map<String, dynamic>> comments,
+    List<String> printedOrderIds = const [],
+  }) {
+    if (comments.isEmpty) return const UnifiedCommentFeed();
+
+    final deduped = <String, Map<String, dynamic>>{};
+    final unkeyed = <Map<String, dynamic>>[];
+
+    for (final raw in comments) {
+      final map = Map<String, dynamic>.from(raw);
+      final id = (map['_id'] ?? map['id'] ?? '').toString().trim();
+      if (id.isEmpty) {
+        unkeyed.add(map);
+      } else {
+        map['_id'] = id;
+        deduped[id] = map;
+      }
+    }
+
+    final all = <Map<String, dynamic>>[...deduped.values, ...unkeyed];
+    final byId = <String, Map<String, dynamic>>{
+      for (final c in deduped.values) (c['_id'] as String): c,
+    };
+
+    final roots = <Map<String, dynamic>>[];
+    final repliesByRootId = <String, List<Map<String, dynamic>>>{};
+
+    for (final c in all) {
+      final replyTo = (c['replyToCommentId'] ?? '').toString().trim();
+      if (replyTo.isEmpty) {
+        roots.add(c);
+      } else if (byId.containsKey(replyTo)) {
+        // Resolve up to max depth = 2: if target is itself a reply, attach to its root
+        var parent = byId[replyTo]!;
+        final grandParentId =
+            (parent['replyToCommentId'] ?? '').toString().trim();
+        final resolvedRootId =
+            (grandParentId.isNotEmpty && byId.containsKey(grandParentId))
+                ? grandParentId
+                : replyTo;
+        repliesByRootId.putIfAbsent(resolvedRootId, () => []).add(c);
+      } else {
+        // Parent was not returned in this feed (e.g. parent on another page): display at top level
+        roots.add(c);
+      }
+    }
+
+    final printedOrderIndex = <String, int>{
+      for (int i = 0; i < printedOrderIds.length; i++)
+        printedOrderIds[i].trim(): i,
+    };
+
+    final printedGroups = <CommentThreadGroup>[];
+    final aboutGroups = <CommentThreadGroup>[];
+
+    for (final root in roots) {
+      final rootId = (root['_id'] ?? '').toString().trim();
+      final childReplies = List<Map<String, dynamic>>.from(
+        repliesByRootId[rootId] ?? const [],
+      )..sort(
+          (a, b) => _extractCreatedAt(a).compareTo(_extractCreatedAt(b)),
+        );
+
+      final printedHere = isPrintedOnImage(root, currentImageId);
+      final group = CommentThreadGroup(
+        root: root,
+        isPrintedHere: printedHere,
+        replies: childReplies,
+      );
+      if (printedHere) {
+        printedGroups.add(group);
+      } else {
+        aboutGroups.add(group);
+      }
+    }
+
+    printedGroups.sort((a, b) {
+      final idA = (a.root['_id'] ?? '').toString().trim();
+      final idB = (b.root['_id'] ?? '').toString().trim();
+      final idxA = printedOrderIndex[idA];
+      final idxB = printedOrderIndex[idB];
+      if (idxA != null && idxB != null) return idxA.compareTo(idxB);
+      if (idxA != null) return -1;
+      if (idxB != null) return 1;
+      return _extractCreatedAt(a.root).compareTo(_extractCreatedAt(b.root));
+    });
+
+    aboutGroups.sort(
+      (a, b) => _extractCreatedAt(a.root).compareTo(_extractCreatedAt(b.root)),
+    );
+
+    return UnifiedCommentFeed(
+      printedHere: printedGroups,
+      aboutHere: aboutGroups,
+    );
+  }
+}

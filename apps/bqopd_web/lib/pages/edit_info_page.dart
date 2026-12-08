@@ -4,6 +4,7 @@ import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/bqopd_core.dart';
+import '../utils/server_response.dart';
 import '../utils/web_utils.dart';
 import '../services/profile_search_service.dart';
 import '../components/segmented_button.dart';
@@ -388,24 +389,31 @@ class _EditInfoPageState extends State<EditInfoPage> {
       final finalUsername = HandleValidator.normalize(_username);
       final trimmedDisplayName = _displayName.trim();
 
+      if (_initialUsername.isNotEmpty && finalUsername.isEmpty) {
+        throw Exception('Handle cannot be empty.');
+      }
+
       if (finalUsername.isNotEmpty && finalUsername != _initialUsername) {
         final handleError = HandleValidator.validate(finalUsername);
         if (handleError != null) {
           throw Exception(handleError);
         }
-        final checks = await Future.wait([
-          fsGetDoc('usernames/$finalUsername'),
-          fsGetDoc('shortcodes/${finalUsername.toUpperCase()}'),
-          fsGetDoc('shortcodes/$finalUsername'),
-        ]);
-        final checkDoc = jsonDecode(checks[0]);
-        final upperShort = jsonDecode(checks[1]);
-        final lowerShort = jsonDecode(checks[2]);
-        if ((checkDoc['exists'] == true && checkDoc['data']?['uid'] != uid) ||
-            (upperShort['exists'] == true && upperShort['data']?['contentId'] != uid) ||
-            (lowerShort['exists'] == true && lowerShort['data']?['contentId'] != uid)) {
-          throw Exception('Username @$finalUsername is already taken by another user.');
+        final renamePayload = <String, dynamic>{
+          'newHandle': finalUsername,
+          if (_isManaged || uid != getCurrentUserId()) 'targetUid': uid,
+        };
+        final renameResStr = await fnCall(
+          'change_my_handle',
+          jsonEncode(renamePayload),
+        );
+        final renameRes = jsonDecode(renameResStr);
+        if (renameRes is! Map || renameRes['status'] != 'success') {
+          throw Exception(
+            (renameRes is Map ? renameRes['message'] : null)?.toString() ??
+                'Failed to update handle.',
+          );
         }
+        _initialUsername = finalUsername;
       }
 
       // Build address query for server geocoding
@@ -557,9 +565,6 @@ class _EditInfoPageState extends State<EditInfoPage> {
         publicData['lastName'] = _lastName.trim();
       }
 
-      if (finalUsername.isNotEmpty) {
-        publicData['username'] = finalUsername;
-      }
       await fsSetDoc('profiles/$uid', jsonEncode(publicData), true);
 
       // 2. Update private user account details (always preserves full address)
@@ -584,21 +589,6 @@ class _EditInfoPageState extends State<EditInfoPage> {
           'updatedAt': WebFieldValue.serverTimestamp(),
         };
         await fsSetDoc('Users/$uid', jsonEncode(privateData), true);
-      }
-
-      // 3. Update username and shortcode mappings if handle was changed
-      if (finalUsername.isNotEmpty && finalUsername != _initialUsername) {
-        await fsSetDoc('usernames/$finalUsername', jsonEncode({
-          'uid': uid,
-          'isManaged': _isManaged,
-          'createdAt': WebFieldValue.serverTimestamp(),
-        }), true);
-        await fsSetDoc('shortcodes/${finalUsername.toUpperCase()}', jsonEncode({
-          'type': 'user',
-          'contentId': uid,
-          'displayCode': finalUsername,
-          'createdAt': WebFieldValue.serverTimestamp(),
-        }), true);
       }
 
       if (mounted) {
@@ -633,11 +623,22 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
   @override
   Component build(BuildContext context) {
+    if (!kIsWeb) {
+      setServerHeader(context, 'Cache-Control', 'no-store');
+    }
+    final headComponent = Document.head(
+      title: 'Edit Profile | bqopd',
+      meta: const {'robots': 'noindex'},
+    );
+
     if (_loading) {
       return div(
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh; background-color: #e5e5e5;'},
-        [p([Component.text('Loading profile details...')])],
+        [
+          headComponent,
+          p([Component.text('Loading profile details...')]),
+        ],
       );
     }
 
@@ -649,6 +650,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
           'style': 'min-height: 100vh; background-color: #e5e5e5; box-sizing: border-box;'
         },
         [
+          headComponent,
           div(
             classes: 'manila-envelope shadow-md',
             attributes: const {
@@ -694,6 +696,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
         'style': 'min-height: 100vh; background-color: #e5e5e5; box-sizing: border-box;'
       },
       [
+        headComponent,
         div(
           classes: 'unified-profile-column',
           [

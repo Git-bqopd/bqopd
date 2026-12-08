@@ -89,7 +89,9 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
         _showDrafts = false;
       }
     }
-    if (oldComponent.targetUserId != component.targetUserId && kIsWeb) {
+    if ((oldComponent.targetUserId != component.targetUserId ||
+            oldComponent.canSeeDrafts != component.canSeeDrafts) &&
+        kIsWeb) {
       _listenToWorks();
     }
   }
@@ -112,16 +114,29 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
     setState(() => _loading = true);
 
     _worksSub = component.userRepository
-        .watchUserWorks(component.targetUserId)
-        .listen((works) {
-      if (mounted) {
-        setState(() {
-          _userWorks = works;
-          _loading = false;
-        });
-        _resolveMissingCovers(works);
-      }
-    });
+        .watchUserWorks(
+          component.targetUserId,
+          includeDrafts: component.canSeeDrafts,
+        )
+        .listen(
+      (works) {
+        if (mounted) {
+          setState(() {
+            _userWorks = works;
+            _loading = false;
+          });
+          _resolveMissingCovers(works);
+        }
+      },
+      onError: (_) {
+        if (mounted) {
+          setState(() {
+            _userWorks = [];
+            _loading = false;
+          });
+        }
+      },
+    );
   }
 
   /// Automatically resolves missing covers for folios (checking in-memory registry or Page 1)
@@ -164,11 +179,13 @@ class _ProfileMakerTabState extends State<ProfileMakerTab> {
               setState(() {
                 w['gridCoverImage'] = thumb;
               });
-              // Self-heal the parent fanzine document in Firestore
-              fsUpdateDoc('fanzines/$fanzineId', jsonEncode({
-                'gridCoverImage': thumb,
-                if (full != null) 'coverImage': full,
-              })).catchError((_) {});
+              // Self-heal the parent fanzine document only when viewing own profile or staff/moderator
+              if (component.isMe || component.canSeeDrafts) {
+                fsUpdateDoc('fanzines/$fanzineId', jsonEncode({
+                  'gridCoverImage': thumb,
+                  if (full != null) 'coverImage': full,
+                })).catchError((_) {});
+              }
             }
           }
         } catch (_) {}

@@ -352,6 +352,321 @@ class PublisherCompiler {
     return updatedManuscript;
   }
 
+  /// Fetches [CommentMarkupMetadata] for every ID in [commentIds] from
+  /// `artifacts/bqopd/public/data/comments/{id}` (skipping any already in [preloaded]).
+  static Future<Map<String, CommentMarkupMetadata>> fetchCommentMetadataMap(
+    Iterable<String> commentIds, {
+    Map<String, CommentMarkupMetadata>? preloaded,
+    Future<Map<String, dynamic>?> Function(String commentId)? docFetcher,
+  }) async {
+    final result = <String, CommentMarkupMetadata>{
+      if (preloaded != null) ...preloaded,
+    };
+    final missing = commentIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty && !result.containsKey(id))
+        .toSet()
+        .toList();
+    if (missing.isEmpty) return result;
+
+    Future<Map<String, dynamic>?> defaultFetch(String cid) async {
+      try {
+        final res = await fsGetDoc('artifacts/bqopd/public/data/comments/$cid');
+        final decoded = jsonDecode(res);
+        if (decoded is Map &&
+            decoded['exists'] == true &&
+            decoded['data'] is Map) {
+          return Map<String, dynamic>.from(
+            restoreTimestamps(decoded['data']) as Map,
+          );
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    final fetcher = docFetcher ?? defaultFetch;
+    await Future.wait(
+      missing.map((cid) async {
+        final data = await fetcher(cid);
+        if (data != null) {
+          result[cid] = CommentMarkupMetadata.fromMap(cid, data);
+        }
+      }),
+    );
+    return result;
+  }
+
+  /// Synchronizes `{{COMMENT: id}} ... {{/COMMENT}}` and `{{REPLY: id ...}} ... {{/REPLY}}`
+  /// edits on save/publish according to the Genesis vs. Reprint policy:
+  /// - If [targetImageId] matches `comments/{id}.genesisImageId` (or `genesisImageId` is unset),
+  ///   writes edited body text back to `comments/{id}.text`.
+  /// - If `genesisImageId` points to a different image (this page is a reprint), keeps the
+  ///   edited body as a local print excerpt/override without mutating `comments/{id}.text`.
+  static Future<({List<String> writtenBackIds, List<String> localOverrideIds})>
+      syncCommentMarkupOnSave({
+    required String targetImageId,
+    required String markdown,
+    Map<String, CommentMarkupMetadata>? knownMetadata,
+    Future<Map<String, dynamic>?> Function(String commentId)? docFetcher,
+    Future<void> Function(String commentId, String updatedText)?
+        commentTextUpdater,
+  }) async {
+    final blocks = CommentMarkupParser.parseBlocks(markdown);
+    if (blocks.isEmpty) {
+      return (
+        writtenBackIds: const <String>[],
+        localOverrideIds: const <String>[],
+      );
+    }
+
+    final resolvedMeta = await fetchCommentMetadataMap(
+      blocks.map((b) => b.commentId),
+      preloaded: knownMetadata,
+      docFetcher: docFetcher,
+    );
+
+    final updater = commentTextUpdater ??
+        (String cid, String updatedText) async {
+          await fsUpdateDoc(
+            'artifacts/bqopd/public/data/comments/$cid',
+            jsonEncode({
+              'text': updatedText,
+              'updatedAt': WebFieldValue.serverTimestamp(),
+            }),
+          ).catchError((_) {});
+        };
+
+    final writtenBackIds = <String>[];
+    final localOverrideIds = <String>[];
+    final cleanTargetId = targetImageId.trim();
+
+    for (final block in blocks) {
+      final meta = resolvedMeta[block.commentId];
+      final genesisId = (meta?.genesisImageId ?? '').trim();
+      final isGenesis =
+          genesisId.isEmpty || (cleanTargetId.isNotEmpty && genesisId == cleanTargetId);
+
+      if (!isGenesis) {
+        if (!localOverrideIds.contains(block.commentId)) {
+          localOverrideIds.add(block.commentId);
+        }
+        continue;
+      }
+
+      final nextBody = block.body.trim();
+      final prevBody = (meta?.canonicalText ?? '').trim();
+      if (nextBody.isNotEmpty && meta != null && nextBody != prevBody) {
+        await updater(block.commentId, nextBody);
+        if (!writtenBackIds.contains(block.commentId)) {
+          writtenBackIds.add(block.commentId);
+        }
+      }
+    }
+
+    return (
+      writtenBackIds: writtenBackIds,
+      localOverrideIds: localOverrideIds,
+    );
+  }
+
+  /// Inserts or updates a paired `{{COMMENT: id}} ... {{/COMMENT}}` or
+  /// `{{REPLY: id | to=parentId}} ... {{/REPLY}}` block inside [existingText].
+  ///
+  /// - If [commentId] is already present, updates its body in place.
+  /// - If [isReply] is true and [replyToCommentId] is present in [existingText],
+  ///   inserts the reply block directly after its parent block (or after the last
+  ///   existing reply to that parent).
+  /// - Otherwise appends the new block at the end of [existingText].
+  static String upsertCommentBlockInPageText({
+    required String existingText,
+    required String commentId,
+    required String body,
+    bool isReply = false,
+    String? replyToCommentId,
+  }) {
+    final cleanId = commentId.trim();
+    if (cleanId.isEmpty) return existingText;
+
+    final existingBlocks = CommentMarkupParser.parseBlocks(existingText);
+    if (existingBlocks.any((b) => b.commentId == cleanId)) {
+      return CommentMarkupParser.replaceBlockBody(existingText, cleanId, body);
+    }
+
+    final formattedBlock = CommentMarkupParser.formatBlock(
+      commentId: cleanId,
+      body: body,
+      isReply: isReply,
+      replyToCommentId: replyToCommentId,
+    );
+
+    final cleanParent = (replyToCommentId ?? '').trim();
+    if (isReply && cleanParent.isNotEmpty) {
+      int? insertAfterOffset;
+      for (final b in existingBlocks) {
+        if (b.commentId == cleanParent || b.replyToCommentId == cleanParent) {
+          insertAfterOffset = b.endOffset;
+        }
+      }
+      if (insertAfterOffset != null) {
+        final before = existingText.substring(0, insertAfterOffset).trimRight();
+        final after = existingText.substring(insertAfterOffset).trimLeft();
+        if (after.isEmpty) {
+          return '$before\n\n$formattedBlock';
+        }
+        return '$before\n\n$formattedBlock\n\n$after';
+      }
+    }
+
+    final trimmed = existingText.trimRight();
+    if (trimmed.isEmpty) return formattedBlock;
+    return '$trimmed\n\n$formattedBlock';
+  }
+
+  /// Removes a paired `{{COMMENT: id}}` or `{{REPLY: id}}` block from [existingText].
+  static String removeCommentBlockFromPageText({
+    required String existingText,
+    required String commentId,
+  }) {
+    final cleanId = commentId.trim();
+    if (cleanId.isEmpty || existingText.isEmpty) return existingText;
+
+    final blocks = CommentMarkupParser.parseBlocks(existingText);
+    for (final b in blocks) {
+      if (b.commentId == cleanId) {
+        final before = existingText.substring(0, b.startOffset).trimRight();
+        final after = existingText.substring(b.endOffset).trimLeft();
+        if (before.isEmpty) return after;
+        if (after.isEmpty) return before;
+        return '$before\n\n$after';
+      }
+    }
+    return existingText;
+  }
+
+  /// Appends or updates a curated comment/reply block inside `images/{imageId}.text`,
+  /// rebuilds `text_html`, and updates `referencedCommentIds` so the Text panel
+  /// stays automatically synchronized with Curator transcriptions.
+  static Future<void> syncCuratedCommentToImageDoc({
+    required String imageId,
+    required String commentId,
+    required String body,
+    required CommentMarkupMetadata metadata,
+    bool isReply = false,
+    String? replyToCommentId,
+    String fanzineId = '',
+  }) async {
+    final cleanImageId = imageId.trim();
+    final cleanCommentId = commentId.trim();
+    if (cleanImageId.isEmpty || cleanCommentId.isEmpty) return;
+
+    final res = await fsGetDoc('images/$cleanImageId');
+    final decoded = jsonDecode(res);
+    if (decoded is! Map || decoded['exists'] != true) return;
+    final data = Map<String, dynamic>.from(decoded['data'] as Map? ?? {});
+
+    final existingText = (data['text_linked'] ??
+            data['text_corrected'] ??
+            data['text_raw'] ??
+            data['text'] ??
+            '')
+        .toString();
+
+    final nextText = upsertCommentBlockInPageText(
+      existingText: existingText,
+      commentId: cleanCommentId,
+      body: body,
+      isReply: isReply,
+      replyToCommentId: replyToCommentId,
+    );
+
+    final referencedIds =
+        CommentMarkupParser.extractReferencedCommentIds(nextText);
+    final commentMetaMap = await fetchCommentMetadataMap(
+      referencedIds,
+      preloaded: {cleanCommentId: metadata},
+    );
+
+    final resolvedText = fanzineId.isNotEmpty
+        ? await prepareTextForCompilation(fanzineId: fanzineId, text: nextText)
+        : nextText;
+
+    final rebuiltHtml = TextHtmlRenderer.renderToHtml(
+      resolvedText,
+      commentMetadata: commentMetaMap,
+    );
+
+    await fsUpdateDoc(
+      'images/$cleanImageId',
+      jsonEncode({
+        'text': nextText,
+        'text_corrected': nextText,
+        'text_linked': nextText,
+        'text_html': rebuiltHtml,
+        'referencedCommentIds': referencedIds,
+        'updatedAt': WebFieldValue.serverTimestamp(),
+      }),
+    );
+  }
+
+  /// Removes a deleted curated comment/reply block from `images/{imageId}.text`,
+  /// rebuilds `text_html`, and updates `referencedCommentIds`.
+  static Future<void> removeCuratedCommentFromImageDoc({
+    required String imageId,
+    required String commentId,
+    String fanzineId = '',
+  }) async {
+    final cleanImageId = imageId.trim();
+    final cleanCommentId = commentId.trim();
+    if (cleanImageId.isEmpty || cleanCommentId.isEmpty) return;
+
+    final res = await fsGetDoc('images/$cleanImageId');
+    final decoded = jsonDecode(res);
+    if (decoded is! Map || decoded['exists'] != true) return;
+    final data = Map<String, dynamic>.from(decoded['data'] as Map? ?? {});
+
+    final existingText = (data['text_linked'] ??
+            data['text_corrected'] ??
+            data['text_raw'] ??
+            data['text'] ??
+            '')
+        .toString();
+
+    final nextText = removeCommentBlockFromPageText(
+      existingText: existingText,
+      commentId: cleanCommentId,
+    );
+    if (nextText == existingText) return;
+
+    final referencedIds =
+        CommentMarkupParser.extractReferencedCommentIds(nextText);
+    final commentMetaMap = referencedIds.isEmpty
+        ? const <String, CommentMarkupMetadata>{}
+        : await fetchCommentMetadataMap(referencedIds);
+
+    final resolvedText = (fanzineId.isNotEmpty && nextText.trim().isNotEmpty)
+        ? await prepareTextForCompilation(fanzineId: fanzineId, text: nextText)
+        : nextText;
+
+    final rebuiltHtml = nextText.trim().isEmpty
+        ? ''
+        : TextHtmlRenderer.renderToHtml(
+            resolvedText,
+            commentMetadata: commentMetaMap,
+          );
+
+    await fsUpdateDoc(
+      'images/$cleanImageId',
+      jsonEncode({
+        'text': nextText,
+        'text_corrected': nextText,
+        'text_linked': nextText,
+        'text_html': rebuiltHtml,
+        'referencedCommentIds': referencedIds,
+        'updatedAt': WebFieldValue.serverTimestamp(),
+      }),
+    );
+  }
+
   /// Compiles a single 2000x3200 page from markdown.
   /// Generates a pre-calculated [PageDisplayList] in pure Dart, bakes static HTML,
   /// and calls the server-side Cloud Function `compile_publisher_page` (falling back to client if offline).
@@ -366,6 +681,7 @@ class PublisherCompiler {
     Map<String, String>? userHandles,
     Map<String, String>? userNames,
     Map<String, String>? addressMap,
+    Map<String, CommentMarkupMetadata>? commentMetadata,
   }) async {
     final uid = getCurrentUserId() ?? 'system_web';
     final updates = <String, dynamic>{};
@@ -378,6 +694,15 @@ class PublisherCompiler {
       text: text,
     );
 
+    final referencedInText =
+        CommentMarkupParser.extractReferencedCommentIds(compiledText);
+    final resolvedCommentMeta = referencedInText.isEmpty
+        ? (commentMetadata ?? const <String, CommentMarkupMetadata>{})
+        : await fetchCommentMetadataMap(
+            referencedInText,
+            preloaded: commentMetadata,
+          );
+
     // Pre-calculate the deterministic draw commands tree and baked HTML in pure Dart
     final displayList = PublisherLayoutEngine.compileToDisplayList(
       fanzineId: fanzineId,
@@ -386,10 +711,13 @@ class PublisherCompiler {
       userHandles: userHandles,
       userNames: userNames,
       addressMap: addressMap,
+      commentMetadata: resolvedCommentMeta,
     );
     final pageSheet =
         displayList.pages.isNotEmpty ? displayList.pages.first : null;
     final String computedHash = pageSheet?.computeSheetHash() ?? '';
+    final List<String> referencedCommentIds =
+        pageSheet?.referencedCommentIds ?? referencedInText;
     final String pageHtml =
         (pageSheet != null && pageSheet.extractedTextHtml.isNotEmpty)
             ? pageSheet.extractedTextHtml
@@ -398,6 +726,7 @@ class PublisherCompiler {
                 userHandles: userHandles,
                 userNames: userNames,
                 addressMap: addressMap,
+                commentMetadata: resolvedCommentMeta,
               );
 
     String? fileUrl;
@@ -412,6 +741,7 @@ class PublisherCompiler {
         'text': compiledText,
         if (pageSheet != null) 'sheet': pageSheet.toMap(),
         if (computedHash.isNotEmpty) 'sheetHash': computedHash,
+        'referencedCommentIds': referencedCommentIds,
         'isUpdate': isUpdate,
         if (shortCode != null && shortCode.isNotEmpty) 'shortCode': shortCode,
         if (pageNumber != null) 'pageNumber': pageNumber,
@@ -477,6 +807,7 @@ class PublisherCompiler {
     updates['text_corrected'] = compiledText;
     updates['text_linked'] = compiledText;
     updates['text_html'] = pageHtml;
+    updates['referencedCommentIds'] = referencedCommentIds;
     if (computedHash.isNotEmpty) updates['sheetHash'] = computedHash;
 
     // Persist pre-rendered HTML and sheetHash into Firestore images collection document
@@ -491,6 +822,7 @@ class PublisherCompiler {
         'text_corrected': compiledText,
         'text_linked': compiledText,
         'text_html': pageHtml,
+        'referencedCommentIds': referencedCommentIds,
         if (computedHash.isNotEmpty) 'sheetHash': computedHash,
         'updatedAt': WebFieldValue.serverTimestamp(),
       }),
@@ -636,6 +968,7 @@ class PublisherCompiler {
     Map<String, String>? userHandles,
     Map<String, String>? userNames,
     Map<String, String>? addressMap,
+    Map<String, CommentMarkupMetadata>? commentMetadata,
   }) {
     final String expanded =
         preExpandedMarkdown ?? manuscript.expandAssetTags();
@@ -647,6 +980,7 @@ class PublisherCompiler {
       userHandles: userHandles,
       userNames: userNames,
       addressMap: addressMap,
+      commentMetadata: commentMetadata,
     );
   }
 
@@ -661,6 +995,7 @@ class PublisherCompiler {
     Map<String, String>? userHandles,
     Map<String, String>? userNames,
     Map<String, String>? addressMap,
+    Map<String, CommentMarkupMetadata>? commentMetadata,
   }) {
     final displayList = compileManuscriptDisplayList(
       fanzineId: fanzineId,
@@ -670,6 +1005,7 @@ class PublisherCompiler {
       userHandles: userHandles,
       userNames: userNames,
       addressMap: addressMap,
+      commentMetadata: commentMetadata,
     );
     final sheets = displayList.pages;
     final partition = _partitionExistingPages(existingPages);
@@ -748,6 +1084,7 @@ class PublisherCompiler {
         'text': sheetText,
         'sheet': sheet.toMap(),
         'sheetHash': sheetHash,
+        'referencedCommentIds': sheet.referencedCommentIds,
         'isUpdate': isUpdate,
         if (shortCode != null && shortCode.isNotEmpty) 'shortCode': shortCode,
         'pageNumber': pageNumber,
@@ -816,6 +1153,7 @@ class PublisherCompiler {
         'text_corrected': sheetText,
         'text_linked': sheetText,
         'text_html': sheetHtml,
+        'referencedCommentIds': sheet.referencedCommentIds,
         'sheetHash': sheetHash,
         'updatedAt': WebFieldValue.serverTimestamp(),
       };
@@ -852,6 +1190,7 @@ class PublisherCompiler {
         'text_corrected': sheetText,
         'text_linked': sheetText,
         'text_html': sheetHtml,
+        'referencedCommentIds': sheet.referencedCommentIds,
         'sheetHash': sheetHash,
         'updatedAt': WebFieldValue.serverTimestamp(),
         if (parentTitle != null && parentTitle.isNotEmpty)
@@ -888,6 +1227,7 @@ class PublisherCompiler {
     Map<String, String>? userHandles,
     Map<String, String>? userNames,
     Map<String, String>? addressMap,
+    Map<String, CommentMarkupMetadata>? commentMetadata,
     int maxConcurrency = 2,
     ManuscriptRenderProgressCallback? onProgress,
   }) async {
@@ -949,12 +1289,22 @@ class PublisherCompiler {
       }
     }
 
-    // 1. Expand manuscript asset tags & shortcodes, then compile in browser via PublisherLayoutEngine
+    // 1. Expand manuscript asset tags & shortcodes, hydrate any referenced comment metadata,
+    //    and compile in browser via PublisherLayoutEngine
     final String compiledText = await prepareTextForCompilation(
       fanzineId: fanzineId,
       text: manuscript.rawMarkdown,
       manuscriptAssets: manuscript.assets,
     );
+
+    final referencedIds =
+        CommentMarkupParser.extractReferencedCommentIds(compiledText);
+    final resolvedCommentMeta = referencedIds.isEmpty
+        ? (commentMetadata ?? const <String, CommentMarkupMetadata>{})
+        : await fetchCommentMetadataMap(
+            referencedIds,
+            preloaded: commentMetadata,
+          );
 
     final displayList = PublisherLayoutEngine.compileToDisplayList(
       fanzineId: fanzineId,
@@ -963,6 +1313,7 @@ class PublisherCompiler {
       userHandles: userHandles,
       userNames: userNames,
       addressMap: addressMap,
+      commentMetadata: resolvedCommentMeta,
     );
 
     final List<PageLayoutSheet> sheets = displayList.pages;
@@ -1333,6 +1684,26 @@ class PublisherCompiler {
           'updatedAt': WebFieldValue.serverTimestamp(),
         }),
       ).catchError((_) {});
+
+      // Sync Genesis write-back for any {{COMMENT}} / {{REPLY}} blocks edited on their genesis page
+      if (resolvedCommentMeta.isNotEmpty) {
+        await Future.wait([
+          for (int k = 0; k < sheets.length; k++)
+            if (sheets[k].referencedCommentIds.isNotEmpty &&
+                k < reconciledManuscriptPages.length &&
+                (reconciledManuscriptPages[k].imageId ?? '').isNotEmpty)
+              syncCommentMarkupOnSave(
+                targetImageId: reconciledManuscriptPages[k].imageId!,
+                markdown: sheets[k].sheetText,
+                knownMetadata: resolvedCommentMeta,
+              ).catchError(
+                (_) => (
+                  writtenBackIds: const <String>[],
+                  localOverrideIds: const <String>[],
+                ),
+              ),
+        ]);
+      }
     }
 
     return ManuscriptReconcileResult(

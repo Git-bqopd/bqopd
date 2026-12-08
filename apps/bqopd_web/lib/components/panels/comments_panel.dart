@@ -5,6 +5,7 @@ import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
+import '../../utils/publisher_compiler.dart';
 import '../../utils/unsaved_fanzine_registry.dart';
 import '../../repositories/repositories.dart';
 import '../segmented_button.dart';
@@ -342,8 +343,11 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
   String _fanzineShortCode = '';
   String _fanzinePublishedDate = '';
 
-  // Standard reader comment input
+  // Standard reader comment input & 2-level reply state
   String _newCommentText = "";
+  String? _readerReplyToCommentId;
+  String? _readerReplyToLabel;
+  List<String> _printedOrderIds = const [];
 
   // Curator letters transcriber fields
   String _authorName = "";
@@ -352,6 +356,8 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
   Map<String, dynamic>? _authorGeo; // Stores pulled coordinates
   String _letterText = "";
   String _letterDate = "";
+  String? _replyToCommentId;
+  String? _replyToLabel;
   bool _showPageReportModal = false;
 
   // Profile lookup & creation state for the letter writer
@@ -406,6 +412,11 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
       }
     }
     if (oldComponent.imageId != component.imageId) {
+      _replyToCommentId = null;
+      _replyToLabel = null;
+      _readerReplyToCommentId = null;
+      _readerReplyToLabel = null;
+      _printedOrderIds = const [];
       _bloc.add(LoadCommentsRequested(component.imageId));
       if (kIsWeb) {
         _fetchFanzineDataAndPermissions();
@@ -503,9 +514,27 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
       if (formatted.isEmpty) formatted = pubDate;
     }
 
+    List<String> printedOrder = const [];
+    if (component.imageId.isNotEmpty) {
+      try {
+        final imgRes = await fsGetDoc('images/${component.imageId}');
+        final imgDoc = jsonDecode(imgRes);
+        if (imgDoc is Map && imgDoc['exists'] == true && imgDoc['data'] is Map) {
+          final rawIds = (imgDoc['data'] as Map)['referencedCommentIds'];
+          if (rawIds is List) {
+            printedOrder = rawIds
+                .map((e) => e?.toString().trim() ?? '')
+                .where((s) => s.isNotEmpty)
+                .toList();
+          }
+        }
+      } catch (_) {}
+    }
+
     if (mounted) {
       setState(() {
         _isCurator = hasAccess;
+        _printedOrderIds = printedOrder;
         if (formatted.isNotEmpty) {
           _fanzinePublishedDate = formatted;
           if (_letterDate.isEmpty) {
@@ -774,8 +803,15 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         geoData = await resolveGeoForLocation(_authorLocation.trim());
       }
 
+      final String? parentCommentId =
+          (_replyToCommentId != null && _replyToCommentId!.trim().isNotEmpty)
+              ? _replyToCommentId!.trim()
+              : null;
+      final bool isReply = parentCommentId != null;
+
       final commentDoc = {
         'contentId': component.imageId,
+        'aboutImageId': component.imageId,
         'authorUid': submitterUid,
         'userId': authorUid,
         'displayName': authorName,
@@ -785,6 +821,10 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         'historicalDate': _letterDate.trim(),
         'text': text,
         'sourceType': 'letter_column',
+        'printStatus': 'printed',
+        'genesisImageId': component.imageId,
+        'printedImageIds': [component.imageId],
+        if (isReply) 'replyToCommentId': parentCommentId,
         'createdAt': WebFieldValue.serverTimestamp(),
         'likeCount': 0,
         'context': {
@@ -794,11 +834,39 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         }
       };
 
-      await fsAddDoc('artifacts/bqopd/public/data/comments', jsonEncode(commentDoc));
+      final newCommentId = await fsAddDoc(
+        'artifacts/bqopd/public/data/comments',
+        jsonEncode(commentDoc),
+      );
+
       if (component.imageId.isNotEmpty) {
         await fsUpdateDoc('images/${component.imageId}', jsonEncode({
           'commentCount': WebFieldValue.increment(1),
         })).catchError((_) => null);
+
+        if (newCommentId.isNotEmpty) {
+          await PublisherCompiler.syncCuratedCommentToImageDoc(
+            imageId: component.imageId,
+            commentId: newCommentId,
+            body: text,
+            metadata: CommentMarkupMetadata(
+              commentId: newCommentId,
+              displayName: authorName,
+              username: handle,
+              authorUid: authorUid,
+              location: _authorLocation.trim(),
+              historicalDate: _letterDate.trim(),
+              replyToCommentId: parentCommentId,
+              genesisImageId: component.imageId,
+              printedImageIds: [component.imageId],
+              printStatus: 'printed',
+              canonicalText: text,
+            ),
+            isReply: isReply,
+            replyToCommentId: parentCommentId,
+            fanzineId: component.fanzineId ?? '',
+          ).catchError((_) {});
+        }
       }
 
       if (component.fanzineId != null && component.fanzineId!.isNotEmpty && authorName.isNotEmpty) {
@@ -815,7 +883,11 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
           _authorLocation = "";
           _authorGeo = null;
           _letterDate = _fanzinePublishedDate;
-          _curatorFeedback = "Letter transcribed and linked to @$handle!";
+          _replyToCommentId = null;
+          _replyToLabel = null;
+          _curatorFeedback = isReply
+              ? "Reply transcribed, linked to @$handle, and synced to page text!"
+              : "Letter transcribed, linked to @$handle, and synced to page text!";
           _isCuratorError = false;
           _profileFound = false;
           _resolvedAuthorUid = null;
@@ -839,6 +911,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
       GlobalModalBus.show();
       return;
     }
+    final replyTo = _readerReplyToCommentId;
     createUserRepository().watchUser(uid).first.then((profile) {
       _bloc.add(AddCommentRequested(
         imageId: component.imageId,
@@ -848,10 +921,13 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
         fanzineShortCode: _resolvedShortCode,
         displayName: profile?.displayName,
         username: profile?.username,
+        replyToCommentId: replyTo,
       ));
       if (mounted) {
         setState(() {
           _newCommentText = "";
+          _readerReplyToCommentId = null;
+          _readerReplyToLabel = null;
         });
       }
     });
@@ -923,6 +999,9 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
 
   Component _buildCuratorView(List<Map<String, dynamic>> comments) {
     final letters = comments.where((c) => c['sourceType'] == 'letter_column').toList();
+    final rootLetters = letters
+        .where((c) => (c['replyToCommentId'] ?? '').toString().trim().isEmpty)
+        .toList();
     return div(
       classes: 'flex-col gap-3',
       attributes: const {'style': 'display: flex; flex-direction: column; gap: 12px; width: 100%;'},
@@ -1122,10 +1201,85 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
                   ),
                 ],
               ),
+            if (rootLetters.isNotEmpty)
+              div(
+                attributes: const {
+                  'style':
+                      'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;'
+                },
+                [
+                  span(
+                    [Component.text('in reply to (2-level max):')],
+                    attributes: const {
+                      'style': 'font-size: 10px; color: #475569; font-weight: bold;'
+                    },
+                  ),
+                  select(
+                    attributes: {
+                      'style':
+                          'flex: 1; min-width: 180px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 11px; background: white;'
+                    },
+                    events: {
+                      'change': (e) {
+                        final val = getInputValue(e).trim();
+                        setState(() {
+                          if (val.isEmpty) {
+                            _replyToCommentId = null;
+                            _replyToLabel = null;
+                          } else {
+                            _replyToCommentId = val;
+                            final match = rootLetters.firstWhere(
+                              (r) => (r['_id'] ?? '').toString() == val,
+                              orElse: () => const {},
+                            );
+                            _replyToLabel =
+                                (match['displayName'] ?? 'letter').toString();
+                          }
+                        });
+                      }
+                    },
+                    [
+                      option(
+                        value: '',
+                        selected: _replyToCommentId == null,
+                        [Component.text('New root letter (not a reply)')],
+                      ),
+                      for (final root in rootLetters)
+                        option(
+                          value: (root['_id'] ?? '').toString(),
+                          selected:
+                              _replyToCommentId == (root['_id'] ?? '').toString(),
+                          [
+                            Component.text(
+                              'Reply to ${root['displayName'] ?? 'Reader'} (@${root['username'] ?? 'reader'})',
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                  if (_replyToCommentId != null)
+                    button(
+                      [Component.text('clear')],
+                      attributes: const {
+                        'type': 'button',
+                        'style':
+                            'border: 1px solid #cbd5e1; background: #fff; color: #64748b; border-radius: 12px; padding: 2px 8px; font-size: 10px; cursor: pointer;'
+                      },
+                      events: {
+                        'click': (e) => setState(() {
+                              _replyToCommentId = null;
+                              _replyToLabel = null;
+                            }),
+                      },
+                    ),
+                ],
+              ),
             textarea(
               classes: 'border border-gray-300 rounded-md',
               attributes: {
-                'placeholder': 'Type or paste letter content from the scan...',
+                'placeholder': _replyToCommentId != null
+                    ? 'Type italicized reply to ${_replyToLabel ?? "letter"}...'
+                    : 'Type or paste letter content from the scan...',
                 'style':
                 'width: 100%; min-height: 90px; padding: 8px 10px; font-size: 13px; font-family: inherit; line-height: 1.5; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; outline: none; background: white; margin: 0;',
               },
@@ -1152,7 +1306,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
                 button(
                   [
                     span([Component.text('post_add')], classes: 'material-symbols-outlined', attributes: const {'style': 'font-size: 16px; margin-right: 4px;'}),
-                    Component.text('save letter as comment')
+                    Component.text(_replyToCommentId != null ? 'save reply as comment' : 'save letter as comment')
                   ],
                   classes: 'btn-primary nav-pill mb-0',
                   attributes: const {
@@ -1180,6 +1334,14 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
               isCuratorMode: true,
               fanzinePublishedDate: _fanzinePublishedDate,
               currentFanzineId: component.fanzineId,
+              onReplyToComment: (comment['replyToCommentId'] ?? '').toString().trim().isEmpty
+                  ? (cid, label) {
+                      setState(() {
+                        _replyToCommentId = cid;
+                        _replyToLabel = label;
+                      });
+                    }
+                  : null,
               key: ValueKey('curator_letter_${comment['_id']}'),
             ),
         ] else
@@ -1192,71 +1354,30 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
   }
 
   Component _buildReaderView(List<Map<String, dynamic>> comments, bool isLoading) {
-    return div(
-      classes: 'flex-col',
-      attributes: const {'style': 'display: flex; flex-direction: column; width: 100%;'},
-      [
-        if (isLoading)
-          div(
-            [
-              div([], classes: 'w-8 h-8 rounded-full shimmer-bg flex-shrink-0', attributes: const {'style': 'width: 32px; height: 32px; border-radius: 50%;'}),
-              div([], classes: 'skeleton-line medium shimmer-bg', attributes: const {'style': 'height: 12px; border-radius: 4px; width: 85%;'}),
-            ],
-            classes: 'flex-row gap-3 py-4 border-b border-gray-100 items-start',
-            attributes: const {'style': 'display: flex; gap: 12px; align-items: flex-start;'},
-          )
-        else if (comments.isEmpty)
-          div(
-            [Component.text('No thoughts shared yet.')],
-            classes: 'p-8 text-center text-gray text-sm italic',
-          )
-        else
-          for (var comment in comments)
-            CommentItem(
-              data: comment,
-              currentFanzineId: component.fanzineId,
-              key: ValueKey(comment['_id'] ?? ''),
-            ),
-        div(
-          [
-            div(
-              [
-                input(
-                  attributes: {
-                    'placeholder': 'Add a thought...',
-                    'value': _newCommentText,
-                    'style': 'width: 100%; box-sizing: border-box; margin: 0; padding: 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px;'
-                  },
-                  classes: 'w-full p-2 border border-gray-200 rounded-md text-sm',
-                  events: {
-                    'input': (e) => _newCommentText = getInputValue(e),
-                    'click': (e) {
-                      if (getCurrentUserId() == null) {
-                        GlobalModalBus.show();
-                      }
-                    }
-                  },
-                ),
-              ],
-              classes: 'flex-1',
-              attributes: const {'style': 'flex: 1;'},
-            ),
-            button(
-              [span([Component.text('send')], classes: 'material-symbols-outlined text-sm')],
-              classes: 'nav-pill mb-0',
-              attributes: const {
-                'style':
-                'margin-bottom: 0; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 16px; padding: 0 16px; border: 1px solid #ccc; cursor: pointer; background: white;'
-              },
-              events: {'click': (e) => _submitReaderComment()},
-            )
-          ],
-          classes: 'flex-row gap-2 mt-4 p-2 bg-gray-50 rounded-lg items-center',
-          attributes: const {
-            'style': 'display: flex; flex-direction: row; gap: 8px; align-items: center; margin-top: 16px; padding: 8px; background-color: #f9f9f9; border-radius: 8px;'
-          },
-        )
-      ],
+    return _buildSharedUnifiedReaderView(
+      comments: comments,
+      isLoading: isLoading,
+      imageId: component.imageId,
+      fanzineId: component.fanzineId,
+      printedOrderIds: _printedOrderIds,
+      emptyText: 'No thoughts shared yet.',
+      newCommentText: _newCommentText,
+      replyToCommentId: _readerReplyToCommentId,
+      replyToLabel: _readerReplyToLabel,
+      onInputChanged: (val) => _newCommentText = val,
+      onReplyRequested: (cid, label) {
+        setState(() {
+          _readerReplyToCommentId = cid;
+          _readerReplyToLabel = label;
+        });
+      },
+      onClearReply: () {
+        setState(() {
+          _readerReplyToCommentId = null;
+          _readerReplyToLabel = null;
+        });
+      },
+      onSubmit: _submitReaderComment,
     );
   }
 
@@ -1322,6 +1443,9 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   String _fanzinePublishedDate = '';
 
   String _newCommentText = "";
+  String? _readerReplyToCommentId;
+  String? _readerReplyToLabel;
+  List<String> _printedOrderIds = const [];
   bool _showPageReportModal = false;
 
   // Curator letters transcriber fields
@@ -1331,6 +1455,8 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   Map<String, dynamic>? _authorGeo; // Stores pulled coordinates
   String _letterText = "";
   String _letterDate = "";
+  String? _replyToCommentId;
+  String? _replyToLabel;
 
   bool _profileFound = false;
   String? _resolvedAuthorUid;
@@ -1383,6 +1509,11 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
       }
     }
     if (oldComponent.imageId != component.imageId) {
+      _replyToCommentId = null;
+      _replyToLabel = null;
+      _readerReplyToCommentId = null;
+      _readerReplyToLabel = null;
+      _printedOrderIds = const [];
       _bloc.add(LoadCommentsRequested(component.imageId));
       if (kIsWeb) {
         _fetchFanzineDataAndPermissions();
@@ -1480,9 +1611,27 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
       if (formatted.isEmpty) formatted = pubDate;
     }
 
+    List<String> printedOrder = const [];
+    if (component.imageId.isNotEmpty) {
+      try {
+        final imgRes = await fsGetDoc('images/${component.imageId}');
+        final imgDoc = jsonDecode(imgRes);
+        if (imgDoc is Map && imgDoc['exists'] == true && imgDoc['data'] is Map) {
+          final rawIds = (imgDoc['data'] as Map)['referencedCommentIds'];
+          if (rawIds is List) {
+            printedOrder = rawIds
+                .map((e) => e?.toString().trim() ?? '')
+                .where((s) => s.isNotEmpty)
+                .toList();
+          }
+        }
+      } catch (_) {}
+    }
+
     if (mounted) {
       setState(() {
         _isCurator = hasAccess;
+        _printedOrderIds = printedOrder;
         if (formatted.isNotEmpty) {
           _fanzinePublishedDate = formatted;
           if (_letterDate.isEmpty) {
@@ -1751,8 +1900,15 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         geoData = await resolveGeoForLocation(_authorLocation.trim());
       }
 
+      final String? parentCommentId =
+          (_replyToCommentId != null && _replyToCommentId!.trim().isNotEmpty)
+              ? _replyToCommentId!.trim()
+              : null;
+      final bool isReply = parentCommentId != null;
+
       final commentDoc = {
         'contentId': component.imageId,
+        'aboutImageId': component.imageId,
         'authorUid': submitterUid,
         'userId': authorUid,
         'displayName': authorName,
@@ -1762,6 +1918,10 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         'historicalDate': _letterDate.trim(),
         'text': text,
         'sourceType': 'letter_column',
+        'printStatus': 'printed',
+        'genesisImageId': component.imageId,
+        'printedImageIds': [component.imageId],
+        if (isReply) 'replyToCommentId': parentCommentId,
         'createdAt': WebFieldValue.serverTimestamp(),
         'likeCount': 0,
         'context': {
@@ -1771,11 +1931,39 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         }
       };
 
-      await fsAddDoc('artifacts/bqopd/public/data/comments', jsonEncode(commentDoc));
+      final newCommentId = await fsAddDoc(
+        'artifacts/bqopd/public/data/comments',
+        jsonEncode(commentDoc),
+      );
+
       if (component.imageId.isNotEmpty) {
         await fsUpdateDoc('images/${component.imageId}', jsonEncode({
           'commentCount': WebFieldValue.increment(1),
         })).catchError((_) => null);
+
+        if (newCommentId.isNotEmpty) {
+          await PublisherCompiler.syncCuratedCommentToImageDoc(
+            imageId: component.imageId,
+            commentId: newCommentId,
+            body: text,
+            metadata: CommentMarkupMetadata(
+              commentId: newCommentId,
+              displayName: authorName,
+              username: handle,
+              authorUid: authorUid,
+              location: _authorLocation.trim(),
+              historicalDate: _letterDate.trim(),
+              replyToCommentId: parentCommentId,
+              genesisImageId: component.imageId,
+              printedImageIds: [component.imageId],
+              printStatus: 'printed',
+              canonicalText: text,
+            ),
+            isReply: isReply,
+            replyToCommentId: parentCommentId,
+            fanzineId: component.fanzineId ?? '',
+          ).catchError((_) {});
+        }
       }
 
       if (component.fanzineId != null && component.fanzineId!.isNotEmpty && authorName.isNotEmpty) {
@@ -1792,7 +1980,11 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
           _authorLocation = "";
           _authorGeo = null;
           _letterDate = _fanzinePublishedDate;
-          _curatorFeedback = "Letter transcribed and linked to @$handle!";
+          _replyToCommentId = null;
+          _replyToLabel = null;
+          _curatorFeedback = isReply
+              ? "Reply transcribed, linked to @$handle, and synced to page text!"
+              : "Letter transcribed, linked to @$handle, and synced to page text!";
           _isCuratorError = false;
           _profileFound = false;
           _resolvedAuthorUid = null;
@@ -1816,6 +2008,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
       GlobalModalBus.show();
       return;
     }
+    final replyTo = _readerReplyToCommentId;
     createUserRepository().watchUser(uid).first.then((profile) {
       _bloc.add(AddCommentRequested(
         imageId: component.imageId,
@@ -1825,10 +2018,13 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
         fanzineShortCode: _resolvedShortCode,
         displayName: profile?.displayName,
         username: profile?.username,
+        replyToCommentId: replyTo,
       ));
       if (mounted) {
         setState(() {
           _newCommentText = "";
+          _readerReplyToCommentId = null;
+          _readerReplyToLabel = null;
         });
       }
     });
@@ -1900,6 +2096,9 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
 
   Component _buildCuratorView(List<Map<String, dynamic>> comments) {
     final letters = comments.where((c) => c['sourceType'] == 'letter_column').toList();
+    final rootLetters = letters
+        .where((c) => (c['replyToCommentId'] ?? '').toString().trim().isEmpty)
+        .toList();
     return div(
       classes: 'flex-col gap-3',
       attributes: const {'style': 'display: flex; flex-direction: column; gap: 14px; width: 100%;'},
@@ -2099,10 +2298,85 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
                   ),
                 ],
               ),
+            if (rootLetters.isNotEmpty)
+              div(
+                attributes: const {
+                  'style':
+                      'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;'
+                },
+                [
+                  span(
+                    [Component.text('in reply to (2-level max):')],
+                    attributes: const {
+                      'style': 'font-size: 10px; color: #475569; font-weight: bold;'
+                    },
+                  ),
+                  select(
+                    attributes: {
+                      'style':
+                          'flex: 1; min-width: 180px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 11px; background: white;'
+                    },
+                    events: {
+                      'change': (e) {
+                        final val = getInputValue(e).trim();
+                        setState(() {
+                          if (val.isEmpty) {
+                            _replyToCommentId = null;
+                            _replyToLabel = null;
+                          } else {
+                            _replyToCommentId = val;
+                            final match = rootLetters.firstWhere(
+                              (r) => (r['_id'] ?? '').toString() == val,
+                              orElse: () => const {},
+                            );
+                            _replyToLabel =
+                                (match['displayName'] ?? 'letter').toString();
+                          }
+                        });
+                      }
+                    },
+                    [
+                      option(
+                        value: '',
+                        selected: _replyToCommentId == null,
+                        [Component.text('New root letter (not a reply)')],
+                      ),
+                      for (final root in rootLetters)
+                        option(
+                          value: (root['_id'] ?? '').toString(),
+                          selected:
+                              _replyToCommentId == (root['_id'] ?? '').toString(),
+                          [
+                            Component.text(
+                              'Reply to ${root['displayName'] ?? 'Reader'} (@${root['username'] ?? 'reader'})',
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                  if (_replyToCommentId != null)
+                    button(
+                      [Component.text('clear')],
+                      attributes: const {
+                        'type': 'button',
+                        'style':
+                            'border: 1px solid #cbd5e1; background: #fff; color: #64748b; border-radius: 12px; padding: 2px 8px; font-size: 10px; cursor: pointer;'
+                      },
+                      events: {
+                        'click': (e) => setState(() {
+                              _replyToCommentId = null;
+                              _replyToLabel = null;
+                            }),
+                      },
+                    ),
+                ],
+              ),
             textarea(
               classes: 'border border-gray-300 rounded-md',
               attributes: {
-                'placeholder': 'Type or paste letter content from the scan...',
+                'placeholder': _replyToCommentId != null
+                    ? 'Type italicized reply to ${_replyToLabel ?? "letter"}...'
+                    : 'Type or paste letter content from the scan...',
                 'style':
                 'width: 100%; min-height: 100px; padding: 10px; font-size: 13px; font-family: inherit; line-height: 1.5; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; outline: none; background: white;',
               },
@@ -2129,7 +2403,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
                 button(
                   [
                     span([Component.text('post_add')], classes: 'material-symbols-outlined', attributes: const {'style': 'font-size: 16px; margin-right: 4px;'}),
-                    Component.text('save letter as comment')
+                    Component.text(_replyToCommentId != null ? 'save reply as comment' : 'save letter as comment')
                   ],
                   classes: 'btn-primary nav-pill mb-0',
                   attributes: const {
@@ -2157,6 +2431,14 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
               isCuratorMode: true,
               fanzinePublishedDate: _fanzinePublishedDate,
               currentFanzineId: component.fanzineId,
+              onReplyToComment: (comment['replyToCommentId'] ?? '').toString().trim().isEmpty
+                  ? (cid, label) {
+                      setState(() {
+                        _replyToCommentId = cid;
+                        _replyToLabel = label;
+                      });
+                    }
+                  : null,
               key: ValueKey('curator_col_letter_${comment['_id']}'),
             ),
         ] else
@@ -2169,71 +2451,30 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   }
 
   Component _buildReaderView(List<Map<String, dynamic>> comments, bool isLoading) {
-    return div(
-      classes: 'flex-col',
-      attributes: const {'style': 'display: flex; flex-direction: column; width: 100%;'},
-      [
-        if (isLoading)
-          div(
-            [
-              div([], classes: 'w-8 h-8 rounded-full shimmer-bg flex-shrink-0', attributes: const {'style': 'width: 32px; height: 32px; border-radius: 50%;'}),
-              div([], classes: 'skeleton-line medium shimmer-bg', attributes: const {'style': 'height: 12px; border-radius: 4px; width: 85%;'}),
-            ],
-            classes: 'flex-row gap-3 py-4 border-b border-gray-100 items-start',
-            attributes: const {'style': 'display: flex; gap: 12px; align-items: flex-start;'},
-          )
-        else if (comments.isEmpty)
-          div(
-            [Component.text('No comments posted for this page.')],
-            classes: 'p-6 text-center text-gray text-xs italic',
-          )
-        else
-          for (var comment in comments)
-            CommentItem(
-              data: comment,
-              currentFanzineId: component.fanzineId,
-              key: ValueKey(comment['_id'] ?? ''),
-            ),
-        div(
-          [
-            div(
-              [
-                input(
-                  attributes: {
-                    'placeholder': 'Add a thought...',
-                    'value': _newCommentText,
-                    'style': 'width: 100%; box-sizing: border-box; margin: 0; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px;'
-                  },
-                  classes: 'w-full p-2 border border-gray-200 rounded-md text-sm',
-                  events: {
-                    'input': (e) => _newCommentText = getInputValue(e),
-                    'click': (e) {
-                      if (getCurrentUserId() == null) {
-                        GlobalModalBus.show();
-                      }
-                    }
-                  },
-                ),
-              ],
-              classes: 'flex-1',
-              attributes: const {'style': 'flex: 1;'},
-            ),
-            button(
-              [span([Component.text('send')], classes: 'material-symbols-outlined text-sm')],
-              classes: 'nav-pill mb-0',
-              attributes: const {
-                'style':
-                'margin-bottom: 0; height: 34px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; padding: 0 14px; border: 1px solid #cbd5e1; cursor: pointer; background: white;'
-              },
-              events: {'click': (e) => _submitReaderComment()},
-            )
-          ],
-          classes: 'flex-row gap-2 mt-4 p-2 bg-gray-50 rounded-lg items-center',
-          attributes: const {
-            'style': 'display: flex; flex-direction: row; gap: 8px; align-items: center; margin-top: 14px; padding: 8px; background-color: #f8fafc; border-radius: 6px; border: 1px solid #e2e8f0;'
-          },
-        )
-      ],
+    return _buildSharedUnifiedReaderView(
+      comments: comments,
+      isLoading: isLoading,
+      imageId: component.imageId,
+      fanzineId: component.fanzineId,
+      printedOrderIds: _printedOrderIds,
+      emptyText: 'No comments posted for this page.',
+      newCommentText: _newCommentText,
+      replyToCommentId: _readerReplyToCommentId,
+      replyToLabel: _readerReplyToLabel,
+      onInputChanged: (val) => _newCommentText = val,
+      onReplyRequested: (cid, label) {
+        setState(() {
+          _readerReplyToCommentId = cid;
+          _readerReplyToLabel = label;
+        });
+      },
+      onClearReply: () {
+        setState(() {
+          _readerReplyToCommentId = null;
+          _readerReplyToLabel = null;
+        });
+      },
+      onSubmit: _submitReaderComment,
     );
   }
 
@@ -2266,19 +2507,192 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
 
 typedef CommentsPanel = CommentsRowPanel;
 
+/// Shared unified 2-level Reader feed builder used by both [CommentsRowPanel]
+/// and [CommentsColumnPanel]:
+/// 1. Comments/letters printed on this page (`PRINTED HERE`) with 2nd-level replies.
+/// 2. App responses written about this page (`Pending print` or `Printed in ...`) with 2nd-level replies.
+Component _buildSharedUnifiedReaderView({
+  required List<Map<String, dynamic>> comments,
+  required bool isLoading,
+  required String imageId,
+  required String? fanzineId,
+  required List<String> printedOrderIds,
+  required String emptyText,
+  required String newCommentText,
+  required String? replyToCommentId,
+  required String? replyToLabel,
+  required void Function(String) onInputChanged,
+  required void Function(String commentId, String authorLabel) onReplyRequested,
+  required VoidCallback onClearReply,
+  required VoidCallback onSubmit,
+}) {
+  final feed = CommentThreadBuilder.buildUnifiedFeed(
+    currentImageId: imageId,
+    comments: comments,
+    printedOrderIds: printedOrderIds,
+  );
+
+  Component renderGroup(CommentThreadGroup group) {
+    final rootId = (group.root['_id'] ?? '').toString().trim();
+    return div(
+      attributes: const {'style': 'display: flex; flex-direction: column; width: 100%;'},
+      [
+        CommentItem(
+          data: group.root,
+          currentImageId: imageId,
+          currentFanzineId: fanzineId,
+          isPrintedHere: group.isPrintedHere,
+          onReplyToComment: rootId.isNotEmpty ? onReplyRequested : null,
+          key: ValueKey('root_${group.isPrintedHere ? "p" : "a"}_$rootId'),
+        ),
+        if (group.replies.isNotEmpty)
+          div(
+            attributes: const {
+              'style':
+                  'padding-left: 24px; margin-left: 14px; border-left: 2px solid #e2e8f0; display: flex; flex-direction: column;'
+            },
+            [
+              for (final reply in group.replies)
+                CommentItem(
+                  data: reply,
+                  currentImageId: imageId,
+                  currentFanzineId: fanzineId,
+                  isPrintedHere: CommentThreadBuilder.isPrintedOnImage(reply, imageId),
+                  onReplyToComment: null,
+                  key: ValueKey('reply_${reply['_id'] ?? ''}'),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  return div(
+    classes: 'flex-col',
+    attributes: const {'style': 'display: flex; flex-direction: column; width: 100%;'},
+    [
+      if (isLoading)
+        div(
+          [
+            div([], classes: 'w-8 h-8 rounded-full shimmer-bg flex-shrink-0', attributes: const {'style': 'width: 32px; height: 32px; border-radius: 50%;'}),
+            div([], classes: 'skeleton-line medium shimmer-bg', attributes: const {'style': 'height: 12px; border-radius: 4px; width: 85%;'}),
+          ],
+          classes: 'flex-row gap-3 py-4 border-b border-gray-100 items-start',
+          attributes: const {'style': 'display: flex; gap: 12px; align-items: flex-start;'},
+        )
+      else if (feed.isEmpty)
+        div(
+          [Component.text(emptyText)],
+          classes: 'p-8 text-center text-gray text-sm italic',
+        )
+      else ...[
+        if (feed.printedHere.isNotEmpty) ...[
+          div(
+            attributes: const {
+              'style':
+                  'font-size: 10px; font-weight: bold; color: #5b21b6; text-transform: uppercase; letter-spacing: 0.6px; margin-top: 4px; margin-bottom: 2px;'
+            },
+            [Component.text('Printed on this page (${feed.printedHere.length})')],
+          ),
+          for (final group in feed.printedHere) renderGroup(group),
+        ],
+        if (feed.aboutHere.isNotEmpty) ...[
+          if (feed.printedHere.isNotEmpty)
+            div(
+              attributes: const {
+                'style':
+                    'font-size: 10px; font-weight: bold; color: #475569; text-transform: uppercase; letter-spacing: 0.6px; margin-top: 14px; margin-bottom: 2px;'
+              },
+              [Component.text('Responses about this page (${feed.aboutHere.length})')],
+            ),
+          for (final group in feed.aboutHere) renderGroup(group),
+        ],
+      ],
+      if (replyToCommentId != null && replyToCommentId.isNotEmpty)
+        div(
+          attributes: const {
+            'style':
+                'display: flex; align-items: center; justify-content: space-between; margin-top: 12px; padding: 6px 10px; background-color: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 6px; font-size: 11px; color: #5b21b6;'
+          },
+          [
+            span([Component.text('Replying to ${replyToLabel ?? "comment"} (2-level max)')]),
+            button(
+              [Component.text('cancel')],
+              attributes: const {
+                'type': 'button',
+                'style':
+                    'border: none; background: transparent; color: #6b7280; font-size: 11px; font-weight: bold; cursor: pointer; text-decoration: underline;'
+              },
+              events: {'click': (e) => onClearReply()},
+            ),
+          ],
+        ),
+      div(
+        [
+          div(
+            [
+              input(
+                attributes: {
+                  'placeholder': (replyToCommentId != null && replyToCommentId.isNotEmpty)
+                      ? 'Write a reply to ${replyToLabel ?? "comment"}...'
+                      : 'Add a thought...',
+                  'value': newCommentText,
+                  'style':
+                      'width: 100%; box-sizing: border-box; margin: 0; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px;'
+                },
+                classes: 'w-full p-2 border border-gray-200 rounded-md text-sm',
+                events: {
+                  'input': (e) => onInputChanged(getInputValue(e)),
+                  'click': (e) {
+                    if (getCurrentUserId() == null) {
+                      GlobalModalBus.show();
+                    }
+                  }
+                },
+              ),
+            ],
+            classes: 'flex-1',
+            attributes: const {'style': 'flex: 1;'},
+          ),
+          button(
+            [span([Component.text('send')], classes: 'material-symbols-outlined text-sm')],
+            classes: 'nav-pill mb-0',
+            attributes: const {
+              'style':
+                  'margin-bottom: 0; height: 34px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; padding: 0 14px; border: 1px solid #cbd5e1; cursor: pointer; background: white;'
+            },
+            events: {'click': (e) => onSubmit()},
+          )
+        ],
+        classes: 'flex-row gap-2 mt-4 p-2 bg-gray-50 rounded-lg items-center',
+        attributes: {
+          'style':
+              'display: flex; flex-direction: row; gap: 8px; align-items: center; margin-top: ${(replyToCommentId != null && replyToCommentId.isNotEmpty) ? "6px" : "14px"}; padding: 8px; background-color: #f8fafc; border-radius: 6px; border: 1px solid #e2e8f0;'
+        },
+      )
+    ],
+  );
+}
+
 class CommentItem extends StatefulComponent {
   final Map<String, dynamic> data;
   final bool isCuratorMode;
   final String? fanzinePublishedDate;
   final String? currentFanzineId;
+  final String? currentImageId;
+  final bool isPrintedHere;
   final VoidCallback? onCommentUpdated;
+  final void Function(String commentId, String authorLabel)? onReplyToComment;
 
   const CommentItem({
     required this.data,
     this.isCuratorMode = false,
     this.fanzinePublishedDate,
     this.currentFanzineId,
+    this.currentImageId,
+    this.isPrintedHere = false,
     this.onCommentUpdated,
+    this.onReplyToComment,
     super.key,
   });
 
@@ -2361,6 +2775,13 @@ class _CommentItemState extends State<CommentItem> {
         await fsUpdateDoc('images/$imageId', jsonEncode({
           'commentCount': WebFieldValue.increment(-1),
         })).catchError((_) => null);
+        if (component.data['sourceType'] == 'letter_column') {
+          await PublisherCompiler.removeCuratedCommentFromImageDoc(
+            imageId: imageId.toString(),
+            commentId: commentId.toString(),
+            fanzineId: component.currentFanzineId ?? '',
+          ).catchError((_) {});
+        }
       }
     } catch (e) {
       print("Error deleting comment: $e");
@@ -2521,6 +2942,34 @@ class _CommentItemState extends State<CommentItem> {
       if (targetUid != null && targetUid.isNotEmpty) {
         component.data['userId'] = targetUid;
         _loadProfile();
+      }
+
+      // If this is a curated letter on its genesis page, also sync its {{COMMENT}}/{{REPLY}} block in images/{imageId}
+      final String contentImageId = (component.data['contentId'] ?? '').toString().trim();
+      final String genesisImageId = (component.data['genesisImageId'] ?? '').toString().trim();
+      final String replyToId = (component.data['replyToCommentId'] ?? '').toString().trim();
+      if (component.data['sourceType'] == 'letter_column' &&
+          contentImageId.isNotEmpty &&
+          (genesisImageId.isEmpty || genesisImageId == contentImageId)) {
+        await PublisherCompiler.syncCuratedCommentToImageDoc(
+          imageId: contentImageId,
+          commentId: commentId.toString(),
+          body: _editText.trim(),
+          metadata: CommentMarkupMetadata(
+            commentId: commentId.toString(),
+            displayName: _editAuthorName.trim(),
+            username: cleanHandle,
+            authorUid: targetUid,
+            location: _editLocation.trim(),
+            historicalDate: _editHistoricalDate.trim(),
+            replyToCommentId: replyToId.isNotEmpty ? replyToId : null,
+            genesisImageId: genesisImageId.isNotEmpty ? genesisImageId : contentImageId,
+            canonicalText: _editText.trim(),
+          ),
+          isReply: replyToId.isNotEmpty,
+          replyToCommentId: replyToId.isNotEmpty ? replyToId : null,
+          fanzineId: component.currentFanzineId ?? '',
+        ).catchError((_) {});
       }
 
       if (mounted) {
@@ -2743,6 +3192,9 @@ class _CommentItemState extends State<CommentItem> {
     final String textContent = component.data['text'] ?? '';
     final int likeCount = component.data['likeCount'] ?? 0;
     final bool isLetter = component.data['sourceType'] == 'letter_column';
+    final String replyToCommentId =
+        (component.data['replyToCommentId'] ?? '').toString().trim();
+    final bool isReply = replyToCommentId.isNotEmpty;
     final String? location = component.data['location'];
     final String? historicalDate = component.data['historicalDate'];
     final dynamic geoData = component.data['geo'];
@@ -2774,6 +3226,20 @@ class _CommentItemState extends State<CommentItem> {
     final String provenanceHref = contextShortCode.isNotEmpty
         ? '/$contextShortCode'
         : '/reader/$contextFanzineId';
+
+    final CommentPrintBadge? printBadge = component.isPrintedHere
+        ? null
+        : CommentThreadBuilder.resolvePrintBadge(
+            component.data,
+            currentImageId: component.currentImageId ?? '',
+          );
+    final String? printBadgeHref = (printBadge != null && !printBadge.isQueued)
+        ? (printBadge.shortCode != null
+            ? '/${printBadge.shortCode}'
+            : (printBadge.fanzineId != null
+                ? '/reader/${printBadge.fanzineId}'
+                : null))
+        : null;
 
     return div(
       [
@@ -2827,15 +3293,52 @@ class _CommentItemState extends State<CommentItem> {
                             'style': 'color: #6b7280; font-size: 11px; text-decoration: none;'
                           },
                         ),
-                        if (isLetter)
+                        if (component.isPrintedHere)
                           span(
-                            [Component.text('letter')],
+                            [Component.text('printed here')],
                             attributes: const {
                               'style':
-                              'font-size: 8px; font-weight: bold; background: #e0e7ff; color: #3730a3; padding: 1px 4px; border-radius: 4px; text-transform: uppercase;'
+                                  'font-size: 8px; font-weight: bold; background: #ede9fe; color: #5b21b6; padding: 1px 5px; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.3px;'
                             },
                           ),
-                        if (showProvenanceBadge)
+                        if (isLetter)
+                          span(
+                            [Component.text(isReply ? 'reply' : 'letter')],
+                            attributes: {
+                              'style': isReply
+                                  ? 'font-size: 8px; font-weight: bold; background: #fef3c7; color: #92400e; padding: 1px 4px; border-radius: 4px; text-transform: uppercase;'
+                                  : 'font-size: 8px; font-weight: bold; background: #e0e7ff; color: #3730a3; padding: 1px 4px; border-radius: 4px; text-transform: uppercase;'
+                            },
+                          ),
+                        if (printBadge != null)
+                          if (printBadge.isQueued)
+                            span(
+                              [Component.text(printBadge.label)],
+                              attributes: const {
+                                'title': 'Queued for a future printed fanzine (visible only to you and staff)',
+                                'style':
+                                    'font-size: 9px; font-weight: 600; color: #92400e; background-color: #fef3c7; border: 1px solid #fde68a; border-radius: 9999px; padding: 1px 7px; display: inline-flex; align-items: center;'
+                              },
+                            )
+                          else if (printBadgeHref != null)
+                            a(
+                              [Component.text(printBadge.label)],
+                              href: printBadgeHref,
+                              classes: 'hover:underline',
+                              attributes: const {
+                                'style':
+                                    'font-size: 9px; font-weight: 600; color: #047857; background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 9999px; padding: 1px 7px; text-decoration: none; display: inline-flex; align-items: center;'
+                              },
+                            )
+                          else
+                            span(
+                              [Component.text(printBadge.label)],
+                              attributes: const {
+                                'style':
+                                    'font-size: 9px; font-weight: 600; color: #047857; background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 9999px; padding: 1px 7px; display: inline-flex; align-items: center;'
+                              },
+                            ),
+                        if (showProvenanceBadge && printBadge == null)
                           a(
                             [Component.text('via $provenanceTitle')],
                             href: provenanceHref,
@@ -2889,6 +3392,23 @@ class _CommentItemState extends State<CommentItem> {
                 div(
                   attributes: const {'style': 'display: flex; align-items: center; gap: 4px;'},
                   [
+                    if (!isReply && component.onReplyToComment != null)
+                      button(
+                        [span([Component.text('reply')], classes: 'material-symbols-outlined', attributes: const {'style': 'font-size: 16px; color: #6750A4;'})],
+                        attributes: const {
+                          'type': 'button',
+                          'title': 'Reply (2-level max)',
+                          'style': 'background: transparent; border: none; cursor: pointer; padding: 2px;'
+                        },
+                        events: {
+                          'click': (e) {
+                            final cid = (component.data['_id'] ?? '').toString();
+                            if (cid.isNotEmpty) {
+                              component.onReplyToComment!(cid, displayName);
+                            }
+                          }
+                        },
+                      ),
                     if (component.isCuratorMode) ...[
                       button(
                         [span([Component.text('edit_note')], classes: 'material-symbols-outlined', attributes: const {'style': 'font-size: 16px; color: #6750A4;'})],

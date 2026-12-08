@@ -7,6 +7,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 
 import '../components/auth/auth_card.dart';
 import '../components/page_wrapper.dart';
+import '../utils/server_response.dart';
 import '../utils/web_utils.dart';
 
 /// Dedicated `/login` route (also usable as an inline auth gate when
@@ -179,12 +180,21 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   Component build(BuildContext context) {
+    if (!kIsWeb) {
+      setServerHeader(context, 'Cache-Control', 'no-store');
+    }
+    final headComponent = Document.head(
+      title: 'Sign In | bqopd',
+      meta: const {'robots': 'noindex'},
+    );
+
     final isAuthed = component.authState?.status == AuthStatus.authenticated;
     if (isAuthed && component.redirectOnAuth && !_holdingAuthFlow && !_needsHandleClaim && !_checkingGoogleStatus) {
       return div(
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh;'},
         [
+          headComponent,
           div(
             attributes: const {
               'style': 'width: 100%; max-width: 420px; padding: 16px; box-sizing: border-box;',
@@ -205,6 +215,7 @@ class _LoginPageState extends State<LoginPage> {
       classes: 'flex-col items-center justify-center w-full',
       attributes: const {'style': 'min-height: 100vh;'},
       [
+        headComponent,
         div(
           attributes: const {
             'style': 'width: 100%; max-width: 420px; padding: 16px; box-sizing: border-box;',

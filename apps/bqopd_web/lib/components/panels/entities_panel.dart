@@ -865,14 +865,54 @@ class _EntitiesRowPanelState extends State<EntitiesRowPanel> {
     final String label = entity.label;
     if (component.fanzineId != null && component.fanzineId!.isNotEmpty) {
       try {
-        final imagesRes = await fsQuery(
-          'images',
-          'usedInFanzines',
-          'array-contains',
-          jsonEncode(component.fanzineId),
-          '',
-        );
-        final List decodedImages = jsonDecode(imagesRes);
+        bool isStaffUser = false;
+        if (_canEdit) {
+          final claims = await getAuthClaims();
+          isStaffUser = claims['admin'] == true ||
+              claims['moderator'] == true ||
+              claims['curator'] == true;
+        }
+        final List decodedImages = [];
+        if (isStaffUser) {
+          final imagesRes = await fsQuery(
+            'images',
+            'usedInFanzines',
+            'array-contains',
+            jsonEncode(component.fanzineId),
+            '',
+          );
+          decodedImages.addAll(jsonDecode(imagesRes) as List);
+        } else {
+          final pubRes = await fsQueryMulti(
+            'images',
+            [
+              {
+                'field': 'usedInFanzines',
+                'op': 'array-contains',
+                'value': component.fanzineId!,
+              },
+              {'field': 'status', 'op': '==', 'value': 'published'},
+            ],
+          );
+          decodedImages.addAll(jsonDecode(pubRes) as List);
+          final currentUid = getCurrentUserId();
+          if (_canEdit && currentUid != null && currentUid.isNotEmpty) {
+            final ownRes = await fsQuery(
+              'images',
+              'uploaderId',
+              '==',
+              jsonEncode(currentUid),
+              '',
+            );
+            for (final doc in (jsonDecode(ownRes) as List)) {
+              final d = doc['data'] as Map<String, dynamic>? ?? {};
+              final used = d['usedInFanzines'] as List? ?? const [];
+              if (used.contains(component.fanzineId)) {
+                decodedImages.add(doc);
+              }
+            }
+          }
+        }
 
         for (var imgDoc in decodedImages) {
           final Map<String, dynamic> imgData =
@@ -1617,14 +1657,54 @@ class _EntitiesColumnPanelState extends State<EntitiesColumnPanel> {
     final String label = entity.label;
     if (component.fanzineId != null && component.fanzineId!.isNotEmpty) {
       try {
-        final imagesRes = await fsQuery(
-          'images',
-          'usedInFanzines',
-          'array-contains',
-          jsonEncode(component.fanzineId),
-          '',
-        );
-        final List decodedImages = jsonDecode(imagesRes);
+        bool isStaffUser = false;
+        if (_canEdit) {
+          final claims = await getAuthClaims();
+          isStaffUser = claims['admin'] == true ||
+              claims['moderator'] == true ||
+              claims['curator'] == true;
+        }
+        final List decodedImages = [];
+        if (isStaffUser) {
+          final imagesRes = await fsQuery(
+            'images',
+            'usedInFanzines',
+            'array-contains',
+            jsonEncode(component.fanzineId),
+            '',
+          );
+          decodedImages.addAll(jsonDecode(imagesRes) as List);
+        } else {
+          final pubRes = await fsQueryMulti(
+            'images',
+            [
+              {
+                'field': 'usedInFanzines',
+                'op': 'array-contains',
+                'value': component.fanzineId!,
+              },
+              {'field': 'status', 'op': '==', 'value': 'published'},
+            ],
+          );
+          decodedImages.addAll(jsonDecode(pubRes) as List);
+          final currentUid = getCurrentUserId();
+          if (_canEdit && currentUid != null && currentUid.isNotEmpty) {
+            final ownRes = await fsQuery(
+              'images',
+              'uploaderId',
+              '==',
+              jsonEncode(currentUid),
+              '',
+            );
+            for (final doc in (jsonDecode(ownRes) as List)) {
+              final d = doc['data'] as Map<String, dynamic>? ?? {};
+              final used = d['usedInFanzines'] as List? ?? const [];
+              if (used.contains(component.fanzineId)) {
+                decodedImages.add(doc);
+              }
+            }
+          }
+        }
 
         for (var imgDoc in decodedImages) {
           final Map<String, dynamic> imgData =

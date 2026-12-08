@@ -7,6 +7,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 
 import '../components/auth/auth_card.dart';
 import '../components/page_wrapper.dart';
+import '../utils/server_response.dart';
 import '../utils/web_utils.dart';
 
 /// User registration page for the bqopd web application.
@@ -171,12 +172,21 @@ class _RegisterPageState extends State<RegisterPage> {
 
   @override
   Component build(BuildContext context) {
+    if (!kIsWeb) {
+      setServerHeader(context, 'Cache-Control', 'no-store');
+    }
+    final headComponent = Document.head(
+      title: 'Create Account | bqopd',
+      meta: const {'robots': 'noindex'},
+    );
+
     final isAuthed = component.authState?.status == AuthStatus.authenticated;
     if (isAuthed && !_holdingAuthFlow && !_needsHandleClaim && !_checkingGoogleStatus) {
       return div(
         classes: 'flex-col items-center justify-center w-full',
         attributes: const {'style': 'min-height: 100vh;'},
         [
+          headComponent,
           div(
             attributes: const {
               'style': 'width: 100%; max-width: 420px; padding: 16px; box-sizing: border-box;',
@@ -197,6 +207,7 @@ class _RegisterPageState extends State<RegisterPage> {
       classes: 'flex-col items-center justify-center w-full',
       attributes: const {'style': 'min-height: 100vh;'},
       [
+        headComponent,
         div(
           attributes: const {
             'style': 'width: 100%; max-width: 420px; padding: 16px; box-sizing: border-box;',

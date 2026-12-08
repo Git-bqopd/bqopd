@@ -9,3 +9,13 @@ apps/bqopd_flutter/
 *.iml
 **/.dart_tool/
 **/build/
+*.local
+.env
+.env.*
+**/.env
+**/.env.*
+functions/
+.firebase/
+**/venv/
+**/.venv/
+**/__pycache__/
