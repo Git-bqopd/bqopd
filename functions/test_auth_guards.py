@@ -43,7 +43,10 @@ class FakeFirestore:
 def _make_req(uid=None, token=None, data=None):
   auth_obj = None
   if uid is not None:
-    auth_obj = types.SimpleNamespace(uid=uid, token=token or {})
+    resolved_token = {"email_verified": True}
+    if token:
+      resolved_token.update(token)
+    auth_obj = types.SimpleNamespace(uid=uid, token=resolved_token)
   return types.SimpleNamespace(auth=auth_obj, data=data or {})
 
 
@@ -76,6 +79,27 @@ class CloudFunctionAuthGuardsTest(unittest.TestCase):
     with self.assertRaises(https_fn.HttpsError) as ctx:
       inspect.unwrap(functions_main.geocode_address)(req)
     self.assertEqual(ctx.exception.code, https_fn.FunctionsErrorCode.UNAUTHENTICATED)
+
+  def test_unverified_email_rejected_on_compilers_and_maps_callables(self):
+    callables = [
+        (functions_main.geocode_address, {"address": "New York, NY"}),
+        (functions_main.query_nearest_letters, {"lat": 40.7, "lng": -74.0}),
+        (functions_main.fetch_static_map, {"markers": []}),
+        (functions_main.compile_publisher_folio, {"fanzineId": "fz1", "fullText": "hi"}),
+        (functions_main.compile_publisher_page, {"fanzineId": "fz1", "imageId": "img1"}),
+        (functions_main.sync_fanzine_printed_comments, {"fanzineId": "fz1"}),
+        (functions_main.compile_map_cover, {"fanzineId": "fz1"}),
+    ]
+    for fn, payload in callables:
+      with self.subTest(callable=fn.__name__):
+        req = _make_req(
+            uid="unverified_1",
+            token={"email_verified": False, "firebase": {"sign_in_provider": "password"}},
+            data=payload,
+        )
+        with self.assertRaises(https_fn.HttpsError) as ctx:
+          inspect.unwrap(fn)(req)
+        self.assertEqual(ctx.exception.code, https_fn.FunctionsErrorCode.PERMISSION_DENIED)
 
   def test_validate_safe_id_rejects_traversal(self):
     for bad in ["", "   ", "../evil", "a/b", "a\\b", "foo..bar", None, 123]:

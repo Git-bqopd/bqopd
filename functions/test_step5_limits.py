@@ -117,8 +117,11 @@ def _fake_transactional(fn):
 
 
 def _make_req(uid="user_1", token=None, data=None):
+  resolved_token = {"email_verified": True}
+  if token:
+    resolved_token.update(token)
   return types.SimpleNamespace(
-      auth=types.SimpleNamespace(uid=uid, token=token or {}),
+      auth=types.SimpleNamespace(uid=uid, token=resolved_token),
       data=data or {},
   )
 

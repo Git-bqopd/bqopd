@@ -99,7 +99,10 @@ class FakeFirestore:
 def _make_req(uid=None, token=None, data=None):
   auth_obj = None
   if uid is not None:
-    auth_obj = types.SimpleNamespace(uid=uid, token=token or {})
+    resolved_token = {"email_verified": True}
+    if token:
+      resolved_token.update(token)
+    auth_obj = types.SimpleNamespace(uid=uid, token=resolved_token)
   return types.SimpleNamespace(auth=auth_obj, data=data or {})
 
 

@@ -7,6 +7,7 @@ import '../../utils/web_utils.dart';
 import '../../utils/web_shortcode_service.dart';
 import '../../repositories/repositories.dart';
 import '../fanzine_thumbnail_card.dart';
+import '../auth/email_verification_notice.dart';
 import '../panels/manuscript_editor_panel.dart';
 import './modals/orphan_selector_modal.dart';
 import './modals/confirm_modal.dart';
@@ -42,6 +43,7 @@ class _UploadTabState extends State<UploadTab> {
   bool _showManuscriptEditor = false;
   bool _isGcsUploading = false;
   String? _uploadError;
+  bool _needsEmailVerification = false;
 
   // Shortcode import states
   String _shortcodeInput = '';
@@ -217,7 +219,16 @@ class _UploadTabState extends State<UploadTab> {
   }
 
   void _triggerUpload() {
-    setState(() => _uploadError = null);
+    if (component.fanzine.isLive &&
+        getCurrentUserId() != null &&
+        !isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
+    setState(() {
+      _uploadError = null;
+      _needsEmailVerification = false;
+    });
     triggerFilePicker(
       'folio-uploader-native-picker',
       (base64, fileName, objectUrl) async {
@@ -338,6 +349,11 @@ class _UploadTabState extends State<UploadTab> {
   }
 
   void _triggerNewTextPage() {
+    if (getCurrentUserId() != null && !isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
+    setState(() => _needsEmailVerification = false);
     component.bloc.add(AddPageRequested('generating_template...'));
     final IFanzineRepository repo = createFanzineRepository();
     final int afterPageNum = component.pages.isNotEmpty ? component.pages.length : 0;
@@ -625,6 +641,14 @@ Start typing directly inside the text editor panel below to generate columns of 
               ),
             ]
         ),
+        if (_needsEmailVerification)
+          EmailVerificationNotice(
+            actionLabel: 'compile pages or publish to a live folio',
+            onVerified: () =>
+                setState(() => _needsEmailVerification = false),
+            onDismiss: () =>
+                setState(() => _needsEmailVerification = false),
+          ),
         if (_uploadError != null)
           p(
             [Component.text(_uploadError!)],

@@ -14,6 +14,11 @@ function isRegisteredUser() {
          request.auth.token.get('firebase', {}).get('sign_in_provider', '') != 'anonymous';
 }
 
+function isEmailVerified() {
+  return isRegisteredUser() &&
+         request.auth.token.get('email_verified', false) == true;
+}
+
 function isAdmin() {
   return isSignedIn() && request.auth.token.get('admin', false) == true;
 }
@@ -124,7 +129,7 @@ match /profiles/{profileId} {
   }
 
   function isValidManagedProfileCreate(data) {
-    return isRegisteredUser() &&
+    return isEmailVerified() &&
            data.get('isManaged', false) == true &&
            data.get('uid', '') == profileId &&
            data.get('managers', []) is list &&
@@ -162,8 +167,9 @@ match /profiles/{profileId} {
         )
         && isValidProfilePayload(request.resource.data)
     ) ||
-    // Partial Update: Bounded +1/-1 followerCount updates only
+    // Partial Update: Bounded +1/-1 followerCount updates only (verified users)
     (
+      isEmailVerified() &&
       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followerCount', 'updatedAt']) &&
       isValidCounterDelta('followerCount', true)
     )
@@ -178,11 +184,11 @@ match /profiles/{profileId} {
   // 3. Followers/Following Subcollections
   match /followers/{followerId} {
     allow read: if true;
-    allow write: if isSignedIn() && request.auth.uid == followerId;
+    allow write: if isEmailVerified() && request.auth.uid == followerId;
   }
   match /following/{targetId} {
     allow read: if true;
-    allow write: if isSignedIn() && request.auth.uid == profileId;
+    allow write: if isEmailVerified() && request.auth.uid == profileId;
   }
 }
 
@@ -205,7 +211,7 @@ match /audit_log/{logId} {
 // ===========================================================================
 match /reports/{reportId} {
   allow read, update, delete: if isAdmin() || isModerator();
-  allow create: if isSignedIn()
+  allow create: if isEmailVerified()
                 && request.resource.data.get('reporterUid', '') == request.auth.uid
                 && request.resource.data.get('targetType', '') in ['comment', 'image', 'profile', 'fanzine']
                 && request.resource.data.get('targetId', '') is string
@@ -260,7 +266,7 @@ match /images/{id} {
     let newTags = request.resource.data.get('tags', {});
     let tagKey = request.resource.data.get('lastVotedTag', '');
     return resource.data.get('status', 'draft') == 'published' &&
-      isRegisteredUser() &&
+      isEmailVerified() &&
       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tags', 'lastVotedTag']) &&
       tagKey is string &&
       tagKey.matches('^[a-z0-9_-]{1,50}$') &&
@@ -285,7 +291,7 @@ match /images/{id} {
     let oldList = resource.data.get('usedInFanzines', []);
     let newList = request.resource.data.get('usedInFanzines', []);
     return resource.data.get('status', 'draft') == 'published' &&
-      isRegisteredUser() &&
+      isEmailVerified() &&
       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedInFanzines']) &&
       oldList is list &&
       newList is list &&
@@ -301,8 +307,8 @@ match /images/{id} {
     return resource.data.get('status', 'draft') == 'published' &&
       isRegisteredUser() &&
       affected.size() == 1 && (
-        (affected.hasOnly(['likeCount']) && isValidCounterDelta('likeCount', true)) ||
-        (affected.hasOnly(['commentCount']) && isValidCounterDelta('commentCount', true)) ||
+        (isEmailVerified() && affected.hasOnly(['likeCount']) && isValidCounterDelta('likeCount', true)) ||
+        (isEmailVerified() && affected.hasOnly(['commentCount']) && isValidCounterDelta('commentCount', true)) ||
         (affected.hasOnly(['regListCount']) && isValidCounterDelta('regListCount', false)) ||
         (affected.hasOnly(['anonListCount']) && isValidCounterDelta('anonListCount', false)) ||
         (affected.hasOnly(['regGridCount']) && isValidCounterDelta('regGridCount', false)) ||
@@ -332,16 +338,21 @@ match /images/{id} {
                  isImageUploader() ||
                  isStaff();
 
-  // Create: Must be signed in and must be the uploader
+  // Create: Must be signed in and must be the uploader; public 'published' requires email_verified or staff
   allow create: if isSignedIn() &&
                    request.resource.data.get('uploaderId', request.resource.data.get('uid', '')) == request.auth.uid &&
                    request.resource.data.get('tags', {}) is map &&
+                   (request.resource.data.get('status', 'draft') != 'published' || isEmailVerified() || isStaff()) &&
                    isValidImageStringBounds(request.resource.data);
 
   // Update: Uploader, Staff, bounded single-counter deltas, append-only usedInFanzines
   // on published images, bounded single-key hashtag updates, or guest +1 view counts
   allow update: if (isSignedIn() && (
-    (isImageUploader() && isValidImageStringBounds(request.resource.data)) ||
+    (
+      isImageUploader() &&
+      (request.resource.data.get('status', 'draft') != 'published' || isEmailVerified() || isStaff()) &&
+      isValidImageStringBounds(request.resource.data)
+    ) ||
     isStaff() ||
     isValidUsedInFanzinesAppend() ||
     isValidAuthenticatedImageCounterUpdate() ||
@@ -387,9 +398,21 @@ match /fanzines/{id} {
 
   allow create: if isSignedIn() &&
                    request.resource.data.ownerId == request.auth.uid &&
+                   (
+                     (request.resource.data.get('isLive', false) != true &&
+                      request.resource.data.get('status', '') != 'live') ||
+                     isEmailVerified() ||
+                     isStaff()
+                   ) &&
                    isValidFanzineStringBounds(request.resource.data);
   allow update: if (isFanzineOwner() || isFanzineEditor() || isFanzineCurator() || isStaff()) &&
                    (isFanzineOwner() || isAdmin() || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerId'])) &&
+                   (
+                     (request.resource.data.get('isLive', false) != true &&
+                      request.resource.data.get('status', '') != 'live') ||
+                     isEmailVerified() ||
+                     isStaff()
+                   ) &&
                    isValidFanzineStringBounds(request.resource.data);
   allow delete: if isFanzineOwner() || isAdmin();
 
@@ -620,11 +643,11 @@ match /artifacts/{appId}/public/data/comments/{commentId} {
                    resource.data.authorUid == request.auth.uid ||
                    isStaff()
                  ));
-  allow create: if isSignedIn() &&
+  allow create: if isEmailVerified() &&
                    request.resource.data.authorUid == request.auth.uid &&
                    isValidCommentStringBounds(request.resource.data) &&
                    isAllowedInitialPrintStatus(request.resource.data);
-  allow update: if isSignedIn() && (
+  allow update: if isEmailVerified() && (
     (
       (
         isStaff() ||

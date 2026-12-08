@@ -7,6 +7,7 @@ import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
 import '../../services/profile_search_service.dart';
+import '../auth/email_verification_notice.dart';
 import '../segmented_button.dart';
 
 /// Decoupled default fanzine series metadata choices.
@@ -50,6 +51,7 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
   String _publishedDate = '';
   String _publishedDateMode = 'year';
   bool _publishedDateGuess = false;
+  bool _needsEmailVerification = false;
 
   // Curators & Collections Multiselect State
   List<String> _curators = [];
@@ -1326,10 +1328,26 @@ class _CuratorSettingsTabState extends State<CuratorSettingsTab> {
           },
           events: {
             'click': (e) {
-              component.bloc.add(ToggleIsLiveRequested(!component.fanzine.isLive));
+              final nextLive = !component.fanzine.isLive;
+              if (nextLive &&
+                  getCurrentUserId() != null &&
+                  !isCurrentUserEmailVerified()) {
+                setState(() => _needsEmailVerification = true);
+                return;
+              }
+              setState(() => _needsEmailVerification = false);
+              component.bloc.add(ToggleIsLiveRequested(nextLive));
             }
           },
         ),
+        if (_needsEmailVerification)
+          EmailVerificationNotice(
+            actionLabel: 'publish this folio live',
+            onVerified: () =>
+                setState(() => _needsEmailVerification = false),
+            onDismiss: () =>
+                setState(() => _needsEmailVerification = false),
+          ),
 
         // Save Button
         button(

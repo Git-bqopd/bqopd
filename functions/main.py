@@ -1750,8 +1750,12 @@ ALLOWED_ROLES = {"admin", "moderator", "curator", "terminalGM"}
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
 
 
-def _require_auth(req: https_fn.CallableRequest) -> Tuple[str, Dict[str, Any]]:
-  """Requires a signed-in, non-anonymous Firebase Auth caller."""
+def _require_auth(
+    req: https_fn.CallableRequest,
+    *,
+    require_verified: bool = True,
+) -> Tuple[str, Dict[str, Any]]:
+  """Requires a signed-in, non-anonymous Firebase Auth caller (and verified email by default)."""
   if not req.auth or not getattr(req.auth, "uid", None):
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
@@ -1763,6 +1767,11 @@ def _require_auth(req: https_fn.CallableRequest) -> Tuple[str, Dict[str, Any]]:
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
         message="A registered account is required for this action.",
+    )
+  if require_verified and token.get("email_verified") is not True:
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+        message="Please verify your email address to use this feature.",
     )
   return str(req.auth.uid), token
 
@@ -3125,7 +3134,7 @@ def set_user_roles(req: https_fn.CallableRequest) -> Dict[str, Any]:
   2. The `roles/{uid}` Firestore document mirror (for Settings UI display)
   3. The append-only `audit_log` collection
   """
-  caller_uid, caller_token = _require_auth(req)
+  caller_uid, caller_token = _require_auth(req, require_verified=False)
   if not caller_token.get("admin"):
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
@@ -3207,7 +3216,7 @@ def _require_recent_auth(
     max_age_seconds: int = RECENT_AUTH_MAX_AGE_SECONDS,
 ) -> Tuple[str, Dict[str, Any]]:
   """Requires a registered caller whose auth_time is within `max_age_seconds`."""
-  uid, token = _require_auth(req)
+  uid, token = _require_auth(req, require_verified=False)
   auth_time = token.get("auth_time")
   now = time.time()
   if (
@@ -3626,7 +3635,7 @@ def set_user_disabled_status(req: https_fn.CallableRequest) -> Dict[str, Any]:
   Requires caller to possess `admin` or `moderator` custom claim.
   Moderators cannot disable/enable admin accounts, and callers cannot disable themselves.
   """
-  caller_uid, caller_token = _require_auth(req)
+  caller_uid, caller_token = _require_auth(req, require_verified=False)
   is_caller_admin = bool(caller_token.get("admin"))
   is_caller_mod = bool(caller_token.get("moderator"))
   if not (is_caller_admin or is_caller_mod):
@@ -3948,7 +3957,7 @@ def change_my_handle(req: https_fn.CallableRequest) -> Dict[str, Any]:
   owned by the target UID, claims the new lookup docs, and updates both
   `profiles/{uid}.username` and `Users/{uid}.username`.
   """
-  caller_uid, caller_token = _require_auth(req)
+  caller_uid, caller_token = _require_auth(req, require_verified=False)
 
   data = req.data or {}
   new_handle = _validate_and_normalize_handle(data.get("newHandle"))

@@ -61,7 +61,7 @@ class Step3XssTests(unittest.TestCase):
   def test_compile_map_cover_escapes_title_and_address_in_cover_html(self):
     fake_db = FakeFirestore()
     req = types.SimpleNamespace(
-        auth=types.SimpleNamespace(uid="user_1", token={}),
+        auth=types.SimpleNamespace(uid="user_1", token={"email_verified": True}),
         data={
             "fanzineId": "fz_1",
             "title": '<img src=x onerror="alert(1)">',

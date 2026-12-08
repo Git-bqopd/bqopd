@@ -10,6 +10,7 @@ import '../../utils/publisher_compiler.dart';
 import '../../utils/unsaved_fanzine_registry.dart';
 import '../../utils/web_shortcode_service.dart';
 import '../../utils/web_utils.dart';
+import '../auth/email_verification_notice.dart';
 import './manuscript_preview_state.dart';
 
 /// Formats an integer with thousands commas (e.g., `4536` -> `'4,536'`).
@@ -221,6 +222,7 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
   bool _isRenderingPages = false;
   bool _isUploadingAsset = false;
   bool _isDetachingPage = false;
+  bool _needsEmailVerification = false;
 
   ManuscriptRenderProgress? _renderProgress;
   String _statusMessage = '';
@@ -1084,6 +1086,11 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
     if (component.fanzineId.isEmpty || _isSavingDraft || _isRenderingPages) {
       return;
     }
+    if (getCurrentUserId() != null && !isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
+    setState(() => _needsEmailVerification = false);
     final text = _readLiveMarkdown();
     if (text.trim().isEmpty) {
       setState(() {
@@ -1475,6 +1482,14 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
         // Live Render Progress Bar (when reconcileAndPublishManuscript is running)
         if (_isRenderingPages && _renderProgress != null)
           _buildRenderProgressBar(_renderProgress!),
+        if (_needsEmailVerification)
+          EmailVerificationNotice(
+            actionLabel: 'compile and render pages',
+            onVerified: () =>
+                setState(() => _needsEmailVerification = false),
+            onDismiss: () =>
+                setState(() => _needsEmailVerification = false),
+          ),
 
         // 4. Action Row: Save Draft | Preview This Page | Render Pages
         div(

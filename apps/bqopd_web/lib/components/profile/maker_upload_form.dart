@@ -6,6 +6,7 @@ import 'package:jaspr/dom.dart';
 import 'package:bqopd_core/bqopd_core.dart';
 import '../../utils/web_utils.dart';
 import '../../repositories/repositories.dart';
+import '../auth/email_verification_notice.dart';
 
 /// Clean BLoC-driven Maker Upload Form for publishing independent/single images.
 /// Eliminates direct, low-level GCS storage uploads and Firestore mutations from the UI,
@@ -44,6 +45,7 @@ class _MakerUploadFormState extends State<MakerUploadForm> {
   String? _selectedFileName;
   String? _selectedObjectUrl;
   String? _selectionError;
+  bool _needsEmailVerification = false;
   int _imageWidth = 0;
   int _imageHeight = 0;
 
@@ -128,6 +130,12 @@ class _MakerUploadFormState extends State<MakerUploadForm> {
 
   void _startPublishFlow() {
     if (_blocState.imageBytes == null) return;
+    final uid = getCurrentUserId();
+    if (uid != null && !isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
+    setState(() => _needsEmailVerification = false);
     _uploadBloc.add(SubmitUploadRequested(
       userId: component.targetUserId,
       title: _title.trim(),
@@ -355,6 +363,12 @@ class _MakerUploadFormState extends State<MakerUploadForm> {
               attributes: const {'style': 'margin-bottom: 24px;'},
             ),
             // 3. Status and Trigger Area
+            if (_needsEmailVerification)
+              EmailVerificationNotice(
+                actionLabel: 'publish images to the public gallery',
+                onVerified: () =>
+                    setState(() => _needsEmailVerification = false),
+              ),
             if (_selectionError != null || errorMessage != null)
               p(
                 [Component.text(_selectionError ?? errorMessage!)],

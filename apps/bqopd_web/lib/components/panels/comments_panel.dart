@@ -10,6 +10,7 @@ import '../../utils/unsaved_fanzine_registry.dart';
 import '../../repositories/repositories.dart';
 import '../segmented_button.dart';
 import '../fanzine_thumbnail_card.dart';
+import '../auth/email_verification_notice.dart';
 import '../modals/report_modal.dart';
 
 const String _base32 = "0123456789bcdefghjkmnpqrstuvwxyz";
@@ -348,6 +349,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
   String? _readerReplyToCommentId;
   String? _readerReplyToLabel;
   List<String> _printedOrderIds = const [];
+  bool _needsEmailVerification = false;
 
   // Curator letters transcriber fields
   String _authorName = "";
@@ -911,6 +913,10 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
       GlobalModalBus.show();
       return;
     }
+    if (!isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
     final replyTo = _readerReplyToCommentId;
     createUserRepository().watchUser(uid).first.then((profile) {
       _bloc.add(AddCommentRequested(
@@ -928,6 +934,7 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
           _newCommentText = "";
           _readerReplyToCommentId = null;
           _readerReplyToLabel = null;
+          _needsEmailVerification = false;
         });
       }
     });
@@ -1365,6 +1372,10 @@ class _CommentsRowPanelState extends State<CommentsRowPanel> {
       replyToCommentId: _readerReplyToCommentId,
       replyToLabel: _readerReplyToLabel,
       onInputChanged: (val) => _newCommentText = val,
+      needsEmailVerification: _needsEmailVerification,
+      onEmailVerified: () => setState(() => _needsEmailVerification = false),
+      onDismissVerification: () =>
+          setState(() => _needsEmailVerification = false),
       onReplyRequested: (cid, label) {
         setState(() {
           _readerReplyToCommentId = cid;
@@ -1447,6 +1458,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
   String? _readerReplyToLabel;
   List<String> _printedOrderIds = const [];
   bool _showPageReportModal = false;
+  bool _needsEmailVerification = false;
 
   // Curator letters transcriber fields
   String _authorName = "";
@@ -2008,6 +2020,10 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
       GlobalModalBus.show();
       return;
     }
+    if (!isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
     final replyTo = _readerReplyToCommentId;
     createUserRepository().watchUser(uid).first.then((profile) {
       _bloc.add(AddCommentRequested(
@@ -2025,6 +2041,7 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
           _newCommentText = "";
           _readerReplyToCommentId = null;
           _readerReplyToLabel = null;
+          _needsEmailVerification = false;
         });
       }
     });
@@ -2462,6 +2479,10 @@ class _CommentsColumnPanelState extends State<CommentsColumnPanel> {
       replyToCommentId: _readerReplyToCommentId,
       replyToLabel: _readerReplyToLabel,
       onInputChanged: (val) => _newCommentText = val,
+      needsEmailVerification: _needsEmailVerification,
+      onEmailVerified: () => setState(() => _needsEmailVerification = false),
+      onDismissVerification: () =>
+          setState(() => _needsEmailVerification = false),
       onReplyRequested: (cid, label) {
         setState(() {
           _readerReplyToCommentId = cid;
@@ -2522,6 +2543,9 @@ Component _buildSharedUnifiedReaderView({
   required String? replyToCommentId,
   required String? replyToLabel,
   required void Function(String) onInputChanged,
+  bool needsEmailVerification = false,
+  VoidCallback? onEmailVerified,
+  VoidCallback? onDismissVerification,
   required void Function(String commentId, String authorLabel) onReplyRequested,
   required VoidCallback onClearReply,
   required VoidCallback onSubmit,
@@ -2626,6 +2650,12 @@ Component _buildSharedUnifiedReaderView({
               events: {'click': (e) => onClearReply()},
             ),
           ],
+        ),
+      if (needsEmailVerification)
+        EmailVerificationNotice(
+          actionLabel: 'post comments',
+          onVerified: onEmailVerified,
+          onDismiss: onDismissVerification,
         ),
       div(
         [

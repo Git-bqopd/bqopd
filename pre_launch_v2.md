@@ -185,7 +185,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 ---
 
-### [ ] Step 8 — Gate Public Writes & Server Compilers Behind `email_verified` *(Anti-Spam)*
+### [x] Step 8 — Gate Public Writes & Server Compilers Behind `email_verified` *(Anti-Spam)*
 - **Dependency:** Independent
 - **Where:** `firestore.rules`, `functions/main.py` (`_require_auth`), `apps/bqopd_web/lib/components/`
 - **Current issue:**

@@ -4,6 +4,7 @@ import 'package:jaspr/jaspr.dart';
 
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
+import '../auth/email_verification_notice.dart';
 
 /// Lightweight moderation report modal for comments, images/pages, and profiles.
 /// Writes directly to `reports/{reportId}` (guarded by `firestore.rules`).
@@ -40,6 +41,7 @@ class _ReportModalState extends State<ReportModal> {
   String _details = '';
   bool _submitting = false;
   bool _submitted = false;
+  bool _needsEmailVerification = false;
   String? _error;
 
   Future<void> _submit() async {
@@ -50,10 +52,18 @@ class _ReportModalState extends State<ReportModal> {
       GlobalModalBus.show();
       return;
     }
+    if (!isCurrentUserEmailVerified()) {
+      setState(() {
+        _needsEmailVerification = true;
+        _error = null;
+      });
+      return;
+    }
 
     setState(() {
       _submitting = true;
       _error = null;
+      _needsEmailVerification = false;
     });
 
     try {
@@ -233,6 +243,12 @@ class _ReportModalState extends State<ReportModal> {
                   [Component.text(_details)],
                 ),
               ]),
+              if (_needsEmailVerification)
+                EmailVerificationNotice(
+                  actionLabel: 'submit moderation reports',
+                  onVerified: () =>
+                      setState(() => _needsEmailVerification = false),
+                ),
               if (_error != null)
                 p(
                   [Component.text(_error!)],

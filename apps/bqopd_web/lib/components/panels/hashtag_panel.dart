@@ -3,6 +3,7 @@ import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
 import '../../utils/web_firebase_interop.dart';
 import '../../utils/web_utils.dart';
+import '../auth/email_verification_notice.dart';
 
 class _TagData {
   final String name;
@@ -28,6 +29,7 @@ class HashtagRowPanel extends StatefulComponent {
 class _HashtagRowPanelState extends State<HashtagRowPanel> {
   Map<String, dynamic> _tags = {};
   bool _isAdding = false;
+  bool _needsEmailVerification = false;
   String _newTagText = "";
   dynamic _unsub;
 
@@ -81,6 +83,10 @@ class _HashtagRowPanelState extends State<HashtagRowPanel> {
       GlobalModalBus.show();
       return;
     }
+    if (!isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
     final cleanTag = tag.toLowerCase().replaceAll('#', '').trim();
     if (cleanTag.isEmpty) return;
     if (isSelected) {
@@ -113,6 +119,10 @@ class _HashtagRowPanelState extends State<HashtagRowPanel> {
       GlobalModalBus.show();
       return;
     }
+    if (!isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
     await fsUpdateDoc(
       'images/${component.imageId}',
       jsonEncode({
@@ -123,6 +133,7 @@ class _HashtagRowPanelState extends State<HashtagRowPanel> {
     setState(() {
       _newTagText = "";
       _isAdding = false;
+      _needsEmailVerification = false;
     });
   }
 
@@ -156,6 +167,8 @@ class _HashtagRowPanelState extends State<HashtagRowPanel> {
               'click': (e) {
                 if (getCurrentUserId() == null) {
                   GlobalModalBus.show();
+                } else if (!isCurrentUserEmailVerified()) {
+                  setState(() => _needsEmailVerification = true);
                 } else {
                   setState(() => _isAdding = true);
                 }
@@ -166,6 +179,14 @@ class _HashtagRowPanelState extends State<HashtagRowPanel> {
                 Component.text('add'),
               ]),
             ],
+          ),
+        if (_needsEmailVerification)
+          EmailVerificationNotice(
+            actionLabel: 'vote on or add tags',
+            onVerified: () =>
+                setState(() => _needsEmailVerification = false),
+            onDismiss: () =>
+                setState(() => _needsEmailVerification = false),
           ),
       ],
     );
@@ -243,6 +264,7 @@ class HashtagColumnPanel extends StatefulComponent {
 class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
   Map<String, dynamic> _tags = {};
   bool _isAdding = false;
+  bool _needsEmailVerification = false;
   String _newTagText = "";
   dynamic _unsub;
 
@@ -296,6 +318,10 @@ class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
       GlobalModalBus.show();
       return;
     }
+    if (!isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
     final cleanTag = tag.toLowerCase().replaceAll('#', '').trim();
     if (cleanTag.isEmpty) return;
     if (isSelected) {
@@ -328,6 +354,10 @@ class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
       GlobalModalBus.show();
       return;
     }
+    if (!isCurrentUserEmailVerified()) {
+      setState(() => _needsEmailVerification = true);
+      return;
+    }
     await fsUpdateDoc(
       'images/${component.imageId}',
       jsonEncode({
@@ -338,6 +368,7 @@ class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
     setState(() {
       _newTagText = "";
       _isAdding = false;
+      _needsEmailVerification = false;
     });
   }
 
@@ -394,6 +425,8 @@ class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
                   'click': (e) {
                     if (getCurrentUserId() == null) {
                       GlobalModalBus.show();
+                    } else if (!isCurrentUserEmailVerified()) {
+                      setState(() => _needsEmailVerification = true);
                     } else {
                       setState(() => _isAdding = true);
                     }
@@ -413,6 +446,14 @@ class _HashtagColumnPanelState extends State<HashtagColumnPanel> {
             'display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%;'
           },
         ),
+        if (_needsEmailVerification)
+          EmailVerificationNotice(
+            actionLabel: 'vote on or add tags',
+            onVerified: () =>
+                setState(() => _needsEmailVerification = false),
+            onDismiss: () =>
+                setState(() => _needsEmailVerification = false),
+          ),
       ],
       classes: 'flex-col text-left',
       attributes: const {
