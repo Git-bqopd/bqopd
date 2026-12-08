@@ -2,6 +2,7 @@ import 'package:web/web.dart' as web;
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:async';
+import 'package:bqopd_core/bqopd_core.dart';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr_router/jaspr_router.dart';
 
@@ -189,8 +190,112 @@ void copyToClipboard(String text) {
   }
 }
 
-/// Reads the selected file from the DOM element directly using pure Dart and package:web.
-void readSelectedFile(String inputId, void Function(String base64, String fileName, String objectUrl) callback) {
+void _readBlobAsDataUrlAndEmit(
+  web.Blob blob,
+  String fileName,
+  void Function(String base64, String fileName, String objectUrl) callback, {
+  void Function(String errorMessage)? onError,
+}) {
+  final reader = web.FileReader();
+  reader.onload = (web.Event event) {
+    final result = reader.result;
+    if (result == null) {
+      onError?.call('Could not read "$fileName".');
+      return;
+    }
+    final dataUrl = (result as JSString).toDart;
+    final splitIndex = dataUrl.indexOf(',');
+    if (splitIndex == -1) {
+      onError?.call('Invalid image data format for "$fileName".');
+      return;
+    }
+    final base64 = dataUrl.substring(splitIndex + 1);
+    final objectUrl = web.URL.createObjectURL(blob);
+    callback(base64, fileName, objectUrl);
+  }.toJS;
+
+  reader.onerror = (web.Event event) {
+    onError?.call('Failed to read "$fileName".');
+  }.toJS;
+
+  reader.readAsDataURL(blob);
+}
+
+void _stripExifViaCanvasAndEmit(
+  web.File file,
+  String resolvedMime,
+  void Function(String base64, String fileName, String objectUrl) callback, {
+  void Function(String errorMessage)? onError,
+}) {
+  final rawObjectUrl = web.URL.createObjectURL(file);
+  final img = web.document.createElement('img') as web.HTMLImageElement;
+
+  img.onload = (web.Event event) {
+    final naturalW = img.naturalWidth;
+    final naturalH = img.naturalHeight;
+    final scaled = ImageUploadValidator.computeScaledDimensions(
+      naturalW,
+      naturalH,
+    );
+    web.URL.revokeObjectURL(rawObjectUrl);
+
+    if (scaled.width <= 0 || scaled.height <= 0) {
+      onError?.call('Could not decode image "${file.name}".');
+      return;
+    }
+
+    final canvas = web.document.createElement('canvas') as web.HTMLCanvasElement
+      ..width = scaled.width
+      ..height = scaled.height;
+    final ctx = canvas.getContext('2d') as web.CanvasRenderingContext2D?;
+    if (ctx == null) {
+      onError?.call('Could not initialize image sanitizer.');
+      return;
+    }
+    ctx.drawImage(img, 0, 0, scaled.width, scaled.height);
+
+    final outputMime = ImageUploadValidator.sanitizeOutputMimeType(resolvedMime);
+    canvas.toBlob(
+      ((web.Blob? sanitizedBlob) {
+        if (sanitizedBlob == null) {
+          onError?.call('Could not re-encode "${file.name}".');
+          return;
+        }
+        if (sanitizedBlob.size >= ImageUploadValidator.maxBytes) {
+          onError?.call(
+            'Sanitized image "${file.name}" exceeds the 20 MB limit.',
+          );
+          return;
+        }
+        _readBlobAsDataUrlAndEmit(
+          sanitizedBlob,
+          file.name,
+          callback,
+          onError: onError,
+        );
+      }).toJS,
+      outputMime,
+      0.92.toJS,
+    );
+  }.toJS;
+
+  img.onerror = (web.Event event) {
+    web.URL.revokeObjectURL(rawObjectUrl);
+    onError?.call(
+      'Could not decode "${file.name}". Please choose a valid JPEG, PNG, WebP, or GIF image.',
+    );
+  }.toJS;
+
+  img.src = rawObjectUrl;
+}
+
+/// Validates and reads the selected image from the DOM input element, stripping
+/// EXIF/GPS metadata on non-GIF uploads through an offscreen `<canvas>`.
+void readSelectedFile(
+  String inputId,
+  void Function(String base64, String fileName, String objectUrl) callback, {
+  void Function(String errorMessage)? onError,
+}) {
   final input = web.document.getElementById(inputId) as web.HTMLInputElement?;
   if (input == null) {
     print('[DART FILE READER] Input element with ID "$inputId" not found.');
@@ -209,48 +314,59 @@ void readSelectedFile(String inputId, void Function(String base64, String fileNa
     return;
   }
 
-  print('[DART FILE READER] Loading: ${file.name} (${file.size} bytes)');
+  final validationError = ImageUploadValidator.validate(
+    fileName: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+  );
+  if (validationError != null) {
+    print('[DART FILE READER] Rejected "${file.name}": $validationError');
+    onError?.call(validationError);
+    return;
+  }
 
-  final reader = web.FileReader();
-  reader.onload = (web.Event event) {
-    final result = reader.result;
-    if (result == null) {
-      print('[DART FILE READER] FileReader result is null.');
-      return;
-    }
-    final dataUrl = (result as JSString).toDart;
-    final splitIndex = dataUrl.indexOf(',');
-    if (splitIndex == -1) {
-      print('[DART FILE READER] Invalid DataURL format.');
-      return;
-    }
-    final base64 = dataUrl.substring(splitIndex + 1);
-    final objectUrl = web.URL.createObjectURL(file);
-    print('[DART FILE READER] Success. Triggering callback.');
-    callback(base64, file.name, objectUrl);
-  }.toJS;
+  final resolvedMime = ImageUploadValidator.resolveMimeType(
+    fileName: file.name,
+    mimeType: file.type,
+  );
+  print(
+    '[DART FILE READER] Validated ${file.name} (${file.size} bytes, $resolvedMime)',
+  );
 
-  reader.onerror = (web.Event event) {
-    print('[DART FILE READER] FileReader error encountered.');
-  }.toJS;
-
-  reader.readAsDataURL(file);
+  if (ImageUploadValidator.isGifMime(resolvedMime)) {
+    _readBlobAsDataUrlAndEmit(file, file.name, callback, onError: onError);
+  } else {
+    _stripExifViaCanvasAndEmit(
+      file,
+      resolvedMime,
+      callback,
+      onError: onError,
+    );
+  }
 }
 
-/// Creates or triggers a hidden native file input and monitors changes completely within Dart.
-void triggerFilePicker(String inputId, void Function(String base64, String fileName, String objectUrl) callback) {
+/// Creates or triggers a hidden native file input restricted to supported image
+/// MIME types (`JPEG`, `PNG`, `WebP`, `GIF`) and validates/strips EXIF on selection.
+void triggerFilePicker(
+  String inputId,
+  void Function(String base64, String fileName, String objectUrl) callback, {
+  void Function(String errorMessage)? onError,
+}) {
   var input = web.document.getElementById(inputId) as web.HTMLInputElement?;
   if (input == null) {
     input = web.document.createElement('input') as web.HTMLInputElement
       ..id = inputId
       ..type = 'file'
-      ..accept = 'image/*'
+      ..accept = ImageUploadValidator.acceptAttribute
       ..style.display = 'none';
     web.document.body?.append(input);
+  } else {
+    input.accept = ImageUploadValidator.acceptAttribute;
   }
 
+  input.value = '';
   input.onchange = (web.Event event) {
-    readSelectedFile(inputId, callback);
+    readSelectedFile(inputId, callback, onError: onError);
   }.toJS;
 
   input.click();

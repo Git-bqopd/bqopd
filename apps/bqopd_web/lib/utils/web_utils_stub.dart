@@ -41,11 +41,19 @@ void copyToClipboard(String text) {
   // No-op on the server
 }
 
-void readSelectedFile(String inputId, void Function(String base64, String fileName, String objectUrl) callback) {
+void readSelectedFile(
+  String inputId,
+  void Function(String base64, String fileName, String objectUrl) callback, {
+  void Function(String errorMessage)? onError,
+}) {
   // No-op on the server
 }
 
-void triggerFilePicker(String inputId, void Function(String base64, String fileName, String objectUrl) callback) {
+void triggerFilePicker(
+  String inputId,
+  void Function(String base64, String fileName, String objectUrl) callback, {
+  void Function(String errorMessage)? onError,
+}) {
   // No-op on the server
 }
 

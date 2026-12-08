@@ -53,6 +53,7 @@ export 'src/interfaces/i_view_service.dart';
 export 'src/utils/con_week.dart';
 export 'src/utils/handle_validator.dart';
 export 'src/utils/html_sanitizer.dart';
+export 'src/utils/image_upload_validator.dart';
 export 'src/utils/shortcode_generator.dart';
 export 'src/utils/text_html_renderer.dart';
 

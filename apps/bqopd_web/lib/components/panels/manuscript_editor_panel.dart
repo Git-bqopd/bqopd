@@ -888,7 +888,9 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
   void _triggerUploadAssetToPool() {
     if (_isUploadingAsset || _isRenderingPages) return;
 
-    triggerFilePicker(_uploadPickerId, (base64, fileName, objectUrl) async {
+    triggerFilePicker(
+      _uploadPickerId,
+      (base64, fileName, objectUrl) async {
       if (!mounted) return;
       setState(() {
         _isUploadingAsset = true;
@@ -906,10 +908,12 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
         if (uid == null) throw Exception('Session authentication required.');
 
         final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        final String resolvedMime = ImageUploadValidator.resolveMimeType(fileName: fileName);
+        final String uploadMime = resolvedMime.isNotEmpty ? resolvedMime : 'image/jpeg';
         final String path =
             'uploads/$uid/folio_assets/${component.fanzineId}/${nowMs}_$fileName';
         final bytes = base64Decode(base64);
-        final downloadUrl = await stUpload(path, bytes, 'image/jpeg');
+        final downloadUrl = await stUpload(path, bytes, uploadMime);
         final String imageId = 'img_$nowMs';
 
         final String? email = createAuthRepository().currentUser?.email;
@@ -983,7 +987,17 @@ class _UnifiedManuscriptEditorState extends State<_UnifiedManuscriptEditor> {
           });
         }
       }
-    });
+      },
+      onError: (err) {
+        if (mounted) {
+          setState(() {
+            _statusMessage = err;
+            _isError = true;
+          });
+          _resetStatusTimer();
+        }
+      },
+    );
   }
 
   List<String> _extractManualEntities(String text) {

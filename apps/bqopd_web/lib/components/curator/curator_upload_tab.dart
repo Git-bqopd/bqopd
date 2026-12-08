@@ -41,6 +41,7 @@ class _CuratorUploadTabState extends State<CuratorUploadTab> {
   bool _showOrphanModal = false;
   bool _showManuscriptEditor = false;
   bool _isGcsUploading = false;
+  String? _uploadError;
 
   // Shortcode import states
   String _shortcodeInput = '';
@@ -216,22 +217,28 @@ class _CuratorUploadTabState extends State<CuratorUploadTab> {
   }
 
   void _triggerUpload() {
-    triggerFilePicker('curator-folio-uploader-native-picker', (base64, fileName, objectUrl) async {
-      setState(() {
-        _isGcsUploading = true;
-      });
-      try {
-        final dims = await getImageDimensions(objectUrl);
-        final width = dims['width'] ?? 0;
-        final height = dims['height'] ?? 0;
-        final double ratio = (width > 0 && height > 0) ? width / height : 0.625;
-        final bool is5x8 = (ratio >= 0.58 && ratio <= 0.67);
-        final uid = getCurrentUserId();
-        if (uid == null) throw Exception("Session authentication required.");
+    setState(() => _uploadError = null);
+    triggerFilePicker(
+      'curator-folio-uploader-native-picker',
+      (base64, fileName, objectUrl) async {
+        setState(() {
+          _isGcsUploading = true;
+          _uploadError = null;
+        });
+        try {
+          final dims = await getImageDimensions(objectUrl);
+          final width = dims['width'] ?? 0;
+          final height = dims['height'] ?? 0;
+          final double ratio = (width > 0 && height > 0) ? width / height : 0.625;
+          final bool is5x8 = (ratio >= 0.58 && ratio <= 0.67);
+          final uid = getCurrentUserId();
+          if (uid == null) throw Exception("Session authentication required.");
 
-        final String path = 'uploads/$uid/folio_assets/${component.fanzine.id}/${DateTime.now().millisecondsSinceEpoch}_$fileName';
-        final bytes = base64Decode(base64);
-        final downloadUrl = await stUpload(path, bytes, 'image/jpeg');
+          final String resolvedMime = ImageUploadValidator.resolveMimeType(fileName: fileName);
+          final String uploadMime = resolvedMime.isNotEmpty ? resolvedMime : 'image/jpeg';
+          final String path = 'uploads/$uid/folio_assets/${component.fanzine.id}/${DateTime.now().millisecondsSinceEpoch}_$fileName';
+          final bytes = base64Decode(base64);
+          final downloadUrl = await stUpload(path, bytes, uploadMime);
         final imageId = 'img_${DateTime.now().millisecondsSinceEpoch}';
 
         final String? email = createAuthRepository().currentUser?.email;
@@ -278,6 +285,11 @@ class _CuratorUploadTabState extends State<CuratorUploadTab> {
         }
       } catch (e) {
         print("Failed direct folio asset upload: $e");
+        if (mounted) {
+          setState(() {
+            _uploadError = e.toString().replaceFirst('Exception: ', '').trim();
+          });
+        }
         component.bloc.add(LoadFanzineRequested(component.fanzine.id));
       } finally {
         if (mounted) {
@@ -286,7 +298,13 @@ class _CuratorUploadTabState extends State<CuratorUploadTab> {
           });
         }
       }
-    });
+      },
+      onError: (err) {
+        if (mounted) {
+          setState(() => _uploadError = err);
+        }
+      },
+    );
   }
 
   Future<void> _addSelectedOrphans(List<Map<String, dynamic>> selected) async {
@@ -604,6 +622,14 @@ Start typing directly inside the text editor panel below to generate columns of 
               ),
             ]
         ),
+        if (_uploadError != null)
+          p(
+            [Component.text(_uploadError!)],
+            attributes: const {
+              'style':
+                  'color: #dc2626; font-size: 11px; font-weight: bold; text-align: center; margin: 0 0 10px 0;'
+            },
+          ),
         if (_showManuscriptEditor)
           div(
             [

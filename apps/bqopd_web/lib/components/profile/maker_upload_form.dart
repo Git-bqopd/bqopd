@@ -43,6 +43,7 @@ class _MakerUploadFormState extends State<MakerUploadForm> {
   // Temporary local storage references for selected files
   String? _selectedFileName;
   String? _selectedObjectUrl;
+  String? _selectionError;
   int _imageWidth = 0;
   int _imageHeight = 0;
 
@@ -77,28 +78,41 @@ class _MakerUploadFormState extends State<MakerUploadForm> {
   }
 
   void _triggerFileSelection() {
-    triggerFilePicker('single-asset-maker-picker', (base64, fileName, objectUrl) async {
-      try {
-        final dims = await getImageDimensions(objectUrl);
-        final Uint8List bytes = base64Decode(base64);
-        if (mounted) {
-          setState(() {
-            _selectedFileName = fileName;
-            _selectedObjectUrl = objectUrl;
-            _imageWidth = dims['width'] ?? 0;
-            _imageHeight = dims['height'] ?? 0;
-            // Default title to file name if empty
-            if (_title.isEmpty) {
-              _title = fileName.split('.').first;
-            }
-          });
-          // Dispatches selection directly to the core UploadBloc
-          _uploadBloc.add(ImagePicked(bytes, fileName));
+    setState(() => _selectionError = null);
+    triggerFilePicker(
+      'single-asset-maker-picker',
+      (base64, fileName, objectUrl) async {
+        try {
+          final dims = await getImageDimensions(objectUrl);
+          final Uint8List bytes = base64Decode(base64);
+          if (mounted) {
+            setState(() {
+              _selectedFileName = fileName;
+              _selectedObjectUrl = objectUrl;
+              _selectionError = null;
+              _imageWidth = dims['width'] ?? 0;
+              _imageHeight = dims['height'] ?? 0;
+              // Default title to file name if empty
+              if (_title.isEmpty) {
+                _title = fileName.split('.').first;
+              }
+            });
+            // Dispatches selection directly to the core UploadBloc
+            _uploadBloc.add(ImagePicked(bytes, fileName));
+          }
+        } catch (e) {
+          print("Error analyzing file parameters: $e");
+          if (mounted) {
+            setState(() => _selectionError = 'Could not load selected image.');
+          }
         }
-      } catch (e) {
-        print("Error analyzing file parameters: $e");
-      }
-    });
+      },
+      onError: (err) {
+        if (mounted) {
+          setState(() => _selectionError = err);
+        }
+      },
+    );
   }
 
   void _addCreator() {
@@ -341,8 +355,11 @@ class _MakerUploadFormState extends State<MakerUploadForm> {
               attributes: const {'style': 'margin-bottom: 24px;'},
             ),
             // 3. Status and Trigger Area
-            if (errorMessage != null)
-              p([Component.text(errorMessage)], attributes: const {'style': 'font-size: 12px; color: #ef4444; font-weight: bold; margin-bottom: 12px;'}),
+            if (_selectionError != null || errorMessage != null)
+              p(
+                [Component.text(_selectionError ?? errorMessage!)],
+                attributes: const {'style': 'font-size: 12px; color: #ef4444; font-weight: bold; margin-bottom: 12px;'},
+              ),
             if (isUploading)
               div(
                 [

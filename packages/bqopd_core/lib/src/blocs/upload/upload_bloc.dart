@@ -5,6 +5,7 @@ import 'package:image/image.dart' as img;
 
 // Use interface instead of concrete repository
 import '../../interfaces/upload_repository_interface.dart';
+import '../../utils/image_upload_validator.dart';
 
 abstract class UploadEvent extends Equatable {
   @override
@@ -122,8 +123,18 @@ class UploadBloc extends Bloc<UploadEvent, UploadState> {
     emit(state.copyWith(status: UploadStatus.submitting));
 
     try {
-      final String path = 'uploads/${event.userId}/${DateTime.now().millisecondsSinceEpoch}_${state.fileName}';
-      final url = await _repository.uploadBytes(state.imageBytes!, path, 'image/jpeg');
+      final String resolvedMime = ImageUploadValidator.resolveMimeType(
+        fileName: state.fileName ?? '',
+      );
+      final String uploadMime =
+          resolvedMime.isNotEmpty ? resolvedMime : 'image/jpeg';
+      final String path =
+          'uploads/${event.userId}/${DateTime.now().millisecondsSinceEpoch}_${state.fileName}';
+      final url = await _repository.uploadBytes(
+        state.imageBytes!,
+        path,
+        uploadMime,
+      );
 
       final decodedImage = img.decodeImage(state.imageBytes!);
       final int width = decodedImage?.width ?? 0;

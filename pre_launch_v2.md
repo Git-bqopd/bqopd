@@ -169,7 +169,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 ---
 
-### [ ] Step 7 — Validate Image Uploads Client-Side & Strip EXIF/GPS Metadata
+### [x] Step 7 — Validate Image Uploads Client-Side & Strip EXIF/GPS Metadata
 - **Dependency:** Independent
 - **Where:**
   - `apps/bqopd_web/lib/utils/web_utils_web.dart` (`triggerFilePicker`, `readSelectedFile`)
