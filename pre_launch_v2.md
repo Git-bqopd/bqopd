@@ -250,7 +250,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 - **Where:** `apps/bqopd_web/web/robots.txt`, `apps/bqopd_web/lib/pages/sitemap_page.dart`, `apps/bqopd_web/lib/utils/server_firestore_client.dart`, Firebase Hosting Console
 - **What to do:**
   1. [x] Serve a `/sitemap.xml` endpoint listing `/` plus live public fanzines and public user profiles (cached via `Cache-Control: public, max-age=3600, s-maxage=3600`) and add `Sitemap: https://bqopd.com/sitemap.xml` to `apps/bqopd_web/web/robots.txt`.
-  2. [ ] Verify in Firebase Hosting Console that `www.bqopd.com` 301-redirects cleanly to `https://bqopd.com` so search engines don't split indexing across hostnames *(checked via HEAD request: `www.bqopd.com` currently fails DNS lookup and needs a custom domain redirect entry in Firebase Hosting + DNS)*.
+  2. [ ] Verify in Firebase Hosting Console that `www.bqopd.com` 301-redirects cleanly to `https://bqopd.com` so search engines don't split indexing across hostnames *(verified via Firebase Hosting API on `bqopd2026`: only `bqopd.com` is registered (`199.36.158.100`, `DOMAIN_ACTIVE`); add `www.bqopd.com` as a custom redirecting domain in Firebase Hosting Console + DNS)*.
 
 ---
 
@@ -294,11 +294,12 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 - **What to do:** When running on Cloud Run, fetch and cache an OAuth Bearer token from the GCP Metadata Server (`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token` with header `Metadata-Flavor: Google`) and send `Authorization: Bearer <token>` on Firestore REST requests (falling back to `?key=apiKey` on localhost/emulators), keeping SSR defense-in-depth `isLive`/`published` checks intact.
 
 ##### [ ] Carry-Over 3B — Enable App Check Enforcement on Firestore, Storage & Cloud Functions
-- **Dependency:** **Depends on Carry-Over 3A** *(and >99% verified traffic in Firebase Console → App Check)*
-- **Where:** Firebase Console + `functions/main.py` (`enforce_app_check=True` on `@https_fn.on_call`)
+- **Dependency:** **Depends on Carry-Over 3A** *(deploy Cloud Run with `ServerFirestoreClient` OAuth first, and verify >99% verified traffic in Firebase Console → App Check)*
+- **Where:** Firebase Console + `functions/main.py` (`enforce_app_check=True`)
 - **What to do:**
-  1. Enable App Check enforcement for Cloud Firestore, Cloud Storage, and Cloud Functions.
-  2. Confirm SSR (`https://bqopd.com/` and `https://bqopd.com/<shortcode>`) and incognito browser sessions continue loading with zero errors.
+  1. [x] Set `enforce_app_check=True` in `functions/main.py` `set_global_options` (enforced on all `@https_fn.on_call` functions once deployed).
+  2. [ ] Enable App Check enforcement for Cloud Firestore, Cloud Storage, and Cloud Functions in Firebase Console (after deploying Carry-Over 3A to Cloud Run and confirming `bqopd_flutter` status if mobile is active).
+  3. [ ] Confirm SSR (`https://bqopd.com/` and `https://bqopd.com/<shortcode>`) and incognito browser sessions continue loading with zero errors.
 
 #### [ ] Carry-Over 4 — Final Production Deploy, End-to-End Rehearsal & Smoke Test *(from v1 Step 23)*
 - **Dependency:** Independent *(run last right before inviting real users)*

@@ -35,8 +35,8 @@ from firebase_functions.params import SecretParam
 from PIL import Image, ImageDraw, ImageFont
 import qrcode
 
-# Keep max instances controlled to prevent unexpected compute costs
-set_global_options(max_instances=10)
+# Keep max instances controlled and enforce Firebase App Check across callables
+set_global_options(max_instances=10, enforce_app_check=True)
 
 # Secret parameter for Google Maps API key (managed via Secret Manager)
 MAPS_API_KEY = SecretParam("MAPS_API_KEY")

@@ -54,6 +54,18 @@ class CloudFunctionAuthGuardsTest(unittest.TestCase):
   def test_check_server_fonts_removed(self):
     self.assertFalse(hasattr(functions_main, "check_server_fonts"))
 
+  def test_global_app_check_enforced_and_rejects_missing_token(self):
+    import flask
+    from firebase_functions import options as ff_options
+    self.assertTrue(ff_options._GLOBAL_OPTIONS.enforce_app_check)
+    app = flask.Flask(__name__)
+    with app.test_request_context(
+        method="POST",
+        json={"data": {"address": "New York, NY"}},
+    ):
+      resp = functions_main.geocode_address(flask.request)
+      self.assertEqual(resp.status_code, 401)
+
   def test_unauthenticated_rejected_across_all_callables(self):
     callables = [
         (functions_main.geocode_address, {"address": "New York, NY"}),
