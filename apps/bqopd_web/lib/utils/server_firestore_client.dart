@@ -78,6 +78,123 @@ class ServerFirestoreClient {
     return '?${Uri(queryParameters: params).query}';
   }
 
+  static const String _metadataTokenUrl =
+      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token';
+
+  static String? _cachedOAuthToken;
+  static DateTime? _cachedOAuthExpiry;
+  static Future<String?>? _inFlightOAuthFetch;
+  static DateTime Function() _clock = DateTime.now;
+
+  static void resetAuthTokenCacheForTesting({DateTime Function()? clock}) {
+    _cachedOAuthToken = null;
+    _cachedOAuthExpiry = null;
+    _inFlightOAuthFetch = null;
+    _clock = clock ?? DateTime.now;
+  }
+
+  static bool isCloudRunEnvironment({String? Function(String name)? envLookup}) {
+    final lookup = envLookup ?? getServerEnvVar;
+    final emulatorHost = lookup('FIRESTORE_EMULATOR_HOST');
+    if (emulatorHost != null && emulatorHost.isNotEmpty) return false;
+    if ((lookup('USE_GCP_METADATA_AUTH') ?? '').toLowerCase() == 'true') {
+      return true;
+    }
+    final kService = lookup('K_SERVICE');
+    return kService != null && kService.isNotEmpty;
+  }
+
+  /// Resolves an OAuth Bearer token via the GCE Metadata Server when running on
+  /// Cloud Run (with 60s expiry margin and concurrent refresh coalescing), or
+  /// returns `null` on localhost/emulators so `?key=apiKey` fallback is used.
+  static Future<String?> resolveServiceAccountToken({
+    String? Function(String name)? envLookup,
+    http.Client? client,
+  }) async {
+    final lookup = envLookup ?? getServerEnvVar;
+    final explicitToken = lookup('GOOGLE_ACCESS_TOKEN');
+    if (explicitToken != null && explicitToken.isNotEmpty) {
+      return explicitToken;
+    }
+    if (!isCloudRunEnvironment(envLookup: lookup)) {
+      return null;
+    }
+
+    final now = _clock().toUtc();
+    if (_cachedOAuthToken != null &&
+        _cachedOAuthExpiry != null &&
+        now.isBefore(_cachedOAuthExpiry!)) {
+      return _cachedOAuthToken;
+    }
+
+    if (_inFlightOAuthFetch != null) {
+      return _inFlightOAuthFetch!;
+    }
+
+    final httpClient = client ?? _sharedClient;
+    final future = () async {
+      try {
+        final response = await httpClient
+            .get(
+              Uri.parse(_metadataTokenUrl),
+              headers: const {'Metadata-Flavor': 'Google'},
+            )
+            .timeout(const Duration(seconds: 2));
+        if (response.statusCode == 200) {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) {
+            final token = decoded['access_token']?.toString().trim() ?? '';
+            final expiresIn = (decoded['expires_in'] as num?)?.toInt() ?? 3600;
+            if (token.isNotEmpty) {
+              final ttlSeconds = expiresIn > 70 ? expiresIn - 60 : 10;
+              _cachedOAuthToken = token;
+              _cachedOAuthExpiry =
+                  _clock().toUtc().add(Duration(seconds: ttlSeconds));
+              return token;
+            }
+          }
+        } else {
+          print(
+              '[SSR AUTH] Metadata token fetch failed: HTTP ${response.statusCode}');
+        }
+      } catch (e) {
+        print('[SSR AUTH] Metadata token fetch exception: $e');
+      } finally {
+        _inFlightOAuthFetch = null;
+      }
+      return null;
+    }();
+
+    _inFlightOAuthFetch = future;
+    return future;
+  }
+
+  static Future<({String query, Map<String, String> headers})>
+      _prepareRestRequest({
+    Map<String, String>? extraParams,
+    String? contentType,
+    String? Function(String name)? envLookup,
+    http.Client? client,
+  }) async {
+    final bearer = await resolveServiceAccountToken(
+      envLookup: envLookup,
+      client: client,
+    );
+    final headers = <String, String>{
+      if (contentType != null) 'Content-Type': contentType,
+      if (bearer != null && bearer.isNotEmpty) 'Authorization': 'Bearer $bearer',
+    };
+    final String query;
+    if (bearer != null && bearer.isNotEmpty) {
+      query = (extraParams != null && extraParams.isNotEmpty)
+          ? '?${Uri(queryParameters: extraParams).query}'
+          : '';
+    } else {
+      query = _getQueryString(extraParams: extraParams);
+    }
+    return (query: query, headers: headers);
+  }
+
   static String? parseDateString(dynamic val) {
     if (val == null) return null;
     if (val is String) {
@@ -206,12 +323,19 @@ class ServerFirestoreClient {
   static Future<Map<String, dynamic>?> getDocument(
     String path, {
     http.Client? client,
+    String? Function(String name)? envLookup,
   }) async {
     final stopwatch = Stopwatch()..start();
     final httpClient = client ?? _sharedClient;
     try {
-      final url = Uri.parse('$baseUrl/$path${_getQueryString()}');
-      final response = await httpClient.get(url).timeout(requestTimeout);
+      final authReq = await _prepareRestRequest(
+        client: httpClient,
+        envLookup: envLookup,
+      );
+      final url = Uri.parse('$baseUrl/$path${authReq.query}');
+      final response = await httpClient
+          .get(url, headers: authReq.headers)
+          .timeout(requestTimeout);
       stopwatch.stop();
       _logVerbose(
           '[REST CLIENT] GET /$path - Status: ${response.statusCode} (${stopwatch.elapsedMilliseconds}ms)');
@@ -239,6 +363,7 @@ class ServerFirestoreClient {
     int pageSize = 300,
     int maxPages = 10,
     http.Client? client,
+    String? Function(String name)? envLookup,
   }) async {
     final stopwatch = Stopwatch()..start();
     final httpClient = client ?? _sharedClient;
@@ -252,9 +377,15 @@ class ServerFirestoreClient {
           if (nextPageToken != null && nextPageToken.isNotEmpty)
             'pageToken': nextPageToken,
         };
-        final url = Uri.parse(
-            '$baseUrl/$path${_getQueryString(extraParams: extraParams)}');
-        final response = await httpClient.get(url).timeout(requestTimeout);
+        final authReq = await _prepareRestRequest(
+          extraParams: extraParams,
+          client: httpClient,
+          envLookup: envLookup,
+        );
+        final url = Uri.parse('$baseUrl/$path${authReq.query}');
+        final response = await httpClient
+            .get(url, headers: authReq.headers)
+            .timeout(requestTimeout);
 
         if (response.statusCode == 200) {
           final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -305,11 +436,17 @@ class ServerFirestoreClient {
     List<String>? selectFields,
     int limit = 1,
     http.Client? client,
+    String? Function(String name)? envLookup,
   }) async {
     final stopwatch = Stopwatch()..start();
     final httpClient = client ?? _sharedClient;
     try {
-      final url = Uri.parse('$baseUrl:runQuery${_getQueryString()}');
+      final authReq = await _prepareRestRequest(
+        contentType: 'application/json',
+        client: httpClient,
+        envLookup: envLookup,
+      );
+      final url = Uri.parse('$baseUrl:runQuery${authReq.query}');
       final Map<String, dynamic> primaryFilter = {
         'fieldFilter': {
           'field': {'fieldPath': fieldPath},
@@ -355,7 +492,7 @@ class ServerFirestoreClient {
       final response = await httpClient
           .post(
             url,
-            headers: {'Content-Type': 'application/json'},
+            headers: authReq.headers,
             body: jsonEncode(body),
           )
           .timeout(requestTimeout);
@@ -393,10 +530,16 @@ class ServerFirestoreClient {
     List<String>? selectFields,
     int limit = 1000,
     http.Client? client,
+    String? Function(String name)? envLookup,
   }) async {
     final httpClient = client ?? _sharedClient;
     try {
-      final url = Uri.parse('$baseUrl:runQuery${_getQueryString()}');
+      final authReq = await _prepareRestRequest(
+        contentType: 'application/json',
+        client: httpClient,
+        envLookup: envLookup,
+      );
+      final url = Uri.parse('$baseUrl:runQuery${authReq.query}');
       final structuredQuery = <String, dynamic>{
         'from': [
           {'collectionId': collectionId}
@@ -412,7 +555,7 @@ class ServerFirestoreClient {
       final response = await httpClient
           .post(
             url,
-            headers: {'Content-Type': 'application/json'},
+            headers: authReq.headers,
             body: jsonEncode({'structuredQuery': structuredQuery}),
           )
           .timeout(requestTimeout);

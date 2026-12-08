@@ -444,4 +444,73 @@ void main() {
       expect(xml, isNot(contains('https://bqopd.com/@admin')));
     });
   });
+
+  group('ServerFirestoreClient Cloud Run Metadata OAuth (Carry-Over 3A)', () {
+    tearDown(() {
+      ServerFirestoreClient.resetAuthTokenCacheForTesting();
+    });
+
+    test('fetches, caches, and refreshes Metadata Server OAuth token on Cloud Run', () async {
+      DateTime fakeNow = DateTime.utc(2026, 12, 1, 12, 0, 0);
+      ServerFirestoreClient.resetAuthTokenCacheForTesting(clock: () => fakeNow);
+
+      int metadataCalls = 0;
+      String? capturedAuthHeader;
+      Uri? capturedDocUri;
+
+      final client = MockClient((request) async {
+        if (request.url.host == 'metadata.google.internal') {
+          metadataCalls++;
+          expect(request.headers['Metadata-Flavor'], equals('Google'));
+          return http.Response(
+            jsonEncode({'access_token': 'gcp_oauth_tok_$metadataCalls', 'expires_in': 300}),
+            200,
+          );
+        }
+        capturedAuthHeader = request.headers['Authorization'];
+        capturedDocUri = request.url;
+        return http.Response(
+          jsonEncode({
+            'name': 'projects/bqopd-9ce06/databases/(default)/documents/fanzines/fz_1',
+            'fields': {'title': {'stringValue': 'Live Zine'}, 'isLive': {'booleanValue': true}},
+          }),
+          200,
+        );
+      });
+
+      String? cloudRunEnv(String k) => k == 'K_SERVICE' ? 'bqopd-web' : null;
+
+      // 1st call fetches token and sends Bearer auth without ?key=
+      final doc1 = await ServerFirestoreClient.getDocument('fanzines/fz_1', client: client, envLookup: cloudRunEnv);
+      expect(doc1?['title'], equals('Live Zine'));
+      expect(metadataCalls, equals(1));
+      expect(capturedAuthHeader, equals('Bearer gcp_oauth_tok_1'));
+      expect(capturedDocUri?.queryParameters.containsKey('key'), isFalse);
+
+      // 2nd call within TTL reuses cached token
+      fakeNow = fakeNow.add(const Duration(seconds: 120));
+      await ServerFirestoreClient.getDocument('fanzines/fz_1', client: client, envLookup: cloudRunEnv);
+      expect(metadataCalls, equals(1));
+      expect(capturedAuthHeader, equals('Bearer gcp_oauth_tok_1'));
+
+      // Call after (300 - 60)s expiry margin refreshes token
+      fakeNow = fakeNow.add(const Duration(seconds: 150));
+      await ServerFirestoreClient.getDocument('fanzines/fz_1', client: client, envLookup: cloudRunEnv);
+      expect(metadataCalls, equals(2));
+      expect(capturedAuthHeader, equals('Bearer gcp_oauth_tok_2'));
+    });
+
+    test('skips metadata OAuth when running against FIRESTORE_EMULATOR_HOST', () async {
+      expect(
+        ServerFirestoreClient.isCloudRunEnvironment(
+          envLookup: (k) => switch (k) {
+            'K_SERVICE' => 'bqopd-web',
+            'FIRESTORE_EMULATOR_HOST' => '127.0.0.1:8088',
+            _ => null,
+          },
+        ),
+        isFalse,
+      );
+    });
+  });
 }

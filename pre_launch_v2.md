@@ -287,7 +287,7 @@ A follow-up, codebase-verified checklist of remaining issues, bugs, security tig
 
 #### Carry-Over 3 — Enforce Firebase App Check on Backends *(2-Step Chain — from v1 Step 9B + SSR Prerequisite)*
 
-##### [ ] Carry-Over 3A — Authenticate `ServerFirestoreClient` via Cloud Run Service Account OAuth
+##### [x] Carry-Over 3A — Authenticate `ServerFirestoreClient` via Cloud Run Service Account OAuth
 - **Dependency:** None *(**must land and deploy before Carry-Over 3B**)*
 - **Where:** `apps/bqopd_web/lib/utils/server_firestore_client.dart`, `apps/bqopd_web/lib/utils/server_env*.dart`
 - **Why this is required first:** `ServerFirestoreClient` currently calls the Firestore REST API using only `?key=apiKey`. Enforcing App Check on Firestore rejects unauthenticated API-key requests, which will immediately break SSR on `bqopd.com`.
