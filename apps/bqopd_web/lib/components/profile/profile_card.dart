@@ -406,12 +406,14 @@ class _ProfileCardState extends State<ProfileCard> {
           },
         ),
         if (_socialSubTabIndex == 0) ...[
-          _buildSocialLinkButton("X / Twitter", component.profile.xHandle, "https://x.com/"),
-          _buildSocialLinkButton("Instagram", component.profile.instagramHandle, "https://instagram.com/"),
-          _buildSocialLinkButton("GitHub", component.profile.githubHandle, "https://github.com/"),
-          if ((component.profile.xHandle ?? '').isEmpty &&
-              (component.profile.instagramHandle ?? '').isEmpty &&
-              (component.profile.githubHandle ?? '').isEmpty)
+          _buildSocialLinkButton("X / Twitter", component.profile.publicXHandle, "https://x.com/"),
+          _buildSocialLinkButton("Instagram", component.profile.publicInstagramHandle, "https://instagram.com/"),
+          _buildSocialLinkButton("GitHub", component.profile.publicGithubHandle, "https://github.com/"),
+          _buildWikipediaLinkButton(
+            component.profile.publicWikipediaTitle,
+            component.profile.publicWikipediaUrl,
+          ),
+          if (!component.profile.hasAnyPublicSocial)
             div(
               [
                 span(
@@ -519,7 +521,32 @@ class _ProfileCardState extends State<ProfileCard> {
       ],
       href: '$baseUrl$handle',
       classes: 'social-link-button',
-      attributes: const {'target': '_blank'},
+      attributes: const {'target': '_blank', 'rel': 'noopener noreferrer'},
+    );
+  }
+
+  Component _buildWikipediaLinkButton(String? title, String? url) {
+    if (url == null || url.trim().isEmpty) return div([]);
+    final String displayLabel =
+        (title != null && title.trim().isNotEmpty) ? title.trim() : url;
+    return a(
+      [
+        span(
+          [Component.text('public')],
+          classes: 'material-symbols-outlined text-gray-500',
+          attributes: const {'style': 'font-size: 16px;'},
+        ),
+        span(
+          [Component.text('Wikipedia: ')],
+          attributes: const {
+            'style': 'font-size: 11px; font-weight: bold; color: black; margin-left: 8px;'
+          },
+        ),
+        span([Component.text(displayLabel)], classes: 'handle-text')
+      ],
+      href: url,
+      classes: 'social-link-button',
+      attributes: const {'target': '_blank', 'rel': 'noopener noreferrer'},
     );
   }
 

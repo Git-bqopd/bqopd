@@ -81,6 +81,13 @@ function isValidOptionalString(data, field, maxLen) {
          (data[field] is string && data[field].size() <= maxLen);
 }
 
+// Validate optional boolean field (null/absent allowed; when present must be bool)
+function isValidOptionalBool(data, field) {
+  return !(field in data) ||
+         data[field] == null ||
+         data[field] is bool;
+}
+
 // ===========================================================================
 // Users — Private Account System Data (Mailing Address, Email)
 // STRICT PRIVACY: User own-UID ONLY. No staff member (even Admin) can read
@@ -96,7 +103,16 @@ match /Users/{userDocId} {
            isValidOptionalString(data, 'city', 120) &&
            isValidOptionalString(data, 'state', 100) &&
            isValidOptionalString(data, 'zipCode', 40) &&
-           isValidOptionalString(data, 'country', 100);
+           isValidOptionalString(data, 'country', 100) &&
+           isValidOptionalString(data, 'xHandle', 100) &&
+           isValidOptionalString(data, 'instagramHandle', 100) &&
+           isValidOptionalString(data, 'githubHandle', 100) &&
+           isValidOptionalString(data, 'wikipediaTitle', 200) &&
+           isValidOptionalString(data, 'wikipediaUrl', 2048) &&
+           isValidOptionalBool(data, 'xHandleHidden') &&
+           isValidOptionalBool(data, 'instagramHandleHidden') &&
+           isValidOptionalBool(data, 'githubHandleHidden') &&
+           isValidOptionalBool(data, 'wikipediaHidden');
   }
 
   allow read: if isSignedIn() && request.auth.uid == userDocId;
@@ -125,7 +141,13 @@ match /profiles/{profileId} {
            isValidOptionalString(data, 'location', 200) &&
            isValidOptionalString(data, 'xHandle', 100) &&
            isValidOptionalString(data, 'instagramHandle', 100) &&
-           isValidOptionalString(data, 'githubHandle', 100);
+           isValidOptionalString(data, 'githubHandle', 100) &&
+           isValidOptionalString(data, 'wikipediaTitle', 200) &&
+           isValidOptionalString(data, 'wikipediaUrl', 2048) &&
+           isValidOptionalBool(data, 'xHandleHidden') &&
+           isValidOptionalBool(data, 'instagramHandleHidden') &&
+           isValidOptionalBool(data, 'githubHandleHidden') &&
+           isValidOptionalBool(data, 'wikipediaHidden');
   }
 
   function isValidManagedProfileCreate(data) {

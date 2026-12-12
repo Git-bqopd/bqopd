@@ -7,6 +7,25 @@ DateTime? _parseDate(dynamic value) {
   return null;
 }
 
+/// Normalizes and validates an external HTTP/HTTPS URL.
+/// Returns `''` if empty or if the scheme/host is unsafe or invalid (e.g. `javascript:`).
+String normalizeExternalSocialUrl(String? raw) {
+  final trimmed = (raw ?? '').trim();
+  if (trimmed.isEmpty || RegExp(r'\s').hasMatch(trimmed)) return '';
+  final hasSchemePrefix = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:').hasMatch(trimmed);
+  final candidate = hasSchemePrefix ? trimmed : 'https://$trimmed';
+  final uri = Uri.tryParse(candidate);
+  if (uri == null) return '';
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.trim();
+  if ((scheme != 'http' && scheme != 'https') ||
+      host.isEmpty ||
+      !host.contains('.')) {
+    return '';
+  }
+  return uri.toString();
+}
+
 /// Ordered keys for the seven days of the week used in business schedules.
 const List<String> kBusinessDaysOfWeek = [
   'monday',
@@ -135,12 +154,54 @@ class UserProfile {
   final String addressVisibility;
 
   final String? xHandle;
+  final bool xHandleHidden;
   final String? instagramHandle;
+  final bool instagramHandleHidden;
   final String? githubHandle;
+  final bool githubHandleHidden;
+  final String? wikipediaTitle;
+  final String? wikipediaUrl;
+  final bool wikipediaHidden;
 
   final DateTime? updatedAt;
 
   bool get isBusiness => profileType == 'business';
+
+  String? get publicXHandle {
+    if (xHandleHidden) return null;
+    final val = (xHandle ?? '').trim();
+    return val.isEmpty ? null : val;
+  }
+
+  String? get publicInstagramHandle {
+    if (instagramHandleHidden) return null;
+    final val = (instagramHandle ?? '').trim();
+    return val.isEmpty ? null : val;
+  }
+
+  String? get publicGithubHandle {
+    if (githubHandleHidden) return null;
+    final val = (githubHandle ?? '').trim();
+    return val.isEmpty ? null : val;
+  }
+
+  String? get publicWikipediaUrl {
+    if (wikipediaHidden) return null;
+    final normalized = normalizeExternalSocialUrl(wikipediaUrl);
+    return normalized.isEmpty ? null : normalized;
+  }
+
+  String? get publicWikipediaTitle {
+    if (wikipediaHidden) return null;
+    final val = (wikipediaTitle ?? '').trim();
+    return val.isEmpty ? null : val;
+  }
+
+  bool get hasAnyPublicSocial =>
+      publicXHandle != null ||
+      publicInstagramHandle != null ||
+      publicGithubHandle != null ||
+      publicWikipediaUrl != null;
 
   /// Formats the profile's public mailing address into a single comma-separated string.
   String get formattedPublicAddress {
@@ -187,8 +248,14 @@ class UserProfile {
     this.location = '',
     this.addressVisibility = 'private',
     this.xHandle,
+    this.xHandleHidden = false,
     this.instagramHandle,
+    this.instagramHandleHidden = false,
     this.githubHandle,
+    this.githubHandleHidden = false,
+    this.wikipediaTitle,
+    this.wikipediaUrl,
+    this.wikipediaHidden = false,
     this.updatedAt,
   });
 
@@ -222,8 +289,14 @@ class UserProfile {
       location: (data['location'] ?? '').toString(),
       addressVisibility: (data['addressVisibility'] ?? 'private').toString(),
       xHandle: data['xHandle'],
+      xHandleHidden: data['xHandleHidden'] == true,
       instagramHandle: data['instagramHandle'],
+      instagramHandleHidden: data['instagramHandleHidden'] == true,
       githubHandle: data['githubHandle'],
+      githubHandleHidden: data['githubHandleHidden'] == true,
+      wikipediaTitle: data['wikipediaTitle']?.toString(),
+      wikipediaUrl: data['wikipediaUrl']?.toString(),
+      wikipediaHidden: data['wikipediaHidden'] == true,
       updatedAt: _parseDate(data['updatedAt']),
     );
   }
@@ -254,8 +327,14 @@ class UserProfile {
       'location': location,
       'addressVisibility': addressVisibility,
       'xHandle': xHandle,
+      'xHandleHidden': xHandleHidden,
       'instagramHandle': instagramHandle,
+      'instagramHandleHidden': instagramHandleHidden,
       'githubHandle': githubHandle,
+      'githubHandleHidden': githubHandleHidden,
+      'wikipediaTitle': wikipediaTitle,
+      'wikipediaUrl': wikipediaUrl,
+      'wikipediaHidden': wikipediaHidden,
       'updatedAt': DateTime.now(),
     };
   }

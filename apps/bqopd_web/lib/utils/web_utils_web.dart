@@ -1251,4 +1251,23 @@ void Function()? listenEscapeKey(void Function() onEscape) {
   }
 }
 
+/// Attaches a listener for `bqopd:email-verified` events dispatched when
+/// background tab focus/visibility reload detects email verification completion.
+void Function()? listenEmailVerifiedEvent(void Function() onVerified) {
+  try {
+    late final JSFunction listener;
+    listener = ((web.Event _) {
+      onVerified();
+    }).toJS;
+    web.window.addEventListener('bqopd:email-verified', listener);
+    return () {
+      try {
+        web.window.removeEventListener('bqopd:email-verified', listener);
+      } catch (_) {}
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 

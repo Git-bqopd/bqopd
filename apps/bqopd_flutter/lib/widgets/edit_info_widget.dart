@@ -31,6 +31,14 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
   final TextEditingController xHandleController = TextEditingController();
   final TextEditingController instagramHandleController = TextEditingController();
   final TextEditingController githubHandleController = TextEditingController();
+  final TextEditingController wikipediaTitleController = TextEditingController();
+  final TextEditingController wikipediaUrlController = TextEditingController();
+
+  bool _xHandleHidden = false;
+  bool _instagramHandleHidden = false;
+  bool _githubHandleHidden = false;
+  bool _wikipediaHidden = false;
+  bool _isManaged = false;
 
   String _profileType = 'person';
   bool _isOpenToPublic = false;
@@ -80,6 +88,8 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
     xHandleController.dispose();
     instagramHandleController.dispose();
     githubHandleController.dispose();
+    wikipediaTitleController.dispose();
+    wikipediaUrlController.dispose();
     for (final c in _dayOpenControllers.values) {
       c.dispose();
     }
@@ -113,6 +123,7 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
     if (_editingUid.isNotEmpty) {
       try {
         final db = FirebaseFirestore.instance;
+        final Map<String, dynamic> privateSocials = {};
         final userDoc = await db.collection('Users').doc(_editingUid).get();
         if (userDoc.exists) {
           final data = userDoc.data()!;
@@ -125,17 +136,57 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
           stateController.text = data['state'] ?? '';
           zipController.text = data['zipCode'] ?? '';
           countryController.text = data['country'] ?? '';
+          for (final key in const [
+            'xHandle',
+            'xHandleHidden',
+            'instagramHandle',
+            'instagramHandleHidden',
+            'githubHandle',
+            'githubHandleHidden',
+            'wikipediaTitle',
+            'wikipediaUrl',
+            'wikipediaHidden',
+          ]) {
+            if (data.containsKey(key)) {
+              privateSocials[key] = data[key];
+            }
+          }
         }
         final profileDoc = await db.collection('profiles').doc(_editingUid).get();
         if (profileDoc.exists) {
           final data = profileDoc.data()!;
+          _isManaged = data['isManaged'] == true;
           _initialUsername = data['username'] ?? '';
           userNameController.text = _initialUsername;
           displayNameController.text = data['displayName'] ?? '';
           bioController.text = data['bio'] ?? '';
-          xHandleController.text = data['xHandle'] ?? '';
-          instagramHandleController.text = data['instagramHandle'] ?? '';
-          githubHandleController.text = data['githubHandle'] ?? '';
+          xHandleController.text = (!_isManaged && privateSocials.containsKey('xHandle'))
+              ? (privateSocials['xHandle'] ?? '').toString()
+              : (data['xHandle'] ?? '').toString();
+          _xHandleHidden = (!_isManaged && privateSocials.containsKey('xHandleHidden'))
+              ? privateSocials['xHandleHidden'] == true
+              : data['xHandleHidden'] == true;
+          instagramHandleController.text = (!_isManaged && privateSocials.containsKey('instagramHandle'))
+              ? (privateSocials['instagramHandle'] ?? '').toString()
+              : (data['instagramHandle'] ?? '').toString();
+          _instagramHandleHidden = (!_isManaged && privateSocials.containsKey('instagramHandleHidden'))
+              ? privateSocials['instagramHandleHidden'] == true
+              : data['instagramHandleHidden'] == true;
+          githubHandleController.text = (!_isManaged && privateSocials.containsKey('githubHandle'))
+              ? (privateSocials['githubHandle'] ?? '').toString()
+              : (data['githubHandle'] ?? '').toString();
+          _githubHandleHidden = (!_isManaged && privateSocials.containsKey('githubHandleHidden'))
+              ? privateSocials['githubHandleHidden'] == true
+              : data['githubHandleHidden'] == true;
+          wikipediaTitleController.text = (!_isManaged && privateSocials.containsKey('wikipediaTitle'))
+              ? (privateSocials['wikipediaTitle'] ?? '').toString()
+              : (data['wikipediaTitle'] ?? '').toString();
+          wikipediaUrlController.text = (!_isManaged && privateSocials.containsKey('wikipediaUrl'))
+              ? (privateSocials['wikipediaUrl'] ?? '').toString()
+              : (data['wikipediaUrl'] ?? '').toString();
+          _wikipediaHidden = (!_isManaged && privateSocials.containsKey('wikipediaHidden'))
+              ? privateSocials['wikipediaHidden'] == true
+              : data['wikipediaHidden'] == true;
           _profilePhotoUrl = data['photoUrl'];
           _profileType = (data['profileType']?.toString() == 'business' ||
                   data['isBusiness'] == true)
@@ -190,6 +241,16 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
         final batch = db.batch();
         final bool isBusiness = _profileType == 'business';
         final bool effectiveOpenToPublic = isBusiness && _isOpenToPublic;
+        final String cleanX = xHandleController.text.trim().replaceAll('@', '');
+        final String cleanIg = instagramHandleController.text.trim().replaceAll('@', '');
+        final String cleanGh = githubHandleController.text.trim().replaceAll('@', '');
+        final String cleanWikiTitle = wikipediaTitleController.text.trim();
+        final String rawWikiUrl = wikipediaUrlController.text.trim();
+        final String cleanWikiUrl = normalizeExternalSocialUrl(rawWikiUrl);
+        if (rawWikiUrl.isNotEmpty && cleanWikiUrl.isEmpty) {
+          throw Exception('Wikipedia URL must be a valid http(s) URL.');
+        }
+
         final publicData = {
           'username': finalUsername,
           'displayName': displayNameController.text.trim(),
@@ -199,9 +260,15 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
           'isBusiness': isBusiness,
           'isOpenToPublic': effectiveOpenToPublic,
           'businessHours': _collectBusinessHours(),
-          'xHandle': xHandleController.text.trim().replaceAll('@', ''),
-          'instagramHandle': instagramHandleController.text.trim().replaceAll('@', ''),
-          'githubHandle': githubHandleController.text.trim().replaceAll('@', ''),
+          'xHandle': (!_isManaged && _xHandleHidden) ? '' : cleanX,
+          'xHandleHidden': _xHandleHidden,
+          'instagramHandle': (!_isManaged && _instagramHandleHidden) ? '' : cleanIg,
+          'instagramHandleHidden': _instagramHandleHidden,
+          'githubHandle': (!_isManaged && _githubHandleHidden) ? '' : cleanGh,
+          'githubHandleHidden': _githubHandleHidden,
+          'wikipediaTitle': (!_isManaged && _wikipediaHidden) ? '' : cleanWikiTitle,
+          'wikipediaUrl': (!_isManaged && _wikipediaHidden) ? '' : cleanWikiUrl,
+          'wikipediaHidden': _wikipediaHidden,
           'updatedAt': FieldValue.serverTimestamp(),
           'uid': _editingUid,
         };
@@ -210,26 +277,37 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
           publicData,
           SetOptions(merge: true),
         );
-        final privateData = {
-          'firstName': firstNameController.text.trim(),
-          'lastName': lastNameController.text.trim(),
-          'street1': street1Controller.text.trim(),
-          'street2': street2Controller.text.trim(),
-          'city': cityController.text.trim(),
-          'state': stateController.text.trim(),
-          'zipCode': zipController.text.trim(),
-          'country': countryController.text.trim(),
-          'profileType': _profileType,
-          'isBusiness': isBusiness,
-          'isOpenToPublic': effectiveOpenToPublic,
-          'updatedAt': FieldValue.serverTimestamp(),
-          'uid': _editingUid,
-        };
-        batch.set(
-          db.collection('Users').doc(_editingUid),
-          privateData,
-          SetOptions(merge: true),
-        );
+        if (!_isManaged) {
+          final privateData = {
+            'firstName': firstNameController.text.trim(),
+            'lastName': lastNameController.text.trim(),
+            'street1': street1Controller.text.trim(),
+            'street2': street2Controller.text.trim(),
+            'city': cityController.text.trim(),
+            'state': stateController.text.trim(),
+            'zipCode': zipController.text.trim(),
+            'country': countryController.text.trim(),
+            'profileType': _profileType,
+            'isBusiness': isBusiness,
+            'isOpenToPublic': effectiveOpenToPublic,
+            'xHandle': cleanX,
+            'xHandleHidden': _xHandleHidden,
+            'instagramHandle': cleanIg,
+            'instagramHandleHidden': _instagramHandleHidden,
+            'githubHandle': cleanGh,
+            'githubHandleHidden': _githubHandleHidden,
+            'wikipediaTitle': cleanWikiTitle,
+            'wikipediaUrl': cleanWikiUrl,
+            'wikipediaHidden': _wikipediaHidden,
+            'updatedAt': FieldValue.serverTimestamp(),
+            'uid': _editingUid,
+          };
+          batch.set(
+            db.collection('Users').doc(_editingUid),
+            privateData,
+            SetOptions(merge: true),
+          );
+        }
         await batch.commit();
         if (finalUsername.isNotEmpty && finalUsername != _initialUsername) {
           await claimHandle(finalUsername);
@@ -519,6 +597,8 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
                       const SizedBox(height: 14),
                       _buildBusinessSection(),
                     ],
+                    const SizedBox(height: 14),
+                    _buildExternalSocialsSection(),
                     const SizedBox(height: 20),
                     ElevatedButton(
                       onPressed: _isSaving ? null : saveProfile,
@@ -527,6 +607,180 @@ class _EditInfoWidgetState extends State<EditInfoWidget> {
                   ],
                 ),
               ),
+      ),
+    );
+  }
+
+  Widget _buildExternalSocialsSection() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'EXTERNAL SOCIALS',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: Colors.black54,
+              letterSpacing: 0.6,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _buildSocialFieldWithHide(
+            label: 'X / Twitter Handle',
+            hint: '@handle',
+            controller: xHandleController,
+            isHidden: _xHandleHidden,
+            onHiddenChanged: (v) => setState(() => _xHandleHidden = v),
+          ),
+          const SizedBox(height: 12),
+          _buildSocialFieldWithHide(
+            label: 'Instagram Handle',
+            hint: '@handle',
+            controller: instagramHandleController,
+            isHidden: _instagramHandleHidden,
+            onHiddenChanged: (v) => setState(() => _instagramHandleHidden = v),
+          ),
+          const SizedBox(height: 12),
+          _buildSocialFieldWithHide(
+            label: 'GitHub Handle',
+            hint: 'username',
+            controller: githubHandleController,
+            isHidden: _githubHandleHidden,
+            onHiddenChanged: (v) => setState(() => _githubHandleHidden = v),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.grey.shade50,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: Colors.grey.shade300),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Wikipedia',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Checkbox(
+                            value: _wikipediaHidden,
+                            onChanged: (v) => setState(() => _wikipediaHidden = v ?? false),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Text(
+                          'Hide from public view',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: wikipediaTitleController,
+                  decoration: const InputDecoration(
+                    labelText: 'Title',
+                    hintText: 'Article or page title',
+                    isDense: true,
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: wikipediaUrlController,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: 'URL',
+                    hintText: 'https://en.wikipedia.org/wiki/...',
+                    isDense: true,
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSocialFieldWithHide({
+    required String label,
+    required String hint,
+    required TextEditingController controller,
+    required bool isHidden,
+    required ValueChanged<bool> onHiddenChanged,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Checkbox(
+                      value: isHidden,
+                      onChanged: (v) => onHiddenChanged(v ?? false),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Text(
+                    'Hide from public view',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: controller,
+            decoration: InputDecoration(
+              hintText: hint,
+              isDense: true,
+              filled: true,
+              fillColor: Colors.white,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        ],
       ),
     );
   }

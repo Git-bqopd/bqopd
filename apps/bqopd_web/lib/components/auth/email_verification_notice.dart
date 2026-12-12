@@ -1,6 +1,6 @@
 import 'package:jaspr/dom.dart';
 import 'package:jaspr/jaspr.dart';
-import '../../utils/web_firebase_interop.dart';
+import '../../utils/web_utils.dart';
 
 /// Reusable inline prompt shown when an unverified email/password user attempts
 /// a public or cost-bearing action (commenting, reporting, hashtag voting,
@@ -27,6 +27,28 @@ class _EmailVerificationNoticeState extends State<EmailVerificationNotice> {
   bool _checking = false;
   String? _feedback;
   bool _feedbackIsError = false;
+  void Function()? _emailVerifiedDisposer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (kIsWeb) {
+      _emailVerifiedDisposer = listenEmailVerifiedEvent(() {
+        if (!mounted) return;
+        setState(() {
+          _feedback = 'Email verified!';
+          _feedbackIsError = false;
+        });
+        component.onVerified?.call();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _emailVerifiedDisposer?.call();
+    super.dispose();
+  }
 
   Future<void> _resend() async {
     if (_sending) return;

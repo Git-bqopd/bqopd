@@ -88,8 +88,15 @@ class _EditInfoPageState extends State<EditInfoPage> {
   String _bio = '';
   String _photoUrl = '';
   String _xHandle = '';
+  bool _xHandleHidden = false;
   String _instagramHandle = '';
+  bool _instagramHandleHidden = false;
   String _githubHandle = '';
+  bool _githubHandleHidden = false;
+  String _wikipediaTitle = '';
+  String _wikipediaUrl = '';
+  bool _wikipediaHidden = false;
+  Map<String, dynamic> _privateSocialCache = {};
   bool _isManaged = false;
 
   // Profile Type ('person' | 'business') & Public Business Hours
@@ -115,8 +122,14 @@ class _EditInfoPageState extends State<EditInfoPage> {
     for (final day in kBusinessDaysOfWeek) day: 0,
   };
   String _bizXHandle = '';
+  bool _bizXHandleHidden = false;
   String _bizInstagramHandle = '';
+  bool _bizInstagramHandleHidden = false;
   String _bizGithubHandle = '';
+  bool _bizGithubHandleHidden = false;
+  String _bizWikipediaTitle = '';
+  String _bizWikipediaUrl = '';
+  bool _bizWikipediaHidden = false;
   String _bizStreet1 = '';
   String _bizStreet2 = '';
   String _bizCity = '';
@@ -157,6 +170,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
   StreamSubscription? _profileSub;
   StreamSubscription? _accountSub;
   StreamSubscription? _viewerAccountSub;
+  void Function()? _emailVerifiedDisposer;
   UserAccount? _viewerAccount;
 
   String get _editingUid =>
@@ -179,6 +193,14 @@ class _EditInfoPageState extends State<EditInfoPage> {
     super.initState();
     if (kIsWeb) {
       _emailVerified = isCurrentUserEmailVerified();
+      _emailVerifiedDisposer = listenEmailVerifiedEvent(() {
+        if (!mounted) return;
+        setState(() {
+          _emailVerified = true;
+          _verificationFeedback = 'Email verified!';
+          _verificationFeedbackIsError = false;
+        });
+      });
       _loadData();
     }
   }
@@ -194,6 +216,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
 
   @override
   void dispose() {
+    _emailVerifiedDisposer?.call();
     _profileSub?.cancel();
     _accountSub?.cancel();
     _viewerAccountSub?.cancel();
@@ -263,7 +286,10 @@ class _EditInfoPageState extends State<EditInfoPage> {
       return;
     }
 
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _privateSocialCache = {};
+    });
     _profileSub?.cancel();
     _accountSub?.cancel();
     _viewerAccountSub?.cancel();
@@ -329,15 +355,56 @@ class _EditInfoPageState extends State<EditInfoPage> {
         final doc = jsonDecode(res);
         if (doc['exists'] == true && mounted) {
           final data = doc['data'] as Map<String, dynamic>;
-          if (data.containsKey('addressVisibility')) {
-            setState(() {
+          setState(() {
+            if (data.containsKey('addressVisibility')) {
               _addressVisibility = data['addressVisibility']?.toString() ?? 'private';
-            });
-          } else if (data.containsKey('isAddressPublic')) {
-            setState(() {
+            } else if (data.containsKey('isAddressPublic')) {
               _addressVisibility = data['isAddressPublic'] == true ? 'address' : 'private';
-            });
-          }
+            }
+            const socialKeys = [
+              'xHandle',
+              'xHandleHidden',
+              'instagramHandle',
+              'instagramHandleHidden',
+              'githubHandle',
+              'githubHandleHidden',
+              'wikipediaTitle',
+              'wikipediaUrl',
+              'wikipediaHidden',
+            ];
+            for (final k in socialKeys) {
+              if (data.containsKey(k)) {
+                _privateSocialCache[k] = data[k];
+              }
+            }
+            if (data.containsKey('xHandle')) {
+              _xHandle = (data['xHandle'] ?? '').toString();
+            }
+            if (data.containsKey('xHandleHidden')) {
+              _xHandleHidden = data['xHandleHidden'] == true;
+            }
+            if (data.containsKey('instagramHandle')) {
+              _instagramHandle = (data['instagramHandle'] ?? '').toString();
+            }
+            if (data.containsKey('instagramHandleHidden')) {
+              _instagramHandleHidden = data['instagramHandleHidden'] == true;
+            }
+            if (data.containsKey('githubHandle')) {
+              _githubHandle = (data['githubHandle'] ?? '').toString();
+            }
+            if (data.containsKey('githubHandleHidden')) {
+              _githubHandleHidden = data['githubHandleHidden'] == true;
+            }
+            if (data.containsKey('wikipediaTitle')) {
+              _wikipediaTitle = (data['wikipediaTitle'] ?? '').toString();
+            }
+            if (data.containsKey('wikipediaUrl')) {
+              _wikipediaUrl = (data['wikipediaUrl'] ?? '').toString();
+            }
+            if (data.containsKey('wikipediaHidden')) {
+              _wikipediaHidden = data['wikipediaHidden'] == true;
+            }
+          });
         }
       } catch (_) {}
     });
@@ -359,9 +426,33 @@ class _EditInfoPageState extends State<EditInfoPage> {
           _initialUsername = profile.username;
           _bio = profile.bio;
           _photoUrl = profile.photoUrl;
-          _xHandle = profile.xHandle ?? '';
-          _instagramHandle = profile.instagramHandle ?? '';
-          _githubHandle = profile.githubHandle ?? '';
+          if (profile.isManaged || !_privateSocialCache.containsKey('xHandle')) {
+            _xHandle = profile.xHandle ?? '';
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('xHandleHidden')) {
+            _xHandleHidden = profile.xHandleHidden;
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('instagramHandle')) {
+            _instagramHandle = profile.instagramHandle ?? '';
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('instagramHandleHidden')) {
+            _instagramHandleHidden = profile.instagramHandleHidden;
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('githubHandle')) {
+            _githubHandle = profile.githubHandle ?? '';
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('githubHandleHidden')) {
+            _githubHandleHidden = profile.githubHandleHidden;
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('wikipediaTitle')) {
+            _wikipediaTitle = profile.wikipediaTitle ?? '';
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('wikipediaUrl')) {
+            _wikipediaUrl = profile.wikipediaUrl ?? '';
+          }
+          if (profile.isManaged || !_privateSocialCache.containsKey('wikipediaHidden')) {
+            _wikipediaHidden = profile.wikipediaHidden;
+          }
           _isManaged = profile.isManaged;
           _managers = List<String>.from(profile.managers);
           if (profile.isManaged) {
@@ -502,7 +593,18 @@ class _EditInfoPageState extends State<EditInfoPage> {
       final bool effectiveOpenToPublic = isBusiness && _isOpenToPublic;
       final serializedBusinessHours = serializeBusinessHours(_businessHours);
 
+      final String cleanX = _cleanHandle(_xHandle);
+      final String cleanIg = _cleanHandle(_instagramHandle);
+      final String cleanGh = _cleanHandle(_githubHandle);
+      final String cleanWikiTitle = _wikipediaTitle.trim();
+      final String rawWikiUrl = _wikipediaUrl.trim();
+      final String cleanWikiUrl = normalizeExternalSocialUrl(rawWikiUrl);
+      if (rawWikiUrl.isNotEmpty && cleanWikiUrl.isEmpty) {
+        throw Exception('Wikipedia URL must be a valid http(s) URL.');
+      }
+
       // 1. Update public profile fields with selected geographic precision
+      // For personal profiles, blank hidden socials on the public profiles doc while keeping them in Users/{uid}.
       final publicData = <String, dynamic>{
         'displayName': trimmedDisplayName,
         'displayNameLower': trimmedDisplayName.toLowerCase(),
@@ -512,9 +614,15 @@ class _EditInfoPageState extends State<EditInfoPage> {
         'isBusiness': isBusiness,
         'isOpenToPublic': effectiveOpenToPublic,
         'businessHours': serializedBusinessHours,
-        'xHandle': _cleanHandle(_xHandle),
-        'instagramHandle': _cleanHandle(_instagramHandle),
-        'githubHandle': _cleanHandle(_githubHandle),
+        'xHandle': (!_isManaged && _xHandleHidden) ? '' : cleanX,
+        'xHandleHidden': _xHandleHidden,
+        'instagramHandle': (!_isManaged && _instagramHandleHidden) ? '' : cleanIg,
+        'instagramHandleHidden': _instagramHandleHidden,
+        'githubHandle': (!_isManaged && _githubHandleHidden) ? '' : cleanGh,
+        'githubHandleHidden': _githubHandleHidden,
+        'wikipediaTitle': (!_isManaged && _wikipediaHidden) ? '' : cleanWikiTitle,
+        'wikipediaUrl': (!_isManaged && _wikipediaHidden) ? '' : cleanWikiUrl,
+        'wikipediaHidden': _wikipediaHidden,
         'addressVisibility': _addressVisibility,
         'isAddressPublic': _addressVisibility != 'private',
         'updatedAt': WebFieldValue.serverTimestamp(),
@@ -630,10 +738,30 @@ class _EditInfoPageState extends State<EditInfoPage> {
           'profileType': effectiveProfileType,
           'isBusiness': isBusiness,
           'isOpenToPublic': effectiveOpenToPublic,
+          'xHandle': cleanX,
+          'xHandleHidden': _xHandleHidden,
+          'instagramHandle': cleanIg,
+          'instagramHandleHidden': _instagramHandleHidden,
+          'githubHandle': cleanGh,
+          'githubHandleHidden': _githubHandleHidden,
+          'wikipediaTitle': cleanWikiTitle,
+          'wikipediaUrl': cleanWikiUrl,
+          'wikipediaHidden': _wikipediaHidden,
           if (geoMeta != null) 'geo': geoMeta,
           'updatedAt': WebFieldValue.serverTimestamp(),
         };
         await fsSetDoc('Users/$uid', jsonEncode(privateData), true);
+        _privateSocialCache = {
+          'xHandle': cleanX,
+          'xHandleHidden': _xHandleHidden,
+          'instagramHandle': cleanIg,
+          'instagramHandleHidden': _instagramHandleHidden,
+          'githubHandle': cleanGh,
+          'githubHandleHidden': _githubHandleHidden,
+          'wikipediaTitle': cleanWikiTitle,
+          'wikipediaUrl': cleanWikiUrl,
+          'wikipediaHidden': _wikipediaHidden,
+        };
       }
 
       if (mounted) {
@@ -817,6 +945,12 @@ class _EditInfoPageState extends State<EditInfoPage> {
         }
       }
 
+      final String rawBizWikiUrl = _bizWikipediaUrl.trim();
+      final String cleanBizWikiUrl = normalizeExternalSocialUrl(rawBizWikiUrl);
+      if (rawBizWikiUrl.isNotEmpty && cleanBizWikiUrl.isEmpty) {
+        throw Exception('Wikipedia URL must be a valid http(s) URL.');
+      }
+
       final String uniqueId =
           'managed_${DateTime.now().millisecondsSinceEpoch}_${_randomSuffix()}';
       final serializedBusinessHours = serializeBusinessHours(_bizBusinessHours);
@@ -837,8 +971,14 @@ class _EditInfoPageState extends State<EditInfoPage> {
         'isOpenToPublic': _bizIsOpenToPublic,
         'businessHours': serializedBusinessHours,
         'xHandle': _cleanHandle(_bizXHandle),
+        'xHandleHidden': _bizXHandleHidden,
         'instagramHandle': _cleanHandle(_bizInstagramHandle),
+        'instagramHandleHidden': _bizInstagramHandleHidden,
         'githubHandle': _cleanHandle(_bizGithubHandle),
+        'githubHandleHidden': _bizGithubHandleHidden,
+        'wikipediaTitle': _bizWikipediaTitle.trim(),
+        'wikipediaUrl': cleanBizWikiUrl,
+        'wikipediaHidden': _bizWikipediaHidden,
         'addressVisibility': _bizAddressVisibility,
         'isAddressPublic': _bizAddressVisibility != 'private',
         'followerCount': 0,
@@ -1190,33 +1330,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                         div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 16px 0;'}),
                         _buildBusinessHoursSection(),
                         div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 16px 0;'}),
-                        h2([Component.text('EXTERNAL SOCIALS')], classes: 'text-xs font-bold text-gray uppercase tracking-wider mb-3 mt-0'),
-                        div(classes: 'flex-col gap-3 w-full mb-6', [
-                          div([
-                            span([Component.text('X / Twitter Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
-                            input(
-                              key: const ValueKey('biz-x-handle'),
-                              attributes: {'type': 'text', 'placeholder': '@handle', 'value': _bizXHandle, 'style': 'margin-bottom: 0; background: white;'},
-                              events: {'input': (e) => setState(() => _bizXHandle = getInputValue(e))},
-                            )
-                          ]),
-                          div([
-                            span([Component.text('Instagram Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
-                            input(
-                              key: const ValueKey('biz-ig-handle'),
-                              attributes: {'type': 'text', 'placeholder': '@handle', 'value': _bizInstagramHandle, 'style': 'margin-bottom: 0; background: white;'},
-                              events: {'input': (e) => setState(() => _bizInstagramHandle = getInputValue(e))},
-                            )
-                          ]),
-                          div([
-                            span([Component.text('GitHub Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
-                            input(
-                              key: const ValueKey('biz-gh-handle'),
-                              attributes: {'type': 'text', 'placeholder': 'username', 'value': _bizGithubHandle, 'style': 'margin-bottom: 0; background: white;'},
-                              events: {'input': (e) => setState(() => _bizGithubHandle = getInputValue(e))},
-                            )
-                          ]),
-                        ]),
+                        _buildExternalSocialsSection(),
                         div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 16px 0;'}),
                         div(
                           classes: 'flex-row justify-between items-center mb-3 mt-0',
@@ -1419,33 +1533,7 @@ class _EditInfoPageState extends State<EditInfoPage> {
                     ],
 
                     // --- SECTION 3: SOCIAL MEDIA HANDLES ---
-                    h2([Component.text('EXTERNAL SOCIALS')], classes: 'text-xs font-bold text-gray uppercase tracking-wider mb-3 mt-0'),
-                    div(classes: 'flex-col gap-3 w-full mb-6', [
-                      div([
-                        span([Component.text('X / Twitter Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
-                        input(
-                          key: const ValueKey('main-x-handle'),
-                          attributes: {'type': 'text', 'placeholder': '@handle', 'value': _xHandle, 'style': 'margin-bottom: 0; background: white;'},
-                          events: {'input': (e) => setState(() => _xHandle = getInputValue(e))},
-                        )
-                      ]),
-                      div([
-                        span([Component.text('Instagram Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
-                        input(
-                          key: const ValueKey('main-ig-handle'),
-                          attributes: {'type': 'text', 'placeholder': '@handle', 'value': _instagramHandle, 'style': 'margin-bottom: 0; background: white;'},
-                          events: {'input': (e) => setState(() => _instagramHandle = getInputValue(e))},
-                        )
-                      ]),
-                      div([
-                        span([Component.text('GitHub Handle')], classes: 'text-xs font-bold text-gray-600 block mb-1'),
-                        input(
-                          key: const ValueKey('main-gh-handle'),
-                          attributes: {'type': 'text', 'placeholder': 'username', 'value': _githubHandle, 'style': 'margin-bottom: 0; background: white;'},
-                          events: {'input': (e) => setState(() => _githubHandle = getInputValue(e))},
-                        )
-                      ]),
-                    ]),
+                    _buildExternalSocialsSection(),
                     div([], attributes: const {'style': 'height: 1px; background: #eee; margin: 16px 0;'}),
 
                     // --- SECTION 4: PERSONAL & MAILING DETAILS ---
@@ -2029,6 +2117,306 @@ class _EditInfoPageState extends State<EditInfoPage> {
               ),
             ],
           ),
+      ],
+    );
+  }
+
+  Component _buildExternalSocialsSection() {
+    final bool isBiz = _isCreatingBusinessManagedProfile;
+    final String keyPrefix = isBiz ? 'biz' : 'main';
+
+    final String xVal = isBiz ? _bizXHandle : _xHandle;
+    final bool xHidden = isBiz ? _bizXHandleHidden : _xHandleHidden;
+    final String igVal = isBiz ? _bizInstagramHandle : _instagramHandle;
+    final bool igHidden = isBiz ? _bizInstagramHandleHidden : _instagramHandleHidden;
+    final String ghVal = isBiz ? _bizGithubHandle : _githubHandle;
+    final bool ghHidden = isBiz ? _bizGithubHandleHidden : _githubHandleHidden;
+    final String wikiTitleVal = isBiz ? _bizWikipediaTitle : _wikipediaTitle;
+    final String wikiUrlVal = isBiz ? _bizWikipediaUrl : _wikipediaUrl;
+    final bool wikiHidden = isBiz ? _bizWikipediaHidden : _wikipediaHidden;
+
+    return div(
+      classes: 'flex-col w-full mb-6',
+      attributes: const {'style': 'width: 100%; box-sizing: border-box;'},
+      [
+        h2(
+          [Component.text('EXTERNAL SOCIALS')],
+          classes: 'text-xs font-bold text-gray uppercase tracking-wider mb-3 mt-0',
+        ),
+        div(
+          classes: 'flex-col gap-3 w-full',
+          [
+            _buildHandleSocialRow(
+              keyPrefix: keyPrefix,
+              fieldKey: 'x-handle',
+              labelText: 'X / Twitter Handle',
+              placeholder: '@handle',
+              value: xVal,
+              isHidden: xHidden,
+              onInput: (val) => setState(() {
+                if (isBiz) {
+                  _bizXHandle = val;
+                } else {
+                  _xHandle = val;
+                }
+              }),
+              onHiddenChanged: (next) => setState(() {
+                if (isBiz) {
+                  _bizXHandleHidden = next;
+                } else {
+                  _xHandleHidden = next;
+                }
+              }),
+            ),
+            _buildHandleSocialRow(
+              keyPrefix: keyPrefix,
+              fieldKey: 'ig-handle',
+              labelText: 'Instagram Handle',
+              placeholder: '@handle',
+              value: igVal,
+              isHidden: igHidden,
+              onInput: (val) => setState(() {
+                if (isBiz) {
+                  _bizInstagramHandle = val;
+                } else {
+                  _instagramHandle = val;
+                }
+              }),
+              onHiddenChanged: (next) => setState(() {
+                if (isBiz) {
+                  _bizInstagramHandleHidden = next;
+                } else {
+                  _instagramHandleHidden = next;
+                }
+              }),
+            ),
+            _buildHandleSocialRow(
+              keyPrefix: keyPrefix,
+              fieldKey: 'gh-handle',
+              labelText: 'GitHub Handle',
+              placeholder: 'username',
+              value: ghVal,
+              isHidden: ghHidden,
+              onInput: (val) => setState(() {
+                if (isBiz) {
+                  _bizGithubHandle = val;
+                } else {
+                  _githubHandle = val;
+                }
+              }),
+              onHiddenChanged: (next) => setState(() {
+                if (isBiz) {
+                  _bizGithubHandleHidden = next;
+                } else {
+                  _githubHandleHidden = next;
+                }
+              }),
+            ),
+            _buildWikipediaSocialRow(
+              keyPrefix: keyPrefix,
+              titleValue: wikiTitleVal,
+              urlValue: wikiUrlVal,
+              isHidden: wikiHidden,
+              onTitleInput: (val) => setState(() {
+                if (isBiz) {
+                  _bizWikipediaTitle = val;
+                } else {
+                  _wikipediaTitle = val;
+                }
+              }),
+              onUrlInput: (val) => setState(() {
+                if (isBiz) {
+                  _bizWikipediaUrl = val;
+                } else {
+                  _wikipediaUrl = val;
+                }
+              }),
+              onHiddenChanged: (next) => setState(() {
+                if (isBiz) {
+                  _bizWikipediaHidden = next;
+                } else {
+                  _wikipediaHidden = next;
+                }
+              }),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Component _buildSocialHideCheckbox({
+    required String keyPrefix,
+    required String fieldKey,
+    required bool isHidden,
+    required void Function(bool) onHiddenChanged,
+  }) {
+    final String checkboxId = '$keyPrefix-$fieldKey-hidden-checkbox';
+    return div(
+      attributes: const {
+        'style': 'display: inline-flex; align-items: center; gap: 6px;',
+      },
+      [
+        input(
+          key: ValueKey('$keyPrefix-$fieldKey-hidden-$isHidden'),
+          type: InputType.checkbox,
+          attributes: {
+            'id': checkboxId,
+            if (isHidden) 'checked': 'true',
+            'style':
+                'width: 15px; height: 15px; margin: 0; padding: 0; cursor: pointer; accent-color: #6750A4; flex-shrink: 0;',
+          },
+          events: {
+            'change': (_) => onHiddenChanged(!isHidden),
+          },
+        ),
+        label(
+          attributes: {
+            'for': checkboxId,
+            'style':
+                'font-size: 11px; font-weight: 600; color: ${isHidden ? "#6750A4" : "#6b7280"}; cursor: pointer; user-select: none;',
+          },
+          [Component.text('Hide from public view')],
+        ),
+      ],
+    );
+  }
+
+  Component _buildHandleSocialRow({
+    required String keyPrefix,
+    required String fieldKey,
+    required String labelText,
+    required String placeholder,
+    required String value,
+    required bool isHidden,
+    required void Function(String) onInput,
+    required void Function(bool) onHiddenChanged,
+  }) {
+    return div(
+      attributes: {
+        'style':
+            'border: 1px solid ${isHidden ? "#D0BCFF" : "#e5e7eb"}; '
+                'border-radius: 8px; padding: 10px 12px; '
+                'background-color: ${isHidden ? "rgba(232, 222, 248, 0.18)" : "#fafafa"}; '
+                'box-sizing: border-box;',
+      },
+      [
+        div(
+          attributes: const {
+            'style':
+                'display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;',
+          },
+          [
+            span(
+              [Component.text(labelText)],
+              classes: 'text-xs font-bold text-gray-600',
+            ),
+            _buildSocialHideCheckbox(
+              keyPrefix: keyPrefix,
+              fieldKey: fieldKey,
+              isHidden: isHidden,
+              onHiddenChanged: onHiddenChanged,
+            ),
+          ],
+        ),
+        input(
+          key: ValueKey('$keyPrefix-$fieldKey'),
+          attributes: {
+            'type': 'text',
+            'placeholder': placeholder,
+            'value': value,
+            'style': 'margin-bottom: 0; background: white;',
+          },
+          events: {'input': (e) => onInput(getInputValue(e))},
+        ),
+      ],
+    );
+  }
+
+  Component _buildWikipediaSocialRow({
+    required String keyPrefix,
+    required String titleValue,
+    required String urlValue,
+    required bool isHidden,
+    required void Function(String) onTitleInput,
+    required void Function(String) onUrlInput,
+    required void Function(bool) onHiddenChanged,
+  }) {
+    return div(
+      attributes: {
+        'style':
+            'border: 1px solid ${isHidden ? "#D0BCFF" : "#e5e7eb"}; '
+                'border-radius: 8px; padding: 10px 12px; '
+                'background-color: ${isHidden ? "rgba(232, 222, 248, 0.18)" : "#fafafa"}; '
+                'box-sizing: border-box;',
+      },
+      [
+        div(
+          attributes: const {
+            'style':
+                'display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;',
+          },
+          [
+            span(
+              [Component.text('Wikipedia')],
+              classes: 'text-xs font-bold text-gray-600',
+            ),
+            _buildSocialHideCheckbox(
+              keyPrefix: keyPrefix,
+              fieldKey: 'wikipedia',
+              isHidden: isHidden,
+              onHiddenChanged: onHiddenChanged,
+            ),
+          ],
+        ),
+        div(
+          classes: 'flex-row gap-2',
+          attributes: const {
+            'style': 'display: flex; gap: 8px; width: 100%; flex-wrap: wrap;',
+          },
+          [
+            div(
+              classes: 'flex-1',
+              attributes: const {'style': 'min-width: 160px; flex: 1;'},
+              [
+                span(
+                  [Component.text('Title')],
+                  classes: 'text-xs font-bold text-gray-600 block mb-1',
+                ),
+                input(
+                  key: ValueKey('$keyPrefix-wikipedia-title'),
+                  attributes: {
+                    'type': 'text',
+                    'placeholder': 'Article or page title',
+                    'value': titleValue,
+                    'style': 'margin-bottom: 0; background: white;',
+                  },
+                  events: {'input': (e) => onTitleInput(getInputValue(e))},
+                ),
+              ],
+            ),
+            div(
+              classes: 'flex-1',
+              attributes: const {'style': 'min-width: 220px; flex: 2;'},
+              [
+                span(
+                  [Component.text('URL')],
+                  classes: 'text-xs font-bold text-gray-600 block mb-1',
+                ),
+                input(
+                  key: ValueKey('$keyPrefix-wikipedia-url'),
+                  attributes: {
+                    'type': 'url',
+                    'placeholder': 'https://en.wikipedia.org/wiki/...',
+                    'value': urlValue,
+                    'style': 'margin-bottom: 0; background: white;',
+                  },
+                  events: {'input': (e) => onUrlInput(getInputValue(e))},
+                ),
+              ],
+            ),
+          ],
+        ),
       ],
     );
   }

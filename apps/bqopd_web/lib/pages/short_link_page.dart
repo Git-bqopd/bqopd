@@ -35,6 +35,120 @@ class ShortLinkPage extends StatefulComponent {
     super.key,
   });
 
+  static bool isAuthResolving(AuthState? authState, String? currentUid) {
+    if (currentUid != null && currentUid.isNotEmpty) return false;
+    final status = authState?.status;
+    return status == AuthStatus.initial || status == AuthStatus.loading;
+  }
+
+  static bool needsClientDraftHydration({
+    required String? targetFanzineId,
+    required Map<String, dynamic>? fanzineData,
+    required bool isUnsavedTemp,
+  }) {
+    return targetFanzineId != null &&
+        targetFanzineId.isNotEmpty &&
+        fanzineData == null &&
+        !isUnsavedTemp;
+  }
+
+  static bool isFanzineOwnerOrCollaborator({
+    required Map<String, dynamic>? fanzineData,
+    required String? viewerUid,
+  }) {
+    final cleanUid = viewerUid?.trim() ?? '';
+    if (cleanUid.isEmpty || fanzineData == null) return false;
+    final ownerId = (fanzineData['ownerId'] ?? '').toString();
+    final editorId = (fanzineData['editorId'] ?? '').toString();
+    final editors = (fanzineData['editors'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        const <String>[];
+    final curators = (fanzineData['curators'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        const <String>[];
+    return cleanUid == ownerId ||
+        cleanUid == editorId ||
+        editors.contains(cleanUid) ||
+        curators.contains(cleanUid);
+  }
+
+  static bool shouldTriggerClientResolution({
+    required bool isWeb,
+    required String? targetFanzineId,
+    required Map<String, dynamic>? fanzineData,
+    required String? targetUserId,
+    required bool isUnsavedTemp,
+    required AuthState? authState,
+    required String? currentUid,
+    required String? lastClientResolvedUid,
+    required bool isHydrating,
+  }) {
+    if (!isWeb || isHydrating) return false;
+    if (isAuthResolving(authState, currentUid)) return false;
+
+    final cleanUid = currentUid?.trim() ?? '';
+    final uidKey = cleanUid.isNotEmpty ? cleanUid : '__guest__';
+
+    if (needsClientDraftHydration(
+      targetFanzineId: targetFanzineId,
+      fanzineData: fanzineData,
+      isUnsavedTemp: isUnsavedTemp,
+    )) {
+      return lastClientResolvedUid != uidKey;
+    }
+
+    if (targetFanzineId == null &&
+        targetUserId == null &&
+        cleanUid.isNotEmpty) {
+      return lastClientResolvedUid != uidKey;
+    }
+
+    return false;
+  }
+
+  static bool shouldShowDraftLoadingState({
+    required bool isWeb,
+    required String? targetFanzineId,
+    required Map<String, dynamic>? fanzineData,
+    required bool isUnsavedTemp,
+    required AuthState? authState,
+    required String? currentUid,
+    required String? lastClientResolvedUid,
+    required bool isHydrating,
+    required bool isDraft,
+    required bool isOwnerOrEditor,
+    required bool viewerAccountLoaded,
+  }) {
+    if (!isWeb) return false;
+    if (isHydrating) return true;
+
+    final cleanUid = currentUid?.trim() ?? '';
+    final uidKey = cleanUid.isNotEmpty ? cleanUid : '__guest__';
+
+    if (needsClientDraftHydration(
+      targetFanzineId: targetFanzineId,
+      fanzineData: fanzineData,
+      isUnsavedTemp: isUnsavedTemp,
+    )) {
+      if (isAuthResolving(authState, currentUid) ||
+          lastClientResolvedUid != uidKey) {
+        return true;
+      }
+    }
+
+    if (isDraft &&
+        !isUnsavedTemp &&
+        !isOwnerOrEditor &&
+        cleanUid.isNotEmpty &&
+        !viewerAccountLoaded) {
+      return true;
+    }
+
+    return false;
+  }
+
   @override
   State<ShortLinkPage> createState() => _ShortLinkPageState();
 }
@@ -65,13 +179,24 @@ class _ShortLinkPageState extends State<ShortLinkPage>
 
   // Real-time account listener to determine active viewer permissions
   UserAccount? _viewerAccount;
+  bool _viewerAccountLoaded = false;
   StreamSubscription? _accountSub;
+  bool _isHydratingClientPayload = false;
+  String? _lastClientResolvedUid;
+  int _resolveGeneration = 0;
 
   void _logVerbose(String message) {
     if (ServerFirestoreClient.verboseLogging) {
       print(message);
     }
   }
+
+  String? get _resolvedCurrentUid =>
+      component.authState?.user?.uid ?? (kIsWeb ? getCurrentUserId() : null);
+
+  bool get _isUnsavedTemp =>
+      _targetFanzineId != null &&
+      UnsavedFanzineRegistry.fanzines.containsKey(_targetFanzineId);
 
   @override
   Future<void> preloadState() async {
@@ -104,9 +229,29 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     if (data.isNotEmpty) {
       _logVerbose('[SHORTLINK STATE] Successfully read preloaded server state in client. Instantly hydrating widgets.');
       _applyPayload(data);
+      if (kIsWeb &&
+          ShortLinkPage.shouldTriggerClientResolution(
+            isWeb: true,
+            targetFanzineId: _targetFanzineId,
+            fanzineData: _fanzineData,
+            targetUserId: _targetUserId,
+            isUnsavedTemp: _isUnsavedTemp,
+            authState: component.authState,
+            currentUid: _resolvedCurrentUid,
+            lastClientResolvedUid: _lastClientResolvedUid,
+            isHydrating: _isHydratingClientPayload,
+          )) {
+        _isHydratingClientPayload = true;
+        Future.microtask(() {
+          if (mounted) _resolveOnClient(notifyStart: false);
+        });
+      }
     } else if (kIsWeb) {
       _logVerbose('[SHORTLINK STATE WARNING] Preloaded server state was completely EMPTY in client. Hydrating fallback resolver.');
-      _resolveOnClient();
+      _isHydratingClientPayload = true;
+      Future.microtask(() {
+        if (mounted) _resolveOnClient(notifyStart: false);
+      });
     }
     _listenToViewerAccount();
   }
@@ -114,13 +259,38 @@ class _ShortLinkPageState extends State<ShortLinkPage>
   @override
   void didUpdateComponent(ShortLinkPage oldComponent) {
     super.didUpdateComponent(oldComponent);
-    // Only re-resolve payload if the target code entity changes
-    if (oldComponent.code != component.code && kIsWeb) {
+    if (!kIsWeb) return;
+
+    // Re-resolve payload if the target code entity changes
+    if (oldComponent.code != component.code) {
       _logVerbose('[SHORTLINK STATE] Route code changed from "${oldComponent.code}" to "${component.code}". Re-triggering resolution.');
+      _lastClientResolvedUid = null;
       _resolveOnClient();
+      return;
     }
-    if (oldComponent.authState?.user?.uid != component.authState?.user?.uid && kIsWeb) {
+
+    final uidChanged = oldComponent.authState?.user?.uid != component.authState?.user?.uid;
+    final statusChanged = oldComponent.authState?.status != component.authState?.status;
+
+    if (uidChanged) {
       _listenToViewerAccount();
+    }
+
+    if ((uidChanged || statusChanged) &&
+        ShortLinkPage.shouldTriggerClientResolution(
+          isWeb: true,
+          targetFanzineId: _targetFanzineId,
+          fanzineData: _fanzineData,
+          targetUserId: _targetUserId,
+          isUnsavedTemp: _isUnsavedTemp,
+          authState: component.authState,
+          currentUid: _resolvedCurrentUid,
+          lastClientResolvedUid: _lastClientResolvedUid,
+          isHydrating: _isHydratingClientPayload,
+        )) {
+      Future.microtask(() {
+        if (mounted) _resolveOnClient();
+      });
     }
   }
 
@@ -135,14 +305,28 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     _accountSub = null;
     if (kIsWeb) {
       final uid = component.authState?.user?.uid ?? getCurrentUserId();
-      if (uid != null) {
-        _accountSub = component.userRepository.watchUserAccount(uid).listen((account) {
-          if (mounted) {
-            setState(() {
-              _viewerAccount = account;
-            });
-          }
-        });
+      if (uid != null && uid.isNotEmpty) {
+        _viewerAccountLoaded = false;
+        _accountSub = component.userRepository.watchUserAccount(uid).listen(
+          (account) {
+            if (mounted) {
+              setState(() {
+                _viewerAccount = account;
+                _viewerAccountLoaded = true;
+              });
+            }
+          },
+          onError: (_) {
+            if (mounted) {
+              setState(() {
+                _viewerAccountLoaded = true;
+              });
+            }
+          },
+        );
+      } else {
+        _viewerAccount = null;
+        _viewerAccountLoaded = true;
       }
     }
   }
@@ -177,28 +361,38 @@ class _ShortLinkPageState extends State<ShortLinkPage>
     _logVerbose('[SHORTLINK STATE] Payload applied successfully. Mapped Fanzine ID: "$_targetFanzineId" | Page: "$_targetPageNumber" | Mapped User ID: "$_targetUserId"');
   }
 
-  /// Client-side fallback routine if the component loads without a preloaded state chunk.
-  Future<void> _resolveOnClient() async {
+  /// Client-side fallback & draft-hydration routine.
+  Future<void> _resolveOnClient({bool notifyStart = true}) async {
     if (!mounted) return;
-    setState(() {
+    final gen = ++_resolveGeneration;
+    final cleanUid = _resolvedCurrentUid?.trim() ?? '';
+    _lastClientResolvedUid = cleanUid.isNotEmpty ? cleanUid : '__guest__';
+    _isHydratingClientPayload = true;
+    if (notifyStart) {
+      setState(() {
+        _status = "Resolving link...";
+        _targetPageNumber = null;
+        _isResolved = false;
+      });
+    } else {
       _status = "Resolving link...";
       _targetPageNumber = null;
       _isResolved = false;
-    });
+    }
     try {
       final payload = await ServerFirestoreClient.resolveFullPayload(component.code);
-      if (mounted) {
-        setState(() {
-          _applyPayload(payload);
-        });
-      }
+      if (!mounted || gen != _resolveGeneration) return;
+      setState(() {
+        _isHydratingClientPayload = false;
+        _applyPayload(payload);
+      });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _status = "Error resolving link: $e";
-          _isResolved = true;
-        });
-      }
+      if (!mounted || gen != _resolveGeneration) return;
+      setState(() {
+        _isHydratingClientPayload = false;
+        _status = "Error resolving link: $e";
+        _isResolved = true;
+      });
     }
   }
 
@@ -416,10 +610,11 @@ class _ShortLinkPageState extends State<ShortLinkPage>
 
       final bool isVirtualUgc = _targetFanzineId!.startsWith('ugc_');
       final bool isUnsavedTemp = UnsavedFanzineRegistry.fanzines.containsKey(_targetFanzineId);
-      final currentUid = component.authState?.user?.uid ?? getCurrentUserId();
-      final ownerId = _fanzineData?['ownerId'] ?? _fanzineData?['editorId'] ?? '';
-      final editors = (_fanzineData?['editors'] as List?)?.map((e) => e.toString()).toList() ?? [];
-      final bool isOwnerOrEditor = currentUid != null && (currentUid == ownerId || editors.contains(currentUid));
+      final currentUid = _resolvedCurrentUid;
+      final bool isOwnerOrEditor = ShortLinkPage.isFanzineOwnerOrCollaborator(
+        fanzineData: _fanzineData,
+        viewerUid: currentUid,
+      );
       final bool isViewerAdmin = _viewerAccount?.isAdmin ?? false;
       final bool isViewerModerator = _viewerAccount?.isModerator ?? false;
       final bool isViewerCurator = _viewerAccount?.isCuratorRole ?? (_viewerAccount?.isCurator ?? false);
@@ -439,6 +634,29 @@ class _ShortLinkPageState extends State<ShortLinkPage>
         );
       }
       final fanzineHead = _buildDocumentHead(forceNoIndex: !isPubliclyCacheable);
+
+      if (ShortLinkPage.shouldShowDraftLoadingState(
+        isWeb: kIsWeb,
+        targetFanzineId: _targetFanzineId,
+        fanzineData: _fanzineData,
+        isUnsavedTemp: isUnsavedTemp,
+        authState: component.authState,
+        currentUid: currentUid,
+        lastClientResolvedUid: _lastClientResolvedUid,
+        isHydrating: _isHydratingClientPayload,
+        isDraft: isDraft,
+        isOwnerOrEditor: isOwnerOrEditor,
+        viewerAccountLoaded: _viewerAccountLoaded,
+      )) {
+        return div(
+          classes: 'flex-col items-center justify-center w-full',
+          attributes: const {'style': 'min-height: 100vh;'},
+          [
+            fanzineHead,
+            div(classes: 'text-lg font-bold', [Component.text('Loading fanzine...')]),
+          ],
+        );
+      }
 
       if (isDraft && !canEdit && !isUnsavedTemp && !(isVirtualUgc && isOwnerOrEditor)) {
         return div(

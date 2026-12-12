@@ -197,4 +197,7 @@ void clearManuscriptPageBreakBackdrop(String backdropId) {}
 /// Server VM stub for listening to Escape key presses for modal dismissal.
 void Function()? listenEscapeKey(void Function() onEscape) => null;
 
+/// Server VM stub for listening to background email-verification completion events.
+void Function()? listenEmailVerifiedEvent(void Function() onVerified) => null;
+
 

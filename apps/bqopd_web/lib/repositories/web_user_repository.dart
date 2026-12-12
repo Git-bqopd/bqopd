@@ -201,8 +201,14 @@ class WebUserRepository implements IUserRepository {
       'isOpenToPublic',
       'businessHours',
       'xHandle',
+      'xHandleHidden',
       'instagramHandle',
+      'instagramHandleHidden',
       'githubHandle',
+      'githubHandleHidden',
+      'wikipediaTitle',
+      'wikipediaUrl',
+      'wikipediaHidden',
       'updatedAt',
     ];
     final Map<String, dynamic> publicData = {};

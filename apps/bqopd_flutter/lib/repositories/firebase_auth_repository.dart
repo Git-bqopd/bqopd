@@ -82,6 +82,19 @@ class FirebaseAuthRepository implements IAuthRepository {
     await _auth.sendPasswordResetEmail(email: email.trim());
   }
 
+  /// Reloads the signed-in Firebase Auth user and forces an ID token refresh
+  /// when [User.emailVerified] becomes `true` so Firestore rules and Cloud
+  /// Functions immediately receive `email_verified: true`.
+  Future<bool> reloadAndCheckEmailVerified() async {
+    final user = _auth.currentUser;
+    if (user == null) return false;
+    await user.reload();
+    final updated = _auth.currentUser;
+    if (updated == null || !updated.emailVerified) return false;
+    await updated.getIdToken(true);
+    return true;
+  }
+
   @override
   Future<void> logout() async => await _auth.signOut();
 

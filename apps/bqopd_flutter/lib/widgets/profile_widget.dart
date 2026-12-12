@@ -329,13 +329,18 @@ class _ProfileHeaderState extends State<ProfileHeader> {
 
   Widget _buildSocialsTab() {
     List<Widget> links = [];
-    final xHandle = widget.userData.xHandle ?? '';
-    final instaHandle = widget.userData.instagramHandle ?? '';
-    final githubHandle = widget.userData.githubHandle ?? '';
+    final xHandle = widget.userData.publicXHandle ?? '';
+    final instaHandle = widget.userData.publicInstagramHandle ?? '';
+    final githubHandle = widget.userData.publicGithubHandle ?? '';
+    final wikiUrl = widget.userData.publicWikipediaUrl ?? '';
+    final wikiTitle = widget.userData.publicWikipediaTitle ?? '';
 
     if (xHandle.isNotEmpty) links.add(_buildLinkButton("X", '@$xHandle', 'https://x.com/$xHandle'));
     if (instaHandle.isNotEmpty) links.add(_buildLinkButton("Instagram", '@$instaHandle', 'https://instagram.com/$instaHandle'));
     if (githubHandle.isNotEmpty) links.add(_buildLinkButton("GitHub", '@$githubHandle', 'https://github.com/$githubHandle'));
+    if (wikiUrl.isNotEmpty) {
+      links.add(_buildLinkButton("Wikipedia", wikiTitle.isNotEmpty ? wikiTitle : wikiUrl, wikiUrl));
+    }
 
     if (links.isEmpty) return const Padding(padding: EdgeInsets.all(16.0), child: Text("No socials linked.", style: TextStyle(fontStyle: FontStyle.italic)));
     return Column(children: links.map((w) => Padding(padding: const EdgeInsets.only(bottom: 12), child: w)).toList());

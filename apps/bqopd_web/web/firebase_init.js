@@ -532,8 +532,14 @@ window.registerWithFirebase = function(email, password, username) {
       followerCount: 0,
       followingCount: 0,
       xHandle: '',
+      xHandleHidden: false,
       instagramHandle: '',
+      instagramHandleHidden: false,
       githubHandle: '',
+      githubHandleHidden: false,
+      wikipediaTitle: '',
+      wikipediaUrl: '',
+      wikipediaHidden: false,
       createdAt: serverNow,
       updatedAt: serverNow
     });
@@ -830,8 +836,14 @@ window.claimHandleWithFirebase = function(username, displayName, photoUrl) {
       profilePayload.followerCount = 0;
       profilePayload.followingCount = 0;
       profilePayload.xHandle = '';
+      profilePayload.xHandleHidden = false;
       profilePayload.instagramHandle = '';
+      profilePayload.instagramHandleHidden = false;
       profilePayload.githubHandle = '';
+      profilePayload.githubHandleHidden = false;
+      profilePayload.wikipediaTitle = '';
+      profilePayload.wikipediaUrl = '';
+      profilePayload.wikipediaHidden = false;
       profilePayload.createdAt = serverNow;
     } else if (resolvedPhotoUrl && !(existingProfileSnap.data() && existingProfileSnap.data().photoUrl)) {
       profilePayload.photoUrl = resolvedPhotoUrl;
@@ -861,13 +873,38 @@ window.isCurrentUserEmailVerified = function() {
   var u = firebase.auth().currentUser;
   return !!(u && u.emailVerified);
 };
+var _emailVerificationReloadPromise = null;
+var _lastAutoVerificationCheckMs = 0;
+
 window.reloadAndCheckEmailVerified = function() {
   var u = firebase.auth().currentUser;
   if (!u) return Promise.resolve(false);
-  return u.reload().then(function() {
+  if (_emailVerificationReloadPromise) {
+    return _emailVerificationReloadPromise;
+  }
+  var checkPromise = u.reload().then(function() {
     var updated = firebase.auth().currentUser;
-    return !!(updated && updated.emailVerified);
-  });
+    if (!updated || !updated.emailVerified) {
+      return false;
+    }
+    if (typeof updated.getIdToken === 'function') {
+      return updated.getIdToken(true).then(function() {
+        return true;
+      });
+    }
+    return true;
+  }).then(
+    function(res) {
+      _emailVerificationReloadPromise = null;
+      return res;
+    },
+    function(err) {
+      _emailVerificationReloadPromise = null;
+      throw err;
+    }
+  );
+  _emailVerificationReloadPromise = checkPromise;
+  return checkPromise;
 };
 window.sendEmailVerificationFirebase = function() {
   var u = firebase.auth().currentUser;
@@ -875,12 +912,56 @@ window.sendEmailVerificationFirebase = function() {
     return Promise.reject(new Error('You must be signed in to verify your email.'));
   }
   if (u.emailVerified) {
+    if (typeof u.getIdToken === 'function') {
+      return u.getIdToken(true).then(function() {
+        return 'already_verified';
+      });
+    }
     return Promise.resolve('already_verified');
   }
-  return u.sendEmailVerification().then(function() {
-    return 'sent';
+  return window.reloadAndCheckEmailVerified().catch(function() {
+    return !!(firebase.auth().currentUser && firebase.auth().currentUser.emailVerified);
+  }).then(function(alreadyVerified) {
+    if (alreadyVerified) {
+      return 'already_verified';
+    }
+    var target = firebase.auth().currentUser || u;
+    return target.sendEmailVerification().then(function() {
+      return 'sent';
+    });
   });
 };
+
+(function initEmailVerificationAutoRefresh() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__bqopdEmailVerificationAutoRefreshInit) return;
+  window.__bqopdEmailVerificationAutoRefreshInit = true;
+
+  function maybeRefreshUnverifiedUser() {
+    try {
+      if (document.visibilityState === 'hidden') return;
+      if (typeof firebase === 'undefined' || typeof firebase.auth !== 'function') return;
+      var u = firebase.auth().currentUser;
+      if (!u || u.isAnonymous || u.emailVerified) return;
+
+      var now = Date.now();
+      if (_emailVerificationReloadPromise || (now - _lastAutoVerificationCheckMs) < 5000) {
+        return;
+      }
+      _lastAutoVerificationCheckMs = now;
+      window.reloadAndCheckEmailVerified().then(function(verified) {
+        if (verified) {
+          try {
+            window.dispatchEvent(new CustomEvent('bqopd:email-verified'));
+          } catch (_) {}
+        }
+      }).catch(function() {});
+    } catch (_) {}
+  }
+
+  document.addEventListener('visibilitychange', maybeRefreshUnverifiedUser);
+  window.addEventListener('focus', maybeRefreshUnverifiedUser);
+})();
 window.getCurrentUserProviderIds = function() {
   var u = firebase.auth().currentUser;
   if (!u || !Array.isArray(u.providerData)) return '[]';
