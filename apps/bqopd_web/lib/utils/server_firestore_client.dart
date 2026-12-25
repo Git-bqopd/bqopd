@@ -620,13 +620,36 @@ class ServerFirestoreClient {
     final liveFanzines = results[0];
     final profiles = results[1];
 
-    final seenLocs = <String>{'https://bqopd.com/'};
+    final seenLocs = <String>{
+      'https://bqopd.com/',
+      'https://bqopd.com/privacy',
+      'https://bqopd.com/terms',
+      'https://bqopd.com/dmca',
+    };
     final entries = <({String loc, String? lastmod, String changefreq, String priority})>[
       (
         loc: 'https://bqopd.com/',
         lastmod: null,
         changefreq: 'daily',
         priority: '1.0',
+      ),
+      (
+        loc: 'https://bqopd.com/privacy',
+        lastmod: null,
+        changefreq: 'monthly',
+        priority: '0.3',
+      ),
+      (
+        loc: 'https://bqopd.com/terms',
+        lastmod: null,
+        changefreq: 'monthly',
+        priority: '0.3',
+      ),
+      (
+        loc: 'https://bqopd.com/dmca',
+        lastmod: null,
+        changefreq: 'monthly',
+        priority: '0.3',
       ),
     ];
 

@@ -4,6 +4,7 @@ import 'package:jaspr/dom.dart';
 import 'package:jaspr_router/jaspr_router.dart';
 import 'package:bqopd_core/src/blocs/auth/auth_bloc.dart';
 import '../components/fanzine_sticker.dart';
+import '../components/legal_footer_links.dart';
 import '../utils/server_firestore_client.dart';
 import '../utils/server_response.dart';
 import '../utils/web_firebase_interop.dart';
@@ -246,6 +247,7 @@ class _HomePageState extends State<HomePage>
               ),
             ],
           ),
+          const LegalFooterLinks(marginTop: '16px'),
         ],
       );
     }
@@ -267,6 +269,7 @@ class _HomePageState extends State<HomePage>
               [Component.text('Logout')],
             ),
           ]),
+        const LegalFooterLinks(marginTop: '16px'),
       ],
     );
   }

@@ -17,6 +17,7 @@ import 'pages/short_link_page.dart';
 import 'pages/publisher_page.dart';
 import 'pages/sitemap_page.dart';
 import 'pages/terminal_admin_page.dart';
+import 'pages/legal_page.dart';
 
 /// Client and Server-side master routing configuration.
 class App extends StatefulComponent {
@@ -283,6 +284,22 @@ class _AppState extends State<App> {
           Route(
             path: '/sitemap.xml',
             builder: (context, state) => const SitemapPage(),
+          ),
+          // Public legal & policy pages (placed before /:code wildcard)
+          Route(
+            path: '/privacy',
+            builder: (context, state) =>
+                const LegalPage(docType: LegalDocType.privacy),
+          ),
+          Route(
+            path: '/terms',
+            builder: (context, state) =>
+                const LegalPage(docType: LegalDocType.terms),
+          ),
+          Route(
+            path: '/dmca',
+            builder: (context, state) =>
+                const LegalPage(docType: LegalDocType.dmca),
           ),
           // Shortlink matcher
           Route(

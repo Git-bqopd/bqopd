@@ -830,7 +830,27 @@ class _AuthCardState extends State<AuthCard> {
       ),
       _buildOrDivider(),
       _buildGoogleButton(isBusy),
+      _buildLegalAgreementNote(),
     ];
+  }
+
+  Component _buildLegalAgreementNote() {
+    const linkStyle =
+        'color: #374151; text-decoration: underline; font-weight: 600;';
+    return p(
+      attributes: const {
+        'style':
+            'margin: 10px 0 0 0; font-size: 10.5px; line-height: 1.45; '
+            'color: #6b7280; text-align: center;',
+      },
+      [
+        Component.text('By creating an account, you agree to our '),
+        a([Component.text('Terms')], href: '/terms', attributes: const {'style': linkStyle, 'target': '_blank', 'rel': 'noopener noreferrer'}),
+        Component.text(' and '),
+        a([Component.text('Privacy Policy')], href: '/privacy', attributes: const {'style': linkStyle, 'target': '_blank', 'rel': 'noopener noreferrer'}),
+        Component.text(' (must be 13+).'),
+      ],
+    );
   }
 
   List<Component> _buildForgotPasswordBody(bool isBusy) {
@@ -931,6 +951,7 @@ class _AuthCardState extends State<AuthCard> {
             events: {'click': (e) => _handleClaimHandle()},
             [Component.text(isBusy ? 'claiming...' : 'claim handle')],
           ),
+          _buildLegalAgreementNote(),
         ],
       ),
     ];

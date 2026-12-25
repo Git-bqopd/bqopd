@@ -6,6 +6,7 @@ import 'package:jaspr/jaspr.dart';
 import 'package:jaspr_router/jaspr_router.dart';
 
 import '../components/auth/auth_card.dart';
+import '../components/legal_footer_links.dart';
 import '../components/page_wrapper.dart';
 import '../utils/server_response.dart';
 import '../utils/web_utils.dart';
@@ -252,6 +253,7 @@ class _RegisterPageState extends State<RegisterPage> {
             ),
           ],
         ),
+        const LegalFooterLinks(marginTop: '8px', includeHome: true),
       ],
     );
   }
