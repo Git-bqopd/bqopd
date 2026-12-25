@@ -3319,6 +3319,7 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "shortcodes": 0,
       "usersDocs": 0,
       "profilesDocs": 0,
+      "deletedManagedProfiles": 0,
       "draftFanzines": 0,
       "anonymizedFanzines": 0,
       "deletedImages": 0,
@@ -3398,11 +3399,88 @@ def delete_my_account(req: https_fn.CallableRequest) -> Dict[str, Any]:
         _decrement_profile_counter(db, follower_uid, "followingCount")
       follower_doc.reference.delete()
 
-  # Remove uid from managed profiles' managers arrays
-  for managed_doc in db.collection("profiles").where(
-      filter=firestore.FieldFilter("managers", "array_contains", uid)
-  ).stream():
-    managed_doc.reference.update({"managers": firestore.ArrayRemove([uid])})
+  # Remove uid from managed profiles; delete orphaned managed profiles (no remaining managers)
+  managed_profile_docs: Dict[str, Any] = {}
+  for m_field, m_op in (("managers", "array_contains"), ("businessOwnerUid", "==")):
+    for managed_doc in db.collection("profiles").where(
+        filter=firestore.FieldFilter(m_field, m_op, uid)
+    ).stream():
+      if managed_doc.id == uid:
+        continue
+      managed_profile_docs[managed_doc.id] = managed_doc
+
+  for managed_id, managed_doc in managed_profile_docs.items():
+    m_data = managed_doc.to_dict() or {}
+    if m_data.get("isManaged") is not True:
+      continue
+    raw_managers = m_data.get("managers")
+    remaining_managers = (
+        [m for m in raw_managers if m != uid]
+        if isinstance(raw_managers, list)
+        else []
+    )
+    if not remaining_managers:
+      # Clean up handles, user shortcodes, follow edges, and delete the orphaned profile
+      managed_handles = set()
+      m_uname = (m_data.get("username") or "").strip().lower()
+      if m_uname:
+        managed_handles.add(m_uname)
+      for un_doc in db.collection("usernames").where(
+          filter=firestore.FieldFilter("uid", "==", managed_id)
+      ).stream():
+        managed_handles.add(un_doc.id.strip().lower())
+        un_doc.reference.delete()
+        counts["usernames"] += 1
+      for mh in managed_handles:
+        upper_ref = db.collection("shortcodes").document(mh.upper())
+        if upper_ref.get().exists:
+          upper_data = upper_ref.get().to_dict() or {}
+          if upper_data.get("type") == "user" and upper_data.get("contentId") == managed_id:
+            upper_ref.delete()
+            counts["shortcodes"] += 1
+        lower_ref = db.collection("shortcodes").document(mh)
+        if lower_ref.get().exists:
+          lower_data = lower_ref.get().to_dict() or {}
+          if lower_data.get("type") == "user" and lower_data.get("contentId") == managed_id:
+            lower_ref.delete()
+            counts["shortcodes"] += 1
+      for sc_doc in db.collection("shortcodes").where(
+          filter=firestore.FieldFilter("contentId", "==", managed_id)
+      ).stream():
+        if (sc_doc.to_dict() or {}).get("type") == "user":
+          sc_doc.reference.delete()
+          counts["shortcodes"] += 1
+      for following_doc in managed_doc.reference.collection("following").stream():
+        target_uid = following_doc.id
+        target_follower_ref = (
+            db.collection("profiles")
+            .document(target_uid)
+            .collection("followers")
+            .document(managed_id)
+        )
+        if target_follower_ref.get().exists:
+          target_follower_ref.delete()
+          _decrement_profile_counter(db, target_uid, "followerCount")
+        following_doc.reference.delete()
+      for follower_doc in managed_doc.reference.collection("followers").stream():
+        follower_uid = follower_doc.id
+        follower_following_ref = (
+            db.collection("profiles")
+            .document(follower_uid)
+            .collection("following")
+            .document(managed_id)
+        )
+        if follower_following_ref.get().exists:
+          follower_following_ref.delete()
+          _decrement_profile_counter(db, follower_uid, "followingCount")
+        follower_doc.reference.delete()
+      managed_doc.reference.delete()
+      counts["deletedManagedProfiles"] += 1
+    else:
+      m_updates: Dict[str, Any] = {"managers": firestore.ArrayRemove([uid])}
+      if m_data.get("businessOwnerUid") == uid:
+        m_updates["businessOwnerUid"] = ""
+      managed_doc.reference.update(m_updates)
 
   # 3. Inspect fanzines owned/edited by uid
   live_fanzine_cache: Dict[str, bool] = {}

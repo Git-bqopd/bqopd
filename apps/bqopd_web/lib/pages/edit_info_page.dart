@@ -1095,6 +1095,15 @@ class _EditInfoPageState extends State<EditInfoPage> {
           },
           'merge': true,
         },
+        {
+          'op': 'set',
+          'path': 'Users/$uid',
+          'data': {
+            'businessProfileId': uniqueId,
+            'updatedAt': WebFieldValue.serverTimestamp(),
+          },
+          'merge': true,
+        },
       ]));
 
       if (mounted) {

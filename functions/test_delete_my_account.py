@@ -208,6 +208,27 @@ class DeleteMyAccountTests(unittest.TestCase):
         "profiles/user_b/followers/user_del_1": {"followerAt": 1},
         "profiles/user_c": {"uid": "user_c", "followingCount": 2},
         "profiles/user_c/following/user_del_1": {"followedAt": 1},
+        "profiles/managed_orphan": {
+            "uid": "managed_orphan",
+            "username": "alice_press",
+            "isManaged": True,
+            "createdFromBusiness": True,
+            "businessOwnerUid": uid,
+            "managers": [uid],
+        },
+        "usernames/alice_press": {"uid": "managed_orphan", "isManaged": True},
+        "shortcodes/ALICE_PRESS": {"type": "user", "contentId": "managed_orphan"},
+        "profiles/managed_orphan/followers/user_c": {"followerAt": 1},
+        "profiles/user_c/following/managed_orphan": {"followedAt": 1},
+        "profiles/managed_shared": {
+            "uid": "managed_shared",
+            "username": "shared_zine",
+            "isManaged": True,
+            "createdFromBusiness": True,
+            "businessOwnerUid": uid,
+            "managers": [uid, "co_manager_1"],
+        },
+        "usernames/shared_zine": {"uid": "managed_shared", "isManaged": True},
         "usernames/alice": {"uid": uid},
         "shortcodes/ALICE": {"type": "user", "contentId": uid},
         f"roles/{uid}": {"curator": True},
@@ -311,11 +332,24 @@ class DeleteMyAccountTests(unittest.TestCase):
     self.assertEqual(db.docs["fanzines/fz_live"]["editorId"], "")
     self.assertNotIn(uid, db.docs["fanzines/fz_live"]["editors"])
 
-    # Follow graph decremented safely
+    # Follow graph decremented safely (both personal and orphaned managed profile edges)
     self.assertEqual(db.docs["profiles/user_b"]["followerCount"], 3)
     self.assertNotIn(f"profiles/user_b/followers/{uid}", db.docs)
-    self.assertEqual(db.docs["profiles/user_c"]["followingCount"], 1)
+    self.assertEqual(db.docs["profiles/user_c"]["followingCount"], 0)
     self.assertNotIn(f"profiles/user_c/following/{uid}", db.docs)
+    self.assertNotIn("profiles/user_c/following/managed_orphan", db.docs)
+
+    # Orphaned managed business profile & its handle/shortcode deleted
+    self.assertNotIn("profiles/managed_orphan", db.docs)
+    self.assertNotIn("usernames/alice_press", db.docs)
+    self.assertNotIn("shortcodes/ALICE_PRESS", db.docs)
+    self.assertNotIn("profiles/managed_orphan/followers/user_c", db.docs)
+
+    # Shared managed profile stays alive with uid removed and businessOwnerUid cleared
+    self.assertIn("profiles/managed_shared", db.docs)
+    self.assertEqual(db.docs["profiles/managed_shared"]["managers"], ["co_manager_1"])
+    self.assertEqual(db.docs["profiles/managed_shared"]["businessOwnerUid"], "")
+    self.assertIn("usernames/shared_zine", db.docs)
 
     # Community live image anonymized & its blob preserved; draft blobs (uploads + draft fanzine) deleted
     self.assertEqual(db.docs["images/img_live"]["uploaderId"], "deleted_user")

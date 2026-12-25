@@ -115,14 +115,41 @@ match /Users/{userDocId} {
            isValidOptionalBool(data, 'wikipediaHidden');
   }
 
+  function isValidBusinessProfileIdUpdate() {
+    let oldBiz = resource.data.get('businessProfileId', '');
+    let newBiz = request.resource.data.get('businessProfileId', '');
+    return oldBiz == newBiz ||
+           (
+             oldBiz == '' &&
+             newBiz is string &&
+             newBiz.size() > 0 &&
+             newBiz.size() <= 128 &&
+             existsAfter(/databases/$(database)/documents/profiles/$(newBiz)) &&
+             getAfter(/databases/$(database)/documents/profiles/$(newBiz)).data.get('isManaged', false) == true &&
+             getAfter(/databases/$(database)/documents/profiles/$(newBiz)).data.get('createdFromBusiness', false) == true &&
+             getAfter(/databases/$(database)/documents/profiles/$(newBiz)).data.get('businessOwnerUid', '') == request.auth.uid
+           ) ||
+           (
+             oldBiz != '' &&
+             newBiz == '' &&
+             !existsAfter(/databases/$(database)/documents/profiles/$(oldBiz))
+           );
+  }
+
   allow read: if isSignedIn() && request.auth.uid == userDocId;
   allow create: if isSignedIn() && request.auth.uid == userDocId &&
                    (hasNoPrivilegedRoleFields(request.resource.data) || isAdmin()) &&
+                   (request.resource.data.get('businessProfileId', '') == '' || isAdmin()) &&
                    isValidUserPayload(request.resource.data);
   allow update: if isSignedIn() && request.auth.uid == userDocId &&
                    (doesNotModifyRoleFields() || isAdmin()) &&
+                   (isValidBusinessProfileIdUpdate() || isAdmin()) &&
                    isValidUserPayload(request.resource.data);
-  allow delete: if isSignedIn() && request.auth.uid == userDocId;
+  allow delete: if isSignedIn() && request.auth.uid == userDocId && (
+                   isAdmin() ||
+                   resource.data.get('businessProfileId', '') == '' ||
+                   !exists(/databases/$(database)/documents/profiles/$(resource.data.get('businessProfileId', '')))
+                 );
 
   match /{subpath=**} {
     allow read, write: if isSignedIn() && request.auth.uid == userDocId;
@@ -153,13 +180,18 @@ match /profiles/{profileId} {
   function isValidManagedProfileCreate(data) {
     return isEmailVerified() &&
            data.get('isManaged', false) == true &&
+           data.get('createdFromBusiness', false) == true &&
+           data.get('isBusiness', false) == true &&
+           data.get('businessOwnerUid', '') == request.auth.uid &&
            data.get('uid', '') == profileId &&
            data.get('managers', []) is list &&
-           data.managers.size() >= 1 &&
-           data.managers.size() <= 10 &&
-           request.auth.uid in data.managers &&
+           data.managers.size() == 1 &&
+           data.managers[0] == request.auth.uid &&
            data.get('followerCount', 0) == 0 &&
-           data.get('followingCount', 0) == 0;
+           data.get('followingCount', 0) == 0 &&
+           exists(/databases/$(database)/documents/Users/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/Users/$(request.auth.uid)).data.get('businessProfileId', '') == '' &&
+           getAfter(/databases/$(database)/documents/Users/$(request.auth.uid)).data.get('businessProfileId', '') == profileId;
   }
 
   // 1. Read: Public identity directory is readable and queryable
@@ -184,6 +216,8 @@ match /profiles/{profileId} {
         && (
           isAdmin() || (
             request.resource.data.get('isManaged', false) == resource.data.get('isManaged', false) &&
+            request.resource.data.get('createdFromBusiness', false) == resource.data.get('createdFromBusiness', false) &&
+            request.resource.data.get('businessOwnerUid', '') == resource.data.get('businessOwnerUid', '') &&
             request.resource.data.get('uid', profileId) == resource.data.get('uid', profileId)
           )
         )
