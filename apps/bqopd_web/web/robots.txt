@@ -6,5 +6,6 @@ Disallow: /edit-info
 Disallow: /editor/
 Disallow: /login
 Disallow: /register
+Disallow: /auth/
 
 Sitemap: https://bqopd.com/sitemap.xml

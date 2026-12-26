@@ -86,6 +86,14 @@ Future<bool> reloadAndCheckEmailVerified() async => false;
 
 Future<String> sendEmailVerificationFirebase() async => '';
 
+Future<String> applyEmailActionCodeFirebase(String oobCode) async => '';
+
+Future<String> verifyPasswordResetCodeFirebase(String oobCode) async => '';
+
+Future<String> confirmPasswordResetFirebase(String oobCode, String newPassword) async => '';
+
+Future<String> checkAndApplyRecoverEmailFirebase(String oobCode) async => '';
+
 List<String> getCurrentUserProviderIds() => const [];
 
 Future<void> reauthenticateWithPasswordFirebase(String currentPassword) async {}

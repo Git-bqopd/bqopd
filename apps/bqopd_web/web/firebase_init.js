@@ -62,6 +62,48 @@ if (!firebase.apps.length) {
     setTimeout(activateAppCheck, 50);
   }
 
+  window.ensureAppCheckReady = function() {
+    if (window.__bqopdAppCheckReadyDone) return Promise.resolve();
+    if (window.__bqopdAppCheckReadyPromise) return window.__bqopdAppCheckReadyPromise;
+
+    window.__bqopdAppCheckReadyPromise = new Promise(function(resolve) {
+      function runWhenDomReady() {
+        activateAppCheck();
+        if (!window.__bqopdAppCheckInitialized) {
+          window.__bqopdAppCheckReadyDone = true;
+          resolve();
+          return;
+        }
+        var settled = false;
+        function finish() {
+          if (settled) return;
+          settled = true;
+          window.__bqopdAppCheckReadyDone = true;
+          resolve();
+        }
+        var timer = setTimeout(finish, 3000);
+        try {
+          firebase.appCheck().getToken(false)
+            .then(function() { clearTimeout(timer); finish(); })
+            .catch(function() { clearTimeout(timer); finish(); });
+        } catch (_) {
+          clearTimeout(timer);
+          finish();
+        }
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function() {
+          setTimeout(runWhenDomReady, 0);
+        }, { once: true });
+      } else {
+        setTimeout(runWhenDomReady, 0);
+      }
+    });
+
+    return window.__bqopdAppCheckReadyPromise;
+  };
+
   // Wait until after DOMContentLoaded (which fires strictly after deferred
   // `main.dart.js` finishes Jaspr's initial `document.body` hydration cleanup,
   // preventing Jaspr from deleting App Check's hidden reCAPTCHA container div).
@@ -75,6 +117,10 @@ if (!firebase.apps.length) {
     window.addEventListener('load', activateAppCheck, { once: true });
   }
 })();
+
+if (typeof window !== 'undefined' && typeof window.ensureAppCheckReady !== 'function') {
+  window.ensureAppCheckReady = function() { return Promise.resolve(); };
+}
 
 var db = firebase.firestore();
 var storage = (typeof firebase.storage === 'function') ? firebase.storage() : null;
@@ -932,6 +978,58 @@ window.sendEmailVerificationFirebase = function() {
   });
 };
 
+window.applyEmailActionCodeFirebase = function(oobCode) {
+  var code = (oobCode || '').trim();
+  if (!code) return Promise.reject(new Error('Missing verification code.'));
+  return window.ensureAppCheckReady().then(function() {
+    return firebase.auth().applyActionCode(code);
+  }).then(function() {
+    var u = firebase.auth().currentUser;
+    if (!u) return 'verified';
+    return window.reloadAndCheckEmailVerified().then(function(verified) {
+      if (verified && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        try {
+          window.dispatchEvent(new CustomEvent('bqopd:email-verified'));
+        } catch (_) {}
+      }
+      return 'verified';
+    }).catch(function() {
+      return 'verified';
+    });
+  });
+};
+
+window.verifyPasswordResetCodeFirebase = function(oobCode) {
+  var code = (oobCode || '').trim();
+  if (!code) return Promise.reject(new Error('Missing password reset code.'));
+  return window.ensureAppCheckReady().then(function() {
+    return firebase.auth().verifyPasswordResetCode(code);
+  });
+};
+
+window.confirmPasswordResetFirebase = function(oobCode, newPassword) {
+  var code = (oobCode || '').trim();
+  if (!code) return Promise.reject(new Error('Missing password reset code.'));
+  return window.ensureAppCheckReady().then(function() {
+    return firebase.auth().confirmPasswordReset(code, newPassword || '');
+  }).then(function() {
+    return 'reset';
+  });
+};
+
+window.checkAndApplyRecoverEmailFirebase = function(oobCode) {
+  var code = (oobCode || '').trim();
+  if (!code) return Promise.reject(new Error('Missing recovery code.'));
+  return window.ensureAppCheckReady().then(function() {
+    return firebase.auth().checkActionCode(code);
+  }).then(function(info) {
+    var restoredEmail = (info && info.data && info.data.email) ? String(info.data.email) : '';
+    return firebase.auth().applyActionCode(code).then(function() {
+      return restoredEmail;
+    });
+  });
+};
+
 (function initEmailVerificationAutoRefresh() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (window.__bqopdEmailVerificationAutoRefreshInit) return;
@@ -1058,7 +1156,9 @@ function parseFirebaseOps(obj) {
 }
 
 window.fsGetDoc = function(path) {
-  return db.doc(path).get()
+  return window.ensureAppCheckReady().then(function() {
+    return db.doc(path).get();
+  })
     .then(function(d) {
       return JSON.stringify({
         id: d.id,
@@ -1322,12 +1422,14 @@ window.fsBatchCommit = function(opsStr) {
 };
 
 window.fsQuery = function(path, field, op, valueJson, orderBy) {
-  let q = db.collection(path);
-  if (field && op && valueJson) {
-    q = q.where(field, op, JSON.parse(valueJson));
-  }
-  if (orderBy) q = q.orderBy(orderBy);
-  return q.get()
+  return window.ensureAppCheckReady().then(function() {
+    let q = db.collection(path);
+    if (field && op && valueJson) {
+      q = q.where(field, op, JSON.parse(valueJson));
+    }
+    if (orderBy) q = q.orderBy(orderBy);
+    return q.get();
+  })
     .then(function(s) {
       return JSON.stringify(s.docs.map(function(d) {
         return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
@@ -1340,8 +1442,10 @@ window.fsQuery = function(path, field, op, valueJson, orderBy) {
 };
 
 window.fsQueryMulti = function(path, filtersJson, orderBy, desc, limitCount) {
-  let q = _applyMultiQueryFilters(db.collection(path), filtersJson, orderBy, desc, limitCount);
-  return q.get()
+  return window.ensureAppCheckReady().then(function() {
+    let q = _applyMultiQueryFilters(db.collection(path), filtersJson, orderBy, desc, limitCount);
+    return q.get();
+  })
     .then(function(s) {
       return JSON.stringify(s.docs.map(function(d) {
         return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
@@ -1355,17 +1459,19 @@ window.fsQueryMulti = function(path, filtersJson, orderBy, desc, limitCount) {
 
 // Bounded query with optional limit (avoids full-collection downloads when only N docs are needed)
 window.fsQueryLimit = function(path, field, op, valueJson, orderBy, desc, limitCount) {
-  let q = db.collection(path);
-  if (field && op && valueJson) {
-    q = q.where(field, op, JSON.parse(valueJson));
-  }
-  if (orderBy) {
-    q = q.orderBy(orderBy, desc ? 'desc' : 'asc');
-  }
-  if (limitCount && limitCount > 0) {
-    q = q.limit(limitCount);
-  }
-  return q.get()
+  return window.ensureAppCheckReady().then(function() {
+    let q = db.collection(path);
+    if (field && op && valueJson) {
+      q = q.where(field, op, JSON.parse(valueJson));
+    }
+    if (orderBy) {
+      q = q.orderBy(orderBy, desc ? 'desc' : 'asc');
+    }
+    if (limitCount && limitCount > 0) {
+      q = q.limit(limitCount);
+    }
+    return q.get();
+  })
     .then(function(s) {
       return JSON.stringify(s.docs.map(function(d) {
         return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};

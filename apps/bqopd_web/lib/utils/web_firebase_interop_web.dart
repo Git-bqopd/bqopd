@@ -1313,6 +1313,34 @@ Future<String> sendEmailVerificationFirebase() async {
   return (res as JSString).toDart;
 }
 
+@JS('applyEmailActionCodeFirebase')
+external JSPromise _applyEmailActionCodeFirebase(JSString oobCode);
+Future<String> applyEmailActionCodeFirebase(String oobCode) async {
+  final res = await _applyEmailActionCodeFirebase(oobCode.toJS).toDart;
+  return (res as JSString).toDart;
+}
+
+@JS('verifyPasswordResetCodeFirebase')
+external JSPromise _verifyPasswordResetCodeFirebase(JSString oobCode);
+Future<String> verifyPasswordResetCodeFirebase(String oobCode) async {
+  final res = await _verifyPasswordResetCodeFirebase(oobCode.toJS).toDart;
+  return (res as JSString).toDart;
+}
+
+@JS('confirmPasswordResetFirebase')
+external JSPromise _confirmPasswordResetFirebase(JSString oobCode, JSString newPassword);
+Future<String> confirmPasswordResetFirebase(String oobCode, String newPassword) async {
+  final res = await _confirmPasswordResetFirebase(oobCode.toJS, newPassword.toJS).toDart;
+  return (res as JSString).toDart;
+}
+
+@JS('checkAndApplyRecoverEmailFirebase')
+external JSPromise _checkAndApplyRecoverEmailFirebase(JSString oobCode);
+Future<String> checkAndApplyRecoverEmailFirebase(String oobCode) async {
+  final res = await _checkAndApplyRecoverEmailFirebase(oobCode.toJS).toDart;
+  return (res as JSString).toDart;
+}
+
 @JS('getCurrentUserProviderIds')
 external JSString _getCurrentUserProviderIds();
 List<String> getCurrentUserProviderIds() {

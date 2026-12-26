@@ -18,6 +18,7 @@ import 'pages/publisher_page.dart';
 import 'pages/sitemap_page.dart';
 import 'pages/terminal_admin_page.dart';
 import 'pages/legal_page.dart';
+import 'pages/auth_action_page.dart';
 
 /// Client and Server-side master routing configuration.
 class App extends StatefulComponent {
@@ -201,6 +202,15 @@ class _AppState extends State<App> {
           Route(
             path: '/register',
             builder: (context, state) => RegisterPage(authState: authState, authBloc: authBloc),
+          ),
+          // Branded Firebase Auth email action handler (verify email / reset password / recover email)
+          Route(
+            path: '/auth/action',
+            builder: (context, state) => AuthActionPage(
+              mode: state.queryParams['mode'],
+              oobCode: state.queryParams['oobCode'],
+              continueUrl: state.queryParams['continueUrl'],
+            ),
           ),
           Route(
             path: '/profile',
