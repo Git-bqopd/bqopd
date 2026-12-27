@@ -180,6 +180,18 @@ class MooObject extends Equatable {
   final List<String> verbs;
   final Map<String, dynamic> state;
 
+  // Phase 3 MOO prototype inheritance & narrow child-message customization
+  final String? parentId;
+  final String? ownerId;
+  final String? roomId;
+  final bool isPrototype;
+  final Map<String, String> messages;
+
+  /// Defined on parent prototypes: the narrow allowlist of message keys that
+  /// child object owners are permitted to override.
+  final List<String> editableMessages;
+  final int updatedAtMs;
+
   const MooObject({
     required this.id,
     required this.name,
@@ -189,6 +201,13 @@ class MooObject extends Equatable {
     this.gridPos,
     this.verbs = const ['look'],
     this.state = const {},
+    this.parentId,
+    this.ownerId,
+    this.roomId,
+    this.isPrototype = false,
+    this.messages = const {},
+    this.editableMessages = const [],
+    this.updatedAtMs = 0,
   });
 
   bool matchesTarget(String query) {
@@ -207,6 +226,15 @@ class MooObject extends Equatable {
     GridCoordinate? gridPos,
     List<String>? verbs,
     Map<String, dynamic>? state,
+    String? parentId,
+    bool clearParentId = false,
+    String? ownerId,
+    String? roomId,
+    bool clearRoomId = false,
+    bool? isPrototype,
+    Map<String, String>? messages,
+    List<String>? editableMessages,
+    int? updatedAtMs,
   }) {
     return MooObject(
       id: id ?? this.id,
@@ -217,10 +245,24 @@ class MooObject extends Equatable {
       gridPos: gridPos ?? this.gridPos,
       verbs: verbs ?? this.verbs,
       state: state ?? this.state,
+      parentId: clearParentId ? null : (parentId ?? this.parentId),
+      ownerId: ownerId ?? this.ownerId,
+      roomId: clearRoomId ? null : (roomId ?? this.roomId),
+      isPrototype: isPrototype ?? this.isPrototype,
+      messages: messages ?? this.messages,
+      editableMessages: editableMessages ?? this.editableMessages,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
     );
   }
 
   factory MooObject.fromMap(Map<String, dynamic> map) {
+    final rawMsgs = map['messages'];
+    final parsedMsgs = <String, String>{};
+    if (rawMsgs is Map) {
+      rawMsgs.forEach((k, v) {
+        if (v != null) parsedMsgs[k.toString()] = v.toString();
+      });
+    }
     return MooObject(
       id: map['id']?.toString() ?? '',
       name: map['name']?.toString() ?? 'Object',
@@ -235,6 +277,14 @@ class MooObject extends Equatable {
           : null,
       verbs: List<String>.from((map['verbs'] as List?) ?? const ['look']),
       state: Map<String, dynamic>.from((map['state'] as Map?) ?? const {}),
+      parentId: map['parentId']?.toString(),
+      ownerId: map['ownerId']?.toString(),
+      roomId: map['roomId']?.toString(),
+      isPrototype: map['isPrototype'] == true,
+      messages: parsedMsgs,
+      editableMessages:
+          List<String>.from((map['editableMessages'] as List?) ?? const []),
+      updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -247,6 +297,13 @@ class MooObject extends Equatable {
     if (gridPos != null) 'gridPos': gridPos!.toMap(),
     'verbs': verbs,
     'state': state,
+    if (parentId != null && parentId!.isNotEmpty) 'parentId': parentId,
+    if (ownerId != null && ownerId!.isNotEmpty) 'ownerId': ownerId,
+    if (roomId != null && roomId!.isNotEmpty) 'roomId': roomId,
+    'isPrototype': isPrototype,
+    'messages': messages,
+    'editableMessages': editableMessages,
+    'updatedAtMs': updatedAtMs,
   };
 
   @override
@@ -259,6 +316,13 @@ class MooObject extends Equatable {
     gridPos,
     verbs,
     state,
+    parentId,
+    ownerId,
+    roomId,
+    isPrototype,
+    messages,
+    editableMessages,
+    updatedAtMs,
   ];
 }
 
@@ -1039,6 +1103,141 @@ class WorldEvent extends Equatable {
     headline,
     narrative,
   ];
+}
+
+/// Live append-only room event backing the real-time `3. TERMINAL CONSOLE`
+/// chat and presence feed (`rooms/{roomId}/events/{eventId}`).
+class RoomChatEvent extends Equatable {
+  final String id;
+  final String roomId;
+  final String actorId;
+  final String actorHandle;
+
+  /// One of: `'say'`, `'emote'`, `'arrive'`, `'leave'`, `'system'`.
+  final String verb;
+  final String text;
+  final String? direction;
+  final int timestampMs;
+
+  const RoomChatEvent({
+    this.id = '',
+    required this.roomId,
+    required this.actorId,
+    required this.actorHandle,
+    required this.verb,
+    required this.text,
+    this.direction,
+    required this.timestampMs,
+  });
+
+  factory RoomChatEvent.fromMap(String id, Map<String, dynamic> map) {
+    return RoomChatEvent(
+      id: id,
+      roomId: map['roomId']?.toString() ?? '',
+      actorId: map['actorId']?.toString() ?? '',
+      actorHandle: map['actorHandle']?.toString() ?? 'unknown',
+      verb: map['verb']?.toString() ?? 'say',
+      text: map['text']?.toString() ?? '',
+      direction: map['direction']?.toString(),
+      timestampMs: (map['timestampMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'roomId': roomId,
+    'actorId': actorId,
+    'actorHandle': actorHandle,
+    'verb': verb,
+    'text': text,
+    if (direction != null && direction!.isNotEmpty) 'direction': direction,
+    'timestampMs': timestampMs,
+  };
+
+  @override
+  List<Object?> get props => [
+    id,
+    roomId,
+    actorId,
+    actorHandle,
+    verb,
+    text,
+    direction,
+    timestampMs,
+  ];
+}
+
+/// Live presence record for a user currently connected inside a room
+/// (`rooms/{roomId}/presence/{uid}`).
+class RoomPresence extends Equatable {
+  final String uid;
+  final String handle;
+  final String roomId;
+  final int lastSeenMs;
+
+  const RoomPresence({
+    required this.uid,
+    required this.handle,
+    required this.roomId,
+    required this.lastSeenMs,
+  });
+
+  bool isOnlineAt(int nowMs, {int ttlMs = 90000}) =>
+      (nowMs - lastSeenMs) <= ttlMs;
+
+  factory RoomPresence.fromMap(String docId, Map<String, dynamic> map) {
+    return RoomPresence(
+      uid: map['uid']?.toString() ?? docId,
+      handle: map['handle']?.toString() ?? 'unknown',
+      roomId: map['roomId']?.toString() ?? '',
+      lastSeenMs: (map['lastSeenMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'uid': uid,
+    'handle': handle,
+    'roomId': roomId,
+    'lastSeenMs': lastSeenMs,
+  };
+
+  @override
+  List<Object?> get props => [uid, handle, roomId, lastSeenMs];
+}
+
+/// Lightweight per-user console location & handle stored at
+/// `terminal_world/live/entities/{uid}`.
+class TerminalPlayerSession extends Equatable {
+  final String uid;
+  final String handle;
+  final String currentRoomId;
+  final int updatedAtMs;
+
+  const TerminalPlayerSession({
+    required this.uid,
+    required this.handle,
+    required this.currentRoomId,
+    required this.updatedAtMs,
+  });
+
+  factory TerminalPlayerSession.fromMap(String docId, Map<String, dynamic> map) {
+    return TerminalPlayerSession(
+      uid: map['uid']?.toString() ?? docId,
+      handle: map['handle']?.toString() ?? 'unknown',
+      currentRoomId:
+          map['currentRoomId']?.toString() ?? 'room_warehouse_7g_east',
+      updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'uid': uid,
+    'handle': handle,
+    'currentRoomId': currentRoomId,
+    'updatedAtMs': updatedAtMs,
+  };
+
+  @override
+  List<Object?> get props => [uid, handle, currentRoomId, updatedAtMs];
 }
 
 /// Complete deterministic snapshot of the single canonical `terminal` world.

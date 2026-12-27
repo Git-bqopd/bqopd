@@ -198,4 +198,42 @@ class GameService implements IGameService {
     _canonicalCache = TerminalWorldEngine.seedSector7G();
     return _canonicalCache;
   }
+
+  @override
+  Stream<List<RoomChatEvent>> watchLiveRoomEvents(
+    String roomId, {
+    int limit = 50,
+  }) =>
+      Stream.value(const []);
+
+  @override
+  Stream<List<RoomPresence>> watchRoomPresence(String roomId) =>
+      Stream.value(const []);
+
+  @override
+  Future<TerminalPlayerSession?> getTerminalPlayerSession(String uid) async =>
+      null;
+
+  @override
+  Future<void> upsertTerminalPlayerSession(
+    TerminalPlayerSession session,
+  ) async {}
+
+  @override
+  Future<void> publishRoomChatEvent(RoomChatEvent event) async {}
+
+  @override
+  Future<void> heartbeatRoomPresence(RoomPresence presence) async {}
+
+  @override
+  Future<void> removeRoomPresence(String roomId, String uid) async {}
+
+  @override
+  Stream<List<MooObject>> watchLiveMooObjects() => Stream.value(const []);
+
+  @override
+  Future<void> upsertMooObject(MooObject object) async {}
+
+  @override
+  Future<void> deleteMooObject(String objectId) async {}
 }

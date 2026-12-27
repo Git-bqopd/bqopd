@@ -141,6 +141,16 @@ FirebaseSubscription fsListenQueryMulti(
     }) =>
     StubSubscription();
 
+FirebaseSubscription fsListenQueryLimit(
+    String path,
+    void Function(String) dartCallback, {
+    String? orderBy,
+    bool desc = false,
+    int limit = 50,
+    void Function(String)? onError,
+    }) =>
+    StubSubscription();
+
 FirebaseSubscription fsListenPublishedFanzineImages(
     String fanzineId,
     void Function(String) dartCallback, {

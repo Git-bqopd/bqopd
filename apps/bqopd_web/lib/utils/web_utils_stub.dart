@@ -200,4 +200,19 @@ void Function()? listenEscapeKey(void Function() onEscape) => null;
 /// Server VM stub for listening to background email-verification completion events.
 void Function()? listenEmailVerifiedEvent(void Function() onVerified) => null;
 
+/// Server VM stub for checking if a scroll container is near its bottom edge.
+bool isContainerNearBottom(String containerId, {double threshold = 80.0}) => true;
+
+/// Server VM stub for locking/unlocking document body scroll.
+void setBodyScrollLocked(bool locked) {}
+
+/// Server VM stub for setting an `<input>` element value imperatively.
+void setInputValueById(String id, String value) {}
+
+/// Server VM stub for listening to mobile `visualViewport` changes.
+void Function()? listenVisualViewportChange(
+  void Function(double height, double offsetTop) onChange,
+) =>
+    null;
+
 

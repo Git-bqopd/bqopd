@@ -132,6 +132,8 @@ class TerminalWorldEngine {
         kenneyAssetId: 'prop_crate_grenades',
         gridPos: GridCoordinate(5, 3),
         verbs: ['look', 'buy'],
+        parentId: 'proto_vendor',
+        ownerId: 'gm_world',
         state: {
           'stock': 6,
           'priceCredits': 50,
@@ -149,6 +151,8 @@ class TerminalWorldEngine {
         kenneyAssetId: 'prop_boombox_mixtape',
         gridPos: GridCoordinate(3, 2),
         verbs: ['look', 'listen'],
+        parentId: 'proto_audio_deck',
+        ownerId: 'gm_world',
         state: {
           'mixtapeTitle': 'CHROME RUST VOL. 4 — EAST DOCK SESSIONS',
           'plays': 14,
@@ -164,6 +168,8 @@ class TerminalWorldEngine {
         kenneyAssetId: 'prop_dead_drop_locker',
         gridPos: GridCoordinate(6, 1),
         verbs: ['look', 'unlock'],
+        parentId: 'proto_lockable',
+        ownerId: 'gm_world',
         state: {
           'locked': true,
           'passcode': '7742',
@@ -1087,16 +1093,27 @@ class TerminalWorldEngine {
         return TerminalEngineResult(
           state: state,
           outputLines: const [
-            'TERMINAL // SINGLE-WORLD COMMAND REFERENCE:',
-            '  look (l)              - Inspect current room, props, and occupants',
+            'TERMINAL // CONSOLE COMMAND REFERENCE:',
+            '  say <msg> ("<msg>)    - Speak live to everyone in the room',
+            '  emote <msg> (:<msg>)  - Perform an action emote for the room',
+            '  who                   - List players currently online in this room',
+            '  look (l)              - Inspect current room, exits, props & people',
+            '  go <exit> (n/s/e/w)   - Move through an exit (south, north, out, in)',
             '  examine <target> (x)  - Inspect a prop (crate, boombox, locker) or actor',
-            '  go <exit>             - Move through an exit (south, north, out, in)',
             '  buy grenade           - Buy contraband from an active room crate/vendor',
             '  listen                - Play the room boombox mixtape',
             '  unlock locker <code>  - Enter a 4-digit cipher code from a fanzine page',
-            '  kill <target>         - Ambush an actor in the room',
-            '  say <message>         - Speak to everyone in the room',
-            '  inventory (i) / status- Check gear, HP, and credits',
+            '  kill <target>              - Ambush an actor in the room',
+            '  inventory (i) / status     - Check gear, HP, and credits',
+            'MOO OBJECT BUILDER:',
+            '  @parents                   - List parent prototypes & editable slots',
+            '  @clone <parent> as <name>  - Create a child object in this room',
+            '  @messages <obj> (@msgs)    - View inherited, custom & locked msgs',
+            '  @setmsg <obj> <key>=<text> - Customize an allowed message slot',
+            '  @clearmsg <obj> <key>      - Revert a slot back to its parent',
+            '  @describe <obj>=<text>     - Set an owned object description',
+            '  @destroy <obj>             - Remove an owned child object',
+            '  read <note>                - Read a note/dead-drop in the room',
           ],
         );
 
@@ -1108,6 +1125,195 @@ class TerminalWorldEngine {
           ],
         );
     }
+  }
+
+  // ===========================================================================
+  // 4B. LIVE MULTIPLAYER CONSOLE PARSING & MUD-STYLE FORMATTING (PHASE 1)
+  // ===========================================================================
+
+  /// Expands classic MUD/MOO shorthands (`"hi` → `say hi`, `:waves` → `emote waves`,
+  /// `n` → `go north`, etc.) into a canonical `(verb, arg)` pair.
+  static ({String verb, String arg}) parseConsoleCommand(String rawInput) {
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) return (verb: '', arg: '');
+
+    if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+      return (verb: 'say', arg: trimmed.substring(1).trim());
+    }
+    if (trimmed.startsWith(':')) {
+      return (verb: 'emote', arg: trimmed.substring(1).trim());
+    }
+
+    final parts = trimmed.split(RegExp(r'\s+'));
+    final first = parts.first.toLowerCase();
+    final rest = parts.length > 1 ? parts.sublist(1).join(' ').trim() : '';
+
+    switch (first) {
+      case 'l':
+      case 'look':
+        return (verb: 'look', arg: rest);
+      case 'w':
+        return rest.isEmpty
+            ? (verb: 'go', arg: 'west')
+            : (verb: first, arg: rest);
+      case 'n':
+        return (verb: 'go', arg: 'north');
+      case 's':
+        return (verb: 'go', arg: 'south');
+      case 'e':
+        return (verb: 'go', arg: 'east');
+      case 'north':
+      case 'south':
+      case 'east':
+      case 'west':
+      case 'in':
+      case 'out':
+        return (verb: 'go', arg: first);
+      case 'go':
+      case 'move':
+      case 'walk':
+        return (verb: 'go', arg: rest.toLowerCase());
+      case 'say':
+        return (verb: 'say', arg: rest);
+      case 'emote':
+      case 'me':
+        return (verb: 'emote', arg: rest);
+      case 'who':
+      case 'users':
+      case 'players':
+        return (verb: 'who', arg: '');
+      case 'x':
+      case 'examine':
+      case 'inspect':
+        return (verb: 'examine', arg: rest);
+      case 'read':
+        return (verb: 'read', arg: rest);
+      case '@parents':
+      case '@protos':
+        return (verb: '@parents', arg: '');
+      case '@clone':
+      case '@create':
+        return (verb: '@clone', arg: rest);
+      case '@messages':
+      case '@msgs':
+        return (verb: '@messages', arg: rest);
+      case '@setmsg':
+      case '@msg':
+        return (verb: '@setmsg', arg: rest);
+      case '@clearmsg':
+        return (verb: '@clearmsg', arg: rest);
+      case '@describe':
+      case '@desc':
+        return (verb: '@describe', arg: rest);
+      case '@destroy':
+      case '@recycle':
+        return (verb: '@destroy', arg: rest);
+      case 'help':
+      case '?':
+        return (verb: 'help', arg: '');
+      default:
+        return (verb: first, arg: rest);
+    }
+  }
+
+  /// Formats a [RoomChatEvent] as a classic MUD/MOO line for [viewerId].
+  static String formatRoomChatEvent(
+    RoomChatEvent event, {
+    required String viewerId,
+  }) {
+    final isSelf = event.actorId == viewerId;
+    final name = event.actorHandle;
+    switch (event.verb) {
+      case 'say':
+        return isSelf
+            ? 'You say, "${event.text}"'
+            : '$name says, "${event.text}"';
+      case 'emote':
+        return '$name ${event.text}';
+      case 'arrive':
+        final dir = event.direction;
+        if (dir != null && dir.isNotEmpty) {
+          return '$name arrives from $dir.';
+        }
+        return '$name arrives.';
+      case 'leave':
+        final dir = event.direction;
+        if (dir != null && dir.isNotEmpty) {
+          return '$name leaves $dir.';
+        }
+        return '$name leaves.';
+      default:
+        return event.text.isNotEmpty ? event.text : '$name: ${event.verb}';
+    }
+  }
+
+  /// Resolves the opposite compass/door direction for arrival narrative messages.
+  /// E.g. walking `south` enters the destination room from `the north`.
+  static String oppositeDirection(String direction) {
+    switch (direction.toLowerCase()) {
+      case 'north':
+      case 'n':
+        return 'the south';
+      case 'south':
+      case 's':
+        return 'the north';
+      case 'east':
+      case 'e':
+        return 'the west';
+      case 'west':
+      case 'w':
+        return 'the east';
+      case 'in':
+        return 'outside';
+      case 'out':
+        return 'inside';
+      default:
+        return '';
+    }
+  }
+
+  /// Formats a live room description including exits, props, live MOO objects,
+  /// NPCs, and currently online players.
+  static List<String> describeLiveRoom({
+    required WorldRoom room,
+    required List<RoomPresence> onlinePlayers,
+    required String viewerId,
+    Map<String, WorldEntity> entities = const {},
+    List<MooObject> liveObjects = const [],
+  }) {
+    final lines = <String>[
+      '== ${room.title.toUpperCase()} ==',
+      room.description,
+    ];
+    final exits = room.exits.keys.toList();
+    lines.add(
+      exits.isEmpty
+          ? 'Exits: none'
+          : 'Exits: ${exits.join(', ')}',
+    );
+    final combinedNames = <String>[
+      ...room.objects.map((o) => o.name),
+      ...liveObjects.where((o) => !o.isPrototype).map((o) => o.name),
+    ];
+    if (combinedNames.isNotEmpty) {
+      lines.add('Here: ${combinedNames.join(', ')}');
+    }
+    final npcs = room.occupantIds
+        .map((id) => entities[id])
+        .whereType<WorldEntity>()
+        .where((e) => e.role != EntityRole.player)
+        .map((e) => e.isAlive ? e.handle : '${e.handle} [DEAD]')
+        .toList();
+    if (npcs.isNotEmpty) {
+      lines.add('NPCs: ${npcs.join(', ')}');
+    }
+    final playerNames = onlinePlayers
+        .map((p) => p.uid == viewerId ? '${p.handle} (you)' : p.handle)
+        .toList();
+    if (playerNames.isNotEmpty) {
+      lines.add('Online here: ${playerNames.join(', ')}');
+    }
+    return lines;
   }
 
   // ===========================================================================

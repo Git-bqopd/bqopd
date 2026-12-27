@@ -638,6 +638,105 @@ match /artifacts/{appId}/public/data/terminal_world/{docId} {
   allow write: if isTerminalGM();
 }
 
+// Live multiplayer rooms, append-only chat/action events, presence, and player location.
+match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/events/{eventId} {
+  allow read: if true;
+  allow create: if isSignedIn() &&
+                   request.resource.data.get('actorId', '') == request.auth.uid &&
+                   request.resource.data.get('roomId', '') == roomId &&
+                   roomId.size() > 0 && roomId.size() <= 80 &&
+                   request.resource.data.get('actorHandle', '') is string &&
+                   request.resource.data.actorHandle.size() > 0 &&
+                   request.resource.data.actorHandle.size() <= 60 &&
+                   request.resource.data.get('verb', '') in ['say', 'emote', 'arrive', 'leave', 'action'] &&
+                   request.resource.data.get('text', '') is string &&
+                   request.resource.data.text.size() <= 500 &&
+                   (!(request.resource.data.get('verb', '') in ['say', 'emote', 'action']) ||
+                     request.resource.data.text.size() > 0) &&
+                   isValidOptionalString(request.resource.data, 'direction', 32) &&
+                   request.resource.data.get('timestampMs', 0) is int;
+  allow update, delete: if isTerminalGM() || isAdmin();
+}
+
+match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/presence/{uid} {
+  allow read: if true;
+  allow create, update: if isSignedIn() &&
+                           request.auth.uid == uid &&
+                           request.resource.data.get('uid', '') == uid &&
+                           request.resource.data.get('roomId', '') == roomId &&
+                           roomId.size() > 0 && roomId.size() <= 80 &&
+                           request.resource.data.get('handle', '') is string &&
+                           request.resource.data.handle.size() > 0 &&
+                           request.resource.data.handle.size() <= 60 &&
+                           request.resource.data.get('lastSeenMs', 0) is int;
+  allow delete: if isSignedIn() &&
+                   (request.auth.uid == uid || isTerminalGM() || isAdmin());
+}
+
+match /artifacts/{appId}/public/data/terminal_world/live/entities/{uid} {
+  allow read: if true;
+  allow create, update: if isSignedIn() &&
+                           request.auth.uid == uid &&
+                           request.resource.data.get('uid', '') == uid &&
+                           request.resource.data.get('handle', '') is string &&
+                           request.resource.data.handle.size() > 0 &&
+                           request.resource.data.handle.size() <= 60 &&
+                           request.resource.data.get('currentRoomId', '') is string &&
+                           request.resource.data.currentRoomId.size() > 0 &&
+                           request.resource.data.currentRoomId.size() <= 80 &&
+                           request.resource.data.get('updatedAtMs', 0) is int;
+  allow delete: if isTerminalGM() || isAdmin();
+}
+
+// Phase 3 Parent / Child MOO Objects:
+// - Parent prototypes (`isPrototype == true`) can only be created/edited by GM/Admin.
+// - Child objects (`isPrototype == false`) can be cloned & customized by their owner
+//   (name, description, aliases, messages only; parentId/ownerId/verbs/editableMessages locked).
+match /artifacts/{appId}/public/data/terminal_world/live/objects/{objectId} {
+  allow read: if true;
+  allow create: if isTerminalGM() || isAdmin() || (
+    isSignedIn() &&
+    request.resource.data.get('isPrototype', false) == false &&
+    request.resource.data.get('ownerId', '') == request.auth.uid &&
+    request.resource.data.get('parentId', '') is string &&
+    request.resource.data.parentId.size() > 0 &&
+    request.resource.data.parentId.size() <= 64 &&
+    request.resource.data.get('roomId', '') is string &&
+    request.resource.data.roomId.size() > 0 &&
+    request.resource.data.roomId.size() <= 80 &&
+    request.resource.data.get('name', '') is string &&
+    request.resource.data.name.size() > 0 &&
+    request.resource.data.name.size() <= 80 &&
+    request.resource.data.get('description', '') is string &&
+    request.resource.data.description.size() <= 500 &&
+    request.resource.data.get('messages', {}) is map &&
+    request.resource.data.get('messages', {}).size() <= 12 &&
+    request.resource.data.get('editableMessages', []) is list &&
+    request.resource.data.get('editableMessages', []).size() == 0 &&
+    request.resource.data.get('updatedAtMs', 0) is int
+  );
+  allow update: if isTerminalGM() || isAdmin() || (
+    isSignedIn() &&
+    resource.data.get('isPrototype', false) == false &&
+    resource.data.get('ownerId', '') == request.auth.uid &&
+    request.resource.data.diff(resource.data).affectedKeys()
+      .hasOnly(['name', 'description', 'aliases', 'messages', 'updatedAtMs']) &&
+    request.resource.data.get('name', '') is string &&
+    request.resource.data.name.size() > 0 &&
+    request.resource.data.name.size() <= 80 &&
+    request.resource.data.get('description', '') is string &&
+    request.resource.data.description.size() <= 500 &&
+    request.resource.data.get('messages', {}) is map &&
+    request.resource.data.get('messages', {}).size() <= 12 &&
+    request.resource.data.get('updatedAtMs', 0) is int
+  );
+  allow delete: if isTerminalGM() || isAdmin() || (
+    isSignedIn() &&
+    resource.data.get('isPrototype', false) == false &&
+    resource.data.get('ownerId', '') == request.auth.uid
+  );
+}
+
 match /artifacts/{appId}/public/data/game_characters/{charId} {
   allow read: if true;
   allow create: if isSignedIn() &&

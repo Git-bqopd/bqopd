@@ -1262,6 +1262,37 @@ window.fsListenQueryMulti = function(path, filtersJson, orderBy, desc, dartCallb
   return unsub;
 };
 
+// Bounded real-time listener (e.g. latest N room chat events) gated behind App Check readiness.
+window.fsListenQueryLimit = function(path, orderBy, desc, limitCount, dartCallback, onErrorCallback) {
+  var cancelled = false;
+  var innerUnsub = null;
+  window.ensureAppCheckReady().then(function() {
+    if (cancelled) return;
+    let q = _applyMultiQueryFilters(db.collection(path), '', orderBy, desc, limitCount);
+    innerUnsub = q.onSnapshot(
+      function(s) {
+        let docs = s.docs.map(function(d) {
+          return {id: d.id, path: d.ref.path, exists: d.exists, data: serializeFirebaseData(d.data())};
+        });
+        dartCallback(JSON.stringify(docs));
+      },
+      function(err) {
+        if (typeof onErrorCallback === 'function') {
+          onErrorCallback(err && err.message ? err.message : String(err));
+        } else {
+          console.error("fsListenQueryLimit error on path " + path + ":", err);
+        }
+      }
+    );
+  });
+  var unsub = function() {
+    cancelled = true;
+    if (typeof innerUnsub === 'function') innerUnsub();
+  };
+  unsub.callAsFunction = unsub;
+  return unsub;
+};
+
 window.fsListenPublishedFanzineImages = function(fanzineId, dartCallback, onErrorCallback) {
   let q = db.collection('images')
     .where('usedInFanzines', 'array-contains', fanzineId)

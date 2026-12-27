@@ -455,4 +455,347 @@ void main() {
       expect(state.encounters.containsKey('ad_noodle_bar'), isFalse);
     });
   });
+
+  group('Phase 1 Live Console — Room Chat, Presence & Command Parsing', () {
+    test('parseConsoleCommand expands MUD shorthands accurately', () {
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('"hello room'),
+        equals((verb: 'say', arg: 'hello room')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand(':waves slowly.'),
+        equals((verb: 'emote', arg: 'waves slowly.')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('n'),
+        equals((verb: 'go', arg: 'north')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('south'),
+        equals((verb: 'go', arg: 'south')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('who'),
+        equals((verb: 'who', arg: '')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('l'),
+        equals((verb: 'look', arg: '')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('?'),
+        equals((verb: 'help', arg: '')),
+      );
+    });
+
+    test('formatRoomChatEvent renders self vs remote MUD messages and directions', () {
+      const sayEvt = RoomChatEvent(
+        id: 'e1',
+        roomId: 'room_warehouse_7g_east',
+        actorId: 'u1',
+        actorHandle: 'kevin',
+        verb: 'say',
+        text: 'anyone here?',
+        timestampMs: 1000,
+      );
+      expect(
+        TerminalWorldEngine.formatRoomChatEvent(sayEvt, viewerId: 'u1'),
+        equals('You say, "anyone here?"'),
+      );
+      expect(
+        TerminalWorldEngine.formatRoomChatEvent(sayEvt, viewerId: 'u2'),
+        equals('kevin says, "anyone here?"'),
+      );
+
+      const emoteEvt = RoomChatEvent(
+        id: 'e2',
+        roomId: 'room_warehouse_7g_east',
+        actorId: 'u2',
+        actorHandle: 'nyx',
+        verb: 'emote',
+        text: 'lights a cigarette.',
+        timestampMs: 2000,
+      );
+      expect(
+        TerminalWorldEngine.formatRoomChatEvent(emoteEvt, viewerId: 'u1'),
+        equals('nyx lights a cigarette.'),
+      );
+
+      const arriveEvt = RoomChatEvent(
+        id: 'e3',
+        roomId: 'room_alley_7g_west',
+        actorId: 'u1',
+        actorHandle: 'kevin',
+        verb: 'arrive',
+        text: '',
+        direction: 'the north',
+        timestampMs: 3000,
+      );
+      expect(
+        TerminalWorldEngine.oppositeDirection('south'),
+        equals('the north'),
+      );
+      expect(
+        TerminalWorldEngine.formatRoomChatEvent(arriveEvt, viewerId: 'u2'),
+        equals('kevin arrives from the north.'),
+      );
+
+      const leaveEvt = RoomChatEvent(
+        id: 'e4',
+        roomId: 'room_warehouse_7g_east',
+        actorId: 'u1',
+        actorHandle: 'kevin',
+        verb: 'leave',
+        text: '',
+        direction: 'south',
+        timestampMs: 4000,
+      );
+      expect(
+        TerminalWorldEngine.formatRoomChatEvent(leaveEvt, viewerId: 'u2'),
+        equals('kevin leaves south.'),
+      );
+    });
+
+    test('RoomChatEvent, RoomPresence & TerminalPlayerSession round-trip JSON and TTL', () {
+      const event = RoomChatEvent(
+        id: 'evt_1',
+        roomId: 'room_warehouse_7g_east',
+        actorId: 'u1',
+        actorHandle: 'kevin',
+        verb: 'say',
+        text: 'test message',
+        timestampMs: 1700000000000,
+      );
+      expect(
+        RoomChatEvent.fromMap('evt_1', event.toMap()),
+        equals(event),
+      );
+
+      const presence = RoomPresence(
+        uid: 'u1',
+        handle: 'kevin',
+        roomId: 'room_warehouse_7g_east',
+        lastSeenMs: 100000,
+      );
+      expect(RoomPresence.fromMap('u1', presence.toMap()), equals(presence));
+      expect(presence.isOnlineAt(150000), isTrue);
+      expect(presence.isOnlineAt(200000), isFalse);
+
+      const session = TerminalPlayerSession(
+        uid: 'u1',
+        handle: 'kevin',
+        currentRoomId: 'room_alley_7g_west',
+        updatedAtMs: 123456,
+      );
+      expect(
+        TerminalPlayerSession.fromMap('u1', session.toMap()),
+        equals(session),
+      );
+    });
+
+    test('describeLiveRoom prints exits, props, NPCs, and online players', () {
+      final state = TerminalWorldEngine.seedSector7G();
+      final room = state.rooms[TerminalWorldEngine.warehouseRoomId]!;
+      final lines = TerminalWorldEngine.describeLiveRoom(
+        room: room,
+        viewerId: 'u1',
+        onlinePlayers: const [
+          RoomPresence(
+            uid: 'u1',
+            handle: 'kevin',
+            roomId: TerminalWorldEngine.warehouseRoomId,
+            lastSeenMs: 1000,
+          ),
+          RoomPresence(
+            uid: 'u2',
+            handle: 'nyx',
+            roomId: TerminalWorldEngine.warehouseRoomId,
+            lastSeenMs: 1000,
+          ),
+        ],
+        entities: state.entities,
+      );
+      final joined = lines.join('\n');
+      expect(joined, contains('Exits: south, out, alley'));
+      expect(joined, contains('Online here: kevin (you), nyx'));
+      expect(joined, contains('Razor'));
+    });
+  });
+
+  group('Phase 3 MOO Parent / Child Object System', () {
+    test('cloning a prototype inherits verbs and messages, and updates flow down from parent', () {
+      final initialCatalog = MooObjectSystem.buildCatalog(const []);
+      final noteProto = initialCatalog[MooObjectSystem.protoNoteId]!;
+
+      final child = MooObjectSystem.cloneFromPrototype(
+        prototype: noteProto,
+        newId: 'obj_flyer_001',
+        name: 'Torn Flyer',
+        ownerId: 'u_kevin',
+        roomId: TerminalWorldEngine.warehouseRoomId,
+        nowMs: 1700000001000,
+      );
+      expect(child.parentId, equals('proto_note'));
+      expect(child.isPrototype, isFalse);
+      expect(child.messages, isEmpty);
+
+      final catalogWithChild = MooObjectSystem.buildCatalog([child]);
+      expect(
+        MooObjectSystem.resolveVerbs(child, catalogWithChild),
+        containsAll(['look', 'read']),
+      );
+      expect(
+        MooObjectSystem.resolveMessage(
+          child,
+          'oread_msg',
+          catalogWithChild,
+          tokens: {'actor': 'nyx'},
+        ),
+        equals('nyx reads Torn Flyer.'),
+      );
+
+      // GM edits the parent prototype — child inherits immediately without editing child
+      final updatedProto = noteProto.copyWith(
+        messages: {
+          ...noteProto.messages,
+          'oread_msg': '%actor% squints at %object% under the neon.',
+        },
+      );
+      final updatedCatalog =
+          MooObjectSystem.buildCatalog([updatedProto, child]);
+      expect(
+        MooObjectSystem.resolveMessage(
+          child,
+          'oread_msg',
+          updatedCatalog,
+          tokens: {'actor': 'nyx'},
+        ),
+        equals('nyx squints at Torn Flyer under the neon.'),
+      );
+    });
+
+    test('child owners can only edit allowlisted messages on their own objects; GMs bypass', () {
+      final base = MooObjectSystem.buildCatalog(const []);
+      final child = MooObjectSystem.cloneFromPrototype(
+        prototype: base[MooObjectSystem.protoNoteId]!,
+        newId: 'obj_note_99',
+        name: 'Dead Drop Note',
+        ownerId: 'u_owner',
+        roomId: TerminalWorldEngine.warehouseRoomId,
+        nowMs: 123,
+      );
+      final catalog = MooObjectSystem.buildCatalog([child]);
+
+      // Owner CAN edit `read_msg` (in proto_note.editableMessages)
+      expect(
+        MooObjectSystem.canEditMessage(
+          obj: child,
+          key: 'read_msg',
+          actorId: 'u_owner',
+          isGm: false,
+          catalog: catalog,
+        ).allowed,
+        isTrue,
+      );
+
+      // Owner CANNOT edit `oread_msg` (locked on parent!)
+      final lockedCheck = MooObjectSystem.canEditMessage(
+        obj: child,
+        key: 'oread_msg',
+        actorId: 'u_owner',
+        isGm: false,
+        catalog: catalog,
+      );
+      expect(lockedCheck.allowed, isFalse);
+      expect(lockedCheck.reason, contains('locked by parent'));
+
+      // Non-owner CANNOT edit `read_msg`
+      expect(
+        MooObjectSystem.canEditMessage(
+          obj: child,
+          key: 'read_msg',
+          actorId: 'u_other',
+          isGm: false,
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+
+      // Non-GM CANNOT edit parent prototype directly
+      expect(
+        MooObjectSystem.canEditMessage(
+          obj: base[MooObjectSystem.protoNoteId]!,
+          key: 'read_msg',
+          actorId: 'u_owner',
+          isGm: false,
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+
+      // GM CAN edit locked slots and parent prototypes
+      expect(
+        MooObjectSystem.canEditMessage(
+          obj: child,
+          key: 'oread_msg',
+          actorId: 'u_gm',
+          isGm: true,
+          catalog: catalog,
+        ).allowed,
+        isTrue,
+      );
+    });
+
+    test('inheritance chain guards against cycles and round-trips MooObject fields', () {
+      const a = MooObject(
+        id: 'obj_a',
+        name: 'A',
+        description: 'A',
+        kenneyAssetId: 'prop_cargo_pallet',
+        parentId: 'obj_b',
+        messages: {'read_msg': 'from A'},
+        editableMessages: ['read_msg'],
+        updatedAtMs: 55,
+      );
+      const b = MooObject(
+        id: 'obj_b',
+        name: 'B',
+        description: 'B',
+        kenneyAssetId: 'prop_cargo_pallet',
+        parentId: 'obj_a',
+      );
+      final chain = MooObjectSystem.inheritanceChain(a, {'obj_a': a, 'obj_b': b});
+      expect(chain.map((o) => o.id).toList(), equals(['obj_a', 'obj_b']));
+
+      final roundTripped = MooObject.fromMap(a.toMap());
+      expect(roundTripped, equals(a));
+    });
+
+    test('parseConsoleCommand recognizes Phase 3 MOO builder commands', () {
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('@parents'),
+        equals((verb: '@parents', arg: '')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('@clone proto_note as Flyer'),
+        equals((verb: '@clone', arg: 'proto_note as Flyer')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('@msgs flyer'),
+        equals((verb: '@messages', arg: 'flyer')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('@setmsg flyer read_msg=Meet at Pier 4'),
+        equals((verb: '@setmsg', arg: 'flyer read_msg=Meet at Pier 4')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('@desc flyer=Taped under the awning'),
+        equals((verb: '@describe', arg: 'flyer=Taped under the awning')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('read flyer'),
+        equals((verb: 'read', arg: 'flyer')),
+      );
+    });
+  });
 }

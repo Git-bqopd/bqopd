@@ -66,8 +66,15 @@ class _TerminalSingleWorldWorkstationState
     extends State<_TerminalSingleWorldWorkstation> {
   late final IGameService _gameService;
   late final String _webarContainerId;
+  late final String _consoleLogId;
+  late final String _consoleInputId;
 
   StreamSubscription<WorldStateSnapshot>? _worldSub;
+  StreamSubscription<List<RoomChatEvent>>? _roomEventsSub;
+  StreamSubscription<List<RoomPresence>>? _roomPresenceSub;
+  Timer? _presenceHeartbeatTimer;
+  void Function()? _disposeEscapeListener;
+  void Function()? _disposeViewportListener;
   WorldStateSnapshot _worldState = TerminalWorldEngine.seedSector7G();
 
   _TerminalTab _activeTab = _TerminalTab.encounter;
@@ -80,16 +87,42 @@ class _TerminalSingleWorldWorkstationState
   bool _isMixtapeAudioPlaying = false;
   bool _isBusy = false;
 
+  // Phase 2 Blowtorch-style fullscreen console state
+  bool _isConsoleFullscreen = false;
+  double? _viewportHeightPx;
+  double _viewportOffsetTopPx = 0;
+  bool _hasUnreadBelow = false;
+  final List<String> _commandHistory = <String>[];
+  int _historyIndex = -1;
+  String _historyDraft = '';
+
+  // Phase 1 live multiplayer room state
+  String _currentRoomId = TerminalWorldEngine.warehouseRoomId;
+  String? _resolvedHandle;
+  String? _liveSessionUid;
+  bool _liveRoomInitialized = false;
+  List<RoomPresence> _roomPresence = const [];
+  final Set<String> _seenLiveEventIds = <String>{};
+
+  // Phase 3 live parent/child MOO objects state
+  StreamSubscription<List<MooObject>>? _liveObjectsSub;
+  List<MooObject> _liveObjects = const [];
+  bool _isTerminalGm = false;
+  String? _checkedGmUid;
+
   final List<String> _consoleLogs = [
     'TERMINAL // SINGLE CANONICAL WORLD [SECTOR 7G]',
-    'Zero shards · Zero reboots · Every printed page & SSH session shares state.',
+    'Type "help" for commands · "hi to speak · :waves to emote · who to list players.',
   ];
 
   @override
   void initState() {
     super.initState();
     _gameService = createGameService();
-    _webarContainerId = 'terminal-webar-${identityHashCode(this)}';
+    final hash = identityHashCode(this);
+    _webarContainerId = 'terminal-webar-$hash';
+    _consoleLogId = 'terminal-console-log-$hash';
+    _consoleInputId = 'terminal-console-input-$hash';
     if (kIsWeb) {
       _subscribeCanonicalWorld();
     }
@@ -113,6 +146,15 @@ class _TerminalSingleWorldWorkstationState
   @override
   void dispose() {
     _worldSub?.cancel();
+    _presenceHeartbeatTimer?.cancel();
+    _roomEventsSub?.cancel();
+    _roomPresenceSub?.cancel();
+    _liveObjectsSub?.cancel();
+    _teardownFullscreenChrome();
+    final uid = getCurrentUserId();
+    if (kIsWeb && uid != null && uid.isNotEmpty && _liveRoomInitialized) {
+      unawaited(_gameService.removeRoomPresence(_currentRoomId, uid));
+    }
     if (kIsWeb) {
       disposeTerminalWebAr(_webarContainerId);
       if (_isMixtapeAudioPlaying) {
@@ -182,15 +224,706 @@ class _TerminalSingleWorldWorkstationState
     }
   }
 
-  void _appendLogs(Iterable<String> lines) {
+  void _appendLogs(Iterable<String> lines, {bool forceScroll = false}) {
+    final bool shouldAutoScroll = forceScroll ||
+        !kIsWeb ||
+        isContainerNearBottom(_consoleLogId);
+    bool addedAny = false;
     for (final line in lines) {
       if (line.trim().isNotEmpty) {
         _consoleLogs.add(line);
+        addedAny = true;
       }
     }
-    if (_consoleLogs.length > 60) {
-      _consoleLogs.removeRange(0, _consoleLogs.length - 60);
+    if (_consoleLogs.length > 200) {
+      _consoleLogs.removeRange(0, _consoleLogs.length - 200);
     }
+    if (addedAny && kIsWeb && _activeTab == _TerminalTab.subnetConsole) {
+      if (shouldAutoScroll) {
+        _hasUnreadBelow = false;
+        _scheduleConsoleScrollBottom();
+      } else {
+        _hasUnreadBelow = true;
+      }
+    }
+  }
+
+  void _scheduleConsoleScrollBottom({bool smooth = false}) {
+    if (!kIsWeb) return;
+    Future<void>.delayed(const Duration(milliseconds: 24), () {
+      if (!mounted) return;
+      scrollContainerToBottom(_consoleLogId, smooth: smooth);
+    });
+  }
+
+  void _setConsoleFullscreen(bool enabled) {
+    if (_isConsoleFullscreen == enabled) return;
+    if (enabled) {
+      _isConsoleFullscreen = true;
+      if (kIsWeb) {
+        setBodyScrollLocked(true);
+        _disposeEscapeListener?.call();
+        _disposeEscapeListener = listenEscapeKey(() {
+          if (mounted && _isConsoleFullscreen) {
+            _setConsoleFullscreen(false);
+          }
+        });
+        _disposeViewportListener?.call();
+        _disposeViewportListener = listenVisualViewportChange((h, offsetTop) {
+          if (!mounted || !_isConsoleFullscreen) return;
+          final double? nextH = h > 0 ? h : null;
+          final double nextTop = h > 0 ? offsetTop : 0;
+          if (_viewportHeightPx != nextH || _viewportOffsetTopPx != nextTop) {
+            setState(() {
+              _viewportHeightPx = nextH;
+              _viewportOffsetTopPx = nextTop;
+            });
+          }
+        });
+      }
+      if (mounted) {
+        setState(() {
+          _hasUnreadBelow = false;
+        });
+      }
+      if (kIsWeb) {
+        _scheduleConsoleScrollBottom();
+        Future<void>.delayed(const Duration(milliseconds: 60), () {
+          if (mounted) focusElementById(_consoleInputId);
+        });
+      }
+    } else {
+      _teardownFullscreenChrome();
+      if (mounted) {
+        setState(() {
+          _isConsoleFullscreen = false;
+          _viewportHeightPx = null;
+          _viewportOffsetTopPx = 0;
+        });
+      }
+    }
+  }
+
+  void _teardownFullscreenChrome() {
+    if (kIsWeb) {
+      setBodyScrollLocked(false);
+    }
+    _disposeEscapeListener?.call();
+    _disposeEscapeListener = null;
+    _disposeViewportListener?.call();
+    _disposeViewportListener = null;
+  }
+
+  void _recordCommandHistory(String cmd) {
+    if (cmd.isEmpty) return;
+    if (_commandHistory.isEmpty || _commandHistory.last != cmd) {
+      _commandHistory.add(cmd);
+      if (_commandHistory.length > 40) {
+        _commandHistory.removeAt(0);
+      }
+    }
+    _historyIndex = -1;
+    _historyDraft = '';
+  }
+
+  void _handleConsoleKeyDown(dynamic event) {
+    final key = getEventKey(event);
+    if (key == 'ArrowUp') {
+      if (_commandHistory.isEmpty) return;
+      event.preventDefault();
+      if (_historyIndex == -1) {
+        _historyDraft = _consoleInput;
+        _historyIndex = _commandHistory.length - 1;
+      } else if (_historyIndex > 0) {
+        _historyIndex--;
+      }
+      final recalled = _commandHistory[_historyIndex];
+      setState(() => _consoleInput = recalled);
+      setInputValueById(_consoleInputId, recalled);
+    } else if (key == 'ArrowDown') {
+      if (_historyIndex == -1) return;
+      event.preventDefault();
+      if (_historyIndex < _commandHistory.length - 1) {
+        _historyIndex++;
+        final recalled = _commandHistory[_historyIndex];
+        setState(() => _consoleInput = recalled);
+        setInputValueById(_consoleInputId, recalled);
+      } else {
+        _historyIndex = -1;
+        setState(() => _consoleInput = _historyDraft);
+        setInputValueById(_consoleInputId, _historyDraft);
+      }
+    }
+  }
+
+  // --- Phase 1 Live Multiplayer Room Chat, Presence & Navigation ---
+
+  List<RoomPresence> _activeOnlinePlayers() {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    return _roomPresence.where((p) => p.isOnlineAt(nowMs)).toList();
+  }
+
+  WorldRoom? _resolveConsoleRoom() {
+    return _worldState.rooms[_currentRoomId] ??
+        _worldState.rooms[TerminalWorldEngine.warehouseRoomId] ??
+        (_worldState.rooms.isNotEmpty ? _worldState.rooms.values.first : null);
+  }
+
+  Future<String> _ensurePlayerHandle(String uid) async {
+    if (_resolvedHandle != null && _liveSessionUid == uid) {
+      return _resolvedHandle!;
+    }
+    String handle = '';
+    try {
+      final raw = await fsGetDoc('profiles/$uid');
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      if (decoded['exists'] == true && decoded['data'] is Map) {
+        final data = Map<String, dynamic>.from(decoded['data'] as Map);
+        final username = data['username']?.toString().trim() ?? '';
+        final displayName = data['displayName']?.toString().trim() ?? '';
+        if (username.isNotEmpty) {
+          handle = username;
+        } else if (displayName.isNotEmpty) {
+          handle = displayName;
+        }
+      }
+    } catch (_) {}
+
+    if (handle.isEmpty) {
+      final email = getCurrentUserEmail();
+      if (email != null && email.contains('@')) {
+        handle = email.split('@').first.trim();
+      }
+    }
+    if (handle.isEmpty) {
+      handle = uid.length > 8 ? 'Runner_${uid.substring(0, 6)}' : uid;
+    }
+    if (handle.length > 60) {
+      handle = handle.substring(0, 60);
+    }
+    _resolvedHandle = handle;
+    _liveSessionUid = uid;
+    return handle;
+  }
+
+  Future<void> _ensureLiveConsoleConnected() async {
+    if (!kIsWeb) return;
+    final uid = getCurrentUserId();
+    final isSignedIn = uid != null && uid.isNotEmpty;
+
+    if (_liveRoomInitialized && _liveSessionUid == (isSignedIn ? uid : null)) {
+      return;
+    }
+
+    _liveRoomInitialized = true;
+    String targetRoomId = _currentRoomId;
+
+    if (isSignedIn) {
+      final handle = await _ensurePlayerHandle(uid);
+      final savedSession = await _gameService.getTerminalPlayerSession(uid);
+      if (savedSession != null &&
+          _worldState.rooms.containsKey(savedSession.currentRoomId)) {
+        targetRoomId = savedSession.currentRoomId;
+      } else if (!_worldState.rooms.containsKey(targetRoomId)) {
+        targetRoomId = TerminalWorldEngine.warehouseRoomId;
+      }
+      if (!mounted) return;
+      await _gameService.upsertTerminalPlayerSession(
+        TerminalPlayerSession(
+          uid: uid,
+          handle: handle,
+          currentRoomId: targetRoomId,
+          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    } else {
+      _liveSessionUid = null;
+      _resolvedHandle = null;
+      if (!_worldState.rooms.containsKey(targetRoomId)) {
+        targetRoomId = TerminalWorldEngine.warehouseRoomId;
+      }
+    }
+
+    if (!mounted) return;
+    _ensureLiveObjectsSubscribed();
+    if (isSignedIn) {
+      unawaited(_ensureGmStatus(uid));
+    } else {
+      _isTerminalGm = false;
+      _checkedGmUid = null;
+    }
+    _subscribeToLiveRoom(targetRoomId, announceArrival: isSignedIn);
+
+    final room = _worldState.rooms[targetRoomId];
+    if (room != null && mounted) {
+      setState(() {
+        _appendLogs(
+          TerminalWorldEngine.describeLiveRoom(
+            room: room,
+            onlinePlayers: _activeOnlinePlayers(),
+            viewerId: _resolveActorId(),
+            entities: _worldState.entities,
+          ),
+        );
+      });
+    }
+
+    _presenceHeartbeatTimer?.cancel();
+    if (isSignedIn) {
+      await _sendPresenceHeartbeat(targetRoomId, uid);
+      _presenceHeartbeatTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) {
+          if (!mounted) return;
+          final currentUid = getCurrentUserId();
+          if (currentUid != null && currentUid.isNotEmpty) {
+            unawaited(_sendPresenceHeartbeat(_currentRoomId, currentUid));
+          }
+        },
+      );
+    }
+  }
+
+  void _subscribeToLiveRoom(
+    String roomId, {
+    bool announceArrival = false,
+    String arrivalDirection = '',
+  }) {
+    _roomEventsSub?.cancel();
+    _roomPresenceSub?.cancel();
+    _currentRoomId = roomId;
+    _seenLiveEventIds.clear();
+    _roomPresence = const [];
+
+    _roomEventsSub = _gameService
+        .watchLiveRoomEvents(roomId, limit: 50)
+        .listen((events) {
+      if (!mounted || _currentRoomId != roomId) return;
+      final newLines = <String>[];
+      final viewerId = _resolveActorId();
+      for (final evt in events) {
+        if (evt.id.isNotEmpty && !_seenLiveEventIds.add(evt.id)) continue;
+        newLines.add(
+          TerminalWorldEngine.formatRoomChatEvent(evt, viewerId: viewerId),
+        );
+      }
+      if (newLines.isNotEmpty) {
+        setState(() {
+          _appendLogs(newLines);
+        });
+      }
+    });
+
+    _roomPresenceSub = _gameService.watchRoomPresence(roomId).listen((list) {
+      if (!mounted || _currentRoomId != roomId) return;
+      setState(() {
+        _roomPresence = list;
+      });
+    });
+
+    if (announceArrival) {
+      final uid = getCurrentUserId();
+      if (uid != null && uid.isNotEmpty) {
+        unawaited(() async {
+          final handle = await _ensurePlayerHandle(uid);
+          await _gameService.publishRoomChatEvent(
+            RoomChatEvent(
+              roomId: roomId,
+              actorId: uid,
+              actorHandle: handle,
+              verb: 'arrive',
+              text: '',
+              direction: arrivalDirection.isNotEmpty ? arrivalDirection : null,
+              timestampMs: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
+        }());
+      }
+    }
+  }
+
+  Future<void> _sendPresenceHeartbeat(String roomId, String uid) async {
+    try {
+      final handle = await _ensurePlayerHandle(uid);
+      await _gameService.heartbeatRoomPresence(
+        RoomPresence(
+          uid: uid,
+          handle: handle,
+          roomId: roomId,
+          lastSeenMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    } catch (_) {
+      // Ignore transient offline/App Check hiccups during background heartbeat
+    }
+  }
+
+  // --- Phase 3 Parent / Child MOO Objects Helpers ---
+
+  void _ensureLiveObjectsSubscribed() {
+    if (_liveObjectsSub != null) return;
+    _liveObjectsSub = _gameService.watchLiveMooObjects().listen((list) {
+      if (!mounted) return;
+      setState(() {
+        _liveObjects = list;
+      });
+    });
+  }
+
+  Future<bool> _ensureGmStatus(String uid) async {
+    if (_checkedGmUid == uid) return _isTerminalGm;
+    bool gm = false;
+    try {
+      final raw = await fsGetDoc('roles/$uid');
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      if (decoded['exists'] == true && decoded['data'] is Map) {
+        final data = Map<String, dynamic>.from(decoded['data'] as Map);
+        gm = data['terminalGM'] == true || data['admin'] == true;
+      }
+    } catch (_) {}
+    _checkedGmUid = uid;
+    _isTerminalGm = gm;
+    return gm;
+  }
+
+  Map<String, MooObject> _mooCatalog() =>
+      MooObjectSystem.buildCatalog(_liveObjects);
+
+  List<MooObject> _liveObjectsInRoom(String roomId) => _liveObjects
+      .where((o) => !o.isPrototype && o.roomId == roomId)
+      .toList();
+
+  MooObject? _findMooObject(
+    String query, {
+    required WorldRoom? room,
+    bool includePrototypes = true,
+  }) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    final catalog = _mooCatalog();
+
+    // 1. Live objects in the current room first
+    final roomLive = _liveObjectsInRoom(_currentRoomId);
+    for (final obj in roomLive) {
+      if (obj.matchesTarget(q)) return obj;
+    }
+    // 2. Seeded room props (overlayed if a live override shares the same id)
+    if (room != null) {
+      for (final prop in room.objects) {
+        final effective = catalog[prop.id] ?? prop;
+        if (effective.matchesTarget(q) || prop.matchesTarget(q)) {
+          return effective;
+        }
+      }
+    }
+    // 3. Prototypes (e.g. `@messages proto_note`)
+    if (includePrototypes) {
+      for (final obj in catalog.values) {
+        if (obj.isPrototype && obj.matchesTarget(q)) return obj;
+      }
+    }
+    return null;
+  }
+
+  Future<List<String>?> _tryHandleMooCommand({
+    required ({String verb, String arg}) parsed,
+    required WorldRoom? room,
+    required String? uid,
+    required bool isSignedIn,
+  }) async {
+    final verb = parsed.verb;
+    final arg = parsed.arg.trim();
+    final catalog = _mooCatalog();
+
+    if (verb == '@parents') {
+      return MooObjectSystem.formatParentList(catalog);
+    }
+
+    if (verb == '@messages') {
+      if (arg.isEmpty) {
+        return const ['Usage: @messages <object or prototypeId>'];
+      }
+      final obj = _findMooObject(arg, room: room);
+      if (obj == null) {
+        return ['No object matching "$arg" found here (try @parents).'];
+      }
+      final isGm = isSignedIn ? await _ensureGmStatus(uid!) : false;
+      return MooObjectSystem.formatMessagesView(obj, catalog, isGm: isGm);
+    }
+
+    if (verb == 'examine') {
+      if (arg.isEmpty) {
+        return const ['Examine what?'];
+      }
+      final obj = _findMooObject(arg, room: room);
+      if (obj == null) {
+        return null; // fall through to legacy engine for actors/props
+      }
+      final itemName = obj.state['itemName']?.toString() ??
+          obj.state['mixtapeTitle']?.toString() ??
+          'item';
+      final price = obj.state['priceCredits']?.toString() ?? '0';
+      final rendered = MooObjectSystem.resolveMessage(
+        obj,
+        'examine_msg',
+        catalog,
+        tokens: {
+          'actor': _resolvedHandle ?? 'you',
+          'room': room?.title ?? _currentRoomId,
+          'item': itemName,
+          'price': price,
+        },
+        fallback: obj.description,
+      );
+      final verbs = MooObjectSystem.resolveVerbs(obj, catalog);
+      final editable = MooObjectSystem.resolveEditableMessages(obj, catalog);
+      return [
+        '== ${obj.name.toUpperCase()} (${obj.id}) ==',
+        if (obj.description.isNotEmpty) obj.description,
+        if (rendered.isNotEmpty && rendered != obj.description) rendered,
+        obj.isPrototype
+            ? 'Type: PARENT PROTOTYPE · Child-editable: [${obj.editableMessages.join(', ')}]'
+            : 'Parent: ${obj.parentId ?? MooObjectSystem.protoRootId} · Verbs: [${verbs.join(', ')}] · Editable msgs: [${editable.join(', ')}]',
+      ];
+    }
+
+    if (verb == 'read') {
+      if (arg.isEmpty) return const ['Read what?'];
+      final obj = _findMooObject(arg, room: room, includePrototypes: false);
+      if (obj == null) {
+        return ['No readable object matching "$arg" in this room.'];
+      }
+      final verbs = MooObjectSystem.resolveVerbs(obj, catalog);
+      if (!verbs.contains('read')) {
+        return ['You cannot read "${obj.name}".'];
+      }
+      final handle = isSignedIn
+          ? await _ensurePlayerHandle(uid!)
+          : (_resolvedHandle ?? 'Someone');
+      final readText = MooObjectSystem.resolveMessage(
+        obj,
+        'read_msg',
+        catalog,
+        tokens: {
+          'actor': handle,
+          'room': room?.title ?? _currentRoomId,
+        },
+        fallback: obj.description.isNotEmpty ? obj.description : '(blank)',
+      );
+      if (isSignedIn) {
+        final broadcast = MooObjectSystem.resolveMessage(
+          obj,
+          'oread_msg',
+          catalog,
+          tokens: {
+            'actor': handle,
+            'room': room?.title ?? _currentRoomId,
+          },
+        );
+        if (broadcast.isNotEmpty) {
+          unawaited(
+            _gameService.publishRoomChatEvent(
+              RoomChatEvent(
+                roomId: _currentRoomId,
+                actorId: uid!,
+                actorHandle: handle,
+                verb: 'action',
+                text: broadcast,
+                timestampMs: DateTime.now().millisecondsSinceEpoch,
+              ),
+            ),
+          );
+        }
+      }
+      return ['[${obj.name}] $readText'];
+    }
+
+    // Mutating MOO builder commands require authentication
+    if (verb == '@clone' ||
+        verb == '@setmsg' ||
+        verb == '@clearmsg' ||
+        verb == '@describe' ||
+        verb == '@destroy') {
+      if (!isSignedIn) {
+        return const ['Sign in to create or edit MOO objects.'];
+      }
+      final isGm = await _ensureGmStatus(uid!);
+
+      if (verb == '@clone') {
+        final match = RegExp(
+          r'^(\S+)\s+(?:as|named)\s+(.+)$',
+          caseSensitive: false,
+        ).firstMatch(arg);
+        if (match == null) {
+          return const [
+            'Usage: @clone <parentId> as <object name>',
+            'Example: @clone proto_note as Torn Flyer',
+          ];
+        }
+        final parentId = match.group(1)!.trim().toLowerCase();
+        final name = match.group(2)!.trim();
+        if (name.length > MooObjectSystem.maxObjectNameLength) {
+          return [
+            'Object name must be <= ${MooObjectSystem.maxObjectNameLength} characters.',
+          ];
+        }
+        final proto = catalog[parentId];
+        if (proto == null || !proto.isPrototype) {
+          return [
+            'Unknown parent prototype "$parentId". Type @parents to list valid parents.',
+          ];
+        }
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final newId = MooObjectSystem.buildChildId(proto.id, name, nowMs);
+        final child = MooObjectSystem.cloneFromPrototype(
+          prototype: proto,
+          newId: newId,
+          name: name,
+          ownerId: uid!,
+          roomId: _currentRoomId,
+          nowMs: nowMs,
+        );
+        await _gameService.upsertMooObject(child);
+        final editable =
+            MooObjectSystem.resolveEditableMessages(child, catalog);
+        final handle = await _ensurePlayerHandle(uid);
+        unawaited(
+          _gameService.publishRoomChatEvent(
+            RoomChatEvent(
+              roomId: _currentRoomId,
+              actorId: uid,
+              actorHandle: handle,
+              verb: 'action',
+              text: '$handle places ${child.name} here.',
+              timestampMs: nowMs,
+            ),
+          ),
+        );
+        return [
+          'Cloned "${child.name}" ($newId) from ${proto.id}.',
+          'Editable slots: ${editable.join(', ')} (try @messages $newId)',
+        ];
+      }
+
+      if (verb == '@setmsg') {
+        final eqIdx = arg.indexOf('=');
+        if (eqIdx <= 0) {
+          return const ['Usage: @setmsg <object> <key> = <message>'];
+        }
+        final lhs = arg.substring(0, eqIdx).trim();
+        final value = arg.substring(eqIdx + 1).trim();
+        final lhsTokens =
+            lhs.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+        if (lhsTokens.length < 2) {
+          return const ['Usage: @setmsg <object> <key> = <message>'];
+        }
+        final key = lhsTokens.last.toLowerCase();
+        final targetQuery = lhsTokens.sublist(0, lhsTokens.length - 1).join(' ');
+        final obj = _findMooObject(targetQuery, room: room);
+        if (obj == null) {
+          return ['No object matching "$targetQuery" found here.'];
+        }
+        final check = MooObjectSystem.canEditMessage(
+          obj: obj,
+          key: key,
+          actorId: uid!,
+          isGm: isGm,
+          catalog: catalog,
+        );
+        if (!check.allowed) {
+          return ['DENIED: ${check.reason}'];
+        }
+        final valErr = MooObjectSystem.validateMessageText(value);
+        if (valErr != null) {
+          return ['DENIED: $valErr'];
+        }
+        final updatedMsgs = Map<String, String>.from(obj.messages)
+          ..[key] = value;
+        final updated = obj.copyWith(
+          messages: updatedMsgs,
+          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        await _gameService.upsertMooObject(updated);
+        return [
+          'Set $key on "${obj.name}" -> "$value"',
+        ];
+      }
+
+      if (verb == '@clearmsg') {
+        final tokens =
+            arg.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+        if (tokens.length < 2) {
+          return const ['Usage: @clearmsg <object> <key>'];
+        }
+        final key = tokens.last.toLowerCase();
+        final targetQuery = tokens.sublist(0, tokens.length - 1).join(' ');
+        final obj = _findMooObject(targetQuery, room: room);
+        if (obj == null) {
+          return ['No object matching "$targetQuery" found here.'];
+        }
+        final check = MooObjectSystem.canEditMessage(
+          obj: obj,
+          key: key,
+          actorId: uid!,
+          isGm: isGm,
+          catalog: catalog,
+        );
+        if (!check.allowed) {
+          return ['DENIED: ${check.reason}'];
+        }
+        final updatedMsgs = Map<String, String>.from(obj.messages)..remove(key);
+        await _gameService.upsertMooObject(
+          obj.copyWith(
+            messages: updatedMsgs,
+            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        return [
+          'Cleared custom "$key" on "${obj.name}". Now inherits from ${obj.parentId ?? MooObjectSystem.protoRootId}.',
+        ];
+      }
+
+      if (verb == '@describe') {
+        final eqIdx = arg.indexOf('=');
+        if (eqIdx <= 0) {
+          return const ['Usage: @describe <object> = <description>'];
+        }
+        final targetQuery = arg.substring(0, eqIdx).trim();
+        final desc = arg.substring(eqIdx + 1).trim();
+        if (desc.length > 500) {
+          return const ['DENIED: Description must be <= 500 characters.'];
+        }
+        final obj = _findMooObject(targetQuery, room: room);
+        if (obj == null) {
+          return ['No object matching "$targetQuery" found here.'];
+        }
+        if (!isGm && (obj.isPrototype || obj.ownerId != uid)) {
+          return ['DENIED: You do not own "${obj.name}".'];
+        }
+        await _gameService.upsertMooObject(
+          obj.copyWith(
+            description: desc,
+            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        return ['Updated description for "${obj.name}".'];
+      }
+
+      if (verb == '@destroy') {
+        if (arg.isEmpty) return const ['Usage: @destroy <object>'];
+        final obj = _findMooObject(arg, room: room, includePrototypes: isGm);
+        if (obj == null) {
+          return ['No object matching "$arg" found here.'];
+        }
+        if (!isGm && (obj.isPrototype || obj.ownerId != uid)) {
+          return ['DENIED: You do not own "${obj.name}".'];
+        }
+        await _gameService.deleteMooObject(obj.id);
+        return ['Destroyed "${obj.name}" (${obj.id}).'];
+      }
+    }
+
+    return null;
   }
 
   // --- Contextual `terminal` Social Button Action Handlers ---
@@ -438,19 +1171,228 @@ class _TerminalSingleWorldWorkstationState
     await _handleMoveArUnitTo(GridCoordinate(current.x + dx, current.y + dy));
   }
 
-  // --- MOO / SSH Text Command Execution ---
+  // --- Live Multiplayer Console Command Execution (`3. TERMINAL CONSOLE`) ---
 
   Future<void> _handleConsoleSubmit([String? presetCommand]) async {
     final cmd = (presetCommand ?? _consoleInput).trim();
     if (cmd.isEmpty || _isBusy) return;
+    _recordCommandHistory(cmd);
     setState(() {
       _isBusy = true;
-      if (presetCommand == null) _consoleInput = '';
+      if (presetCommand == null) {
+        _consoleInput = '';
+        if (kIsWeb) setInputValueById(_consoleInputId, '');
+      }
     });
     try {
+      await _ensureLiveConsoleConnected();
+      final parsed = TerminalWorldEngine.parseConsoleCommand(cmd);
+      final uid = getCurrentUserId();
+      final isSignedIn = uid != null && uid.isNotEmpty;
+      final room = _resolveConsoleRoom();
+
+      // 1. Live room `say` / `emote`
+      if (parsed.verb == 'say' || parsed.verb == 'emote') {
+        if (!isSignedIn) {
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                '> $cmd',
+                'Sign in to speak or emote with other players in this room.',
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+        if (parsed.arg.isEmpty) {
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                parsed.verb == 'say' ? 'Say what?' : 'Emote what?',
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+        final trimmedText = parsed.arg.length > 500
+            ? parsed.arg.substring(0, 500)
+            : parsed.arg;
+        final handle = await _ensurePlayerHandle(uid);
+        await _gameService.publishRoomChatEvent(
+          RoomChatEvent(
+            roomId: _currentRoomId,
+            actorId: uid,
+            actorHandle: handle,
+            verb: parsed.verb,
+            text: trimmedText,
+            timestampMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        unawaited(_sendPresenceHeartbeat(_currentRoomId, uid));
+        if (mounted) {
+          setState(() => _isBusy = false);
+        }
+        return;
+      }
+
+      // 2. Live room `who`
+      if (parsed.verb == 'who') {
+        final online = _activeOnlinePlayers();
+        final lines = online.isEmpty
+            ? <String>['Nobody else is currently registered in this room.']
+            : <String>[
+                'ONLINE IN ${room?.title ?? _currentRoomId} (${online.length}):',
+                ...online.map(
+                  (p) => p.uid == _resolveActorId()
+                      ? '  • ${p.handle} (you)'
+                      : '  • ${p.handle}',
+                ),
+              ];
+        if (mounted) {
+          setState(() {
+            _appendLogs(['> $cmd', ...lines]);
+            _isBusy = false;
+          });
+        }
+        return;
+      }
+
+      // 3. Live room `look`
+      if (parsed.verb == 'look' && parsed.arg.isEmpty && room != null) {
+        if (mounted) {
+          setState(() {
+            _appendLogs([
+              '> $cmd',
+              ...TerminalWorldEngine.describeLiveRoom(
+                room: room,
+                onlinePlayers: _activeOnlinePlayers(),
+                viewerId: _resolveActorId(),
+                entities: _worldState.entities,
+                liveObjects: _liveObjectsInRoom(_currentRoomId),
+              ),
+            ]);
+            _isBusy = false;
+          });
+        }
+        return;
+      }
+
+      // 3B. Phase 3 Parent / Child MOO Object commands
+      final mooLines = await _tryHandleMooCommand(
+        parsed: parsed,
+        room: room,
+        uid: uid,
+        isSignedIn: isSignedIn,
+      );
+      if (mooLines != null) {
+        if (mounted) {
+          setState(() {
+            _appendLogs(['> $cmd', ...mooLines]);
+            _isBusy = false;
+          });
+        }
+        return;
+      }
+
+      // 4. Live room movement (`go <exit>`, `n`, `s`, `e`, `w`, `in`, `out`)
+      if (parsed.verb == 'go' && room != null) {
+        if (!isSignedIn) {
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                '> $cmd',
+                'Sign in to walk between rooms with other players.',
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+        final direction = parsed.arg.trim().toLowerCase();
+        if (direction.isEmpty) {
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                '> $cmd',
+                'Go where? Exits: ${room.exits.keys.join(', ')}',
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+        final nextRoomId = room.exits[direction];
+        if (nextRoomId == null || !_worldState.rooms.containsKey(nextRoomId)) {
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                '> $cmd',
+                'No exit "$direction". Available exits: ${room.exits.keys.join(', ')}',
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+
+        final oldRoomId = _currentRoomId;
+        final handle = await _ensurePlayerHandle(uid);
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        await _gameService.publishRoomChatEvent(
+          RoomChatEvent(
+            roomId: oldRoomId,
+            actorId: uid,
+            actorHandle: handle,
+            verb: 'leave',
+            text: '',
+            direction: direction,
+            timestampMs: nowMs,
+          ),
+        );
+        await _gameService.removeRoomPresence(oldRoomId, uid);
+        await _gameService.upsertTerminalPlayerSession(
+          TerminalPlayerSession(
+            uid: uid,
+            handle: handle,
+            currentRoomId: nextRoomId,
+            updatedAtMs: nowMs,
+          ),
+        );
+        _subscribeToLiveRoom(
+          nextRoomId,
+          announceArrival: true,
+          arrivalDirection: TerminalWorldEngine.oppositeDirection(direction),
+        );
+        await _sendPresenceHeartbeat(nextRoomId, uid);
+        final nextRoom = _worldState.rooms[nextRoomId];
+        if (mounted) {
+          setState(() {
+            _appendLogs(
+              [
+                '> $cmd',
+                if (nextRoom != null)
+                  ...TerminalWorldEngine.describeLiveRoom(
+                    room: nextRoom,
+                    onlinePlayers: const [],
+                    viewerId: uid,
+                    entities: _worldState.entities,
+                    liveObjects: _liveObjectsInRoom(nextRoomId),
+                  ),
+              ],
+              forceScroll: true,
+            );
+            _isBusy = false;
+          });
+        }
+        return;
+      }
+
+      // 5. Fallback to canonical engine commands (`examine`, `buy`, `listen`, `unlock`, `kill`, `inventory`, `status`, `help`)
       final lines = await _gameService.executeTerminalCommand(
         actorEntityId: _resolveActorId(),
-        rawCommand: cmd,
+        rawCommand: parsed.verb == 'help' ? 'help' : cmd,
       );
       if (cmd.toLowerCase().startsWith('listen') && kIsWeb) {
         playTerminalMixtapeSynth(true);
@@ -481,13 +1423,23 @@ class _TerminalSingleWorldWorkstationState
     }
 
     if (nextTab == _TerminalTab.webarTabletop) {
+      if (_isConsoleFullscreen) _setConsoleFullscreen(false);
       _openWebArTabletop(encounter);
       return;
+    }
+
+    if (nextTab != _TerminalTab.subnetConsole && _isConsoleFullscreen) {
+      _setConsoleFullscreen(false);
     }
 
     setState(() {
       _activeTab = nextTab;
     });
+
+    if (nextTab == _TerminalTab.subnetConsole && kIsWeb) {
+      unawaited(_ensureLiveConsoleConnected());
+      _scheduleConsoleScrollBottom();
+    }
   }
 
   // ===========================================================================
@@ -502,6 +1454,35 @@ class _TerminalSingleWorldWorkstationState
     final encounter = _resolveActiveEncounter();
     final room = _worldState.rooms[encounter.roomId] ??
         _worldState.rooms[TerminalWorldEngine.warehouseRoomId];
+
+    // Minimal fullscreen console takeover: ONLY scrollable text box + command bar + SEND
+    if (_isConsoleFullscreen && _activeTab == _TerminalTab.subnetConsole) {
+      final useExplicitVv = _viewportHeightPx != null && _viewportHeightPx! > 0;
+      final overlayBounds = useExplicitVv
+          ? 'top:${_viewportOffsetTopPx.round()}px;height:${_viewportHeightPx!.round()}px;'
+          : 'top:0;bottom:0;';
+      return div(
+        attributes: const {
+          'style':
+              'position:fixed;inset:0;z-index:9998;background:#03060c;overflow:hidden;',
+        },
+        [
+          div(
+            classes: 'terminal-canonical-panel terminal-fullscreen-console',
+            attributes: {
+              'style':
+                  'position:fixed;left:0;right:0;$overlayBounds z-index:9999;display:flex;flex-direction:column;gap:6px;padding:6px 6px env(safe-area-inset-bottom,0px);background:#03060c;color:#00FF41;font-family:"Courier New",Courier,monospace;box-sizing:border-box;overflow:hidden;',
+            },
+            [
+              _buildSubnetConsoleView(
+                _resolveConsoleRoom(),
+                isFullscreen: true,
+              ),
+            ],
+          ),
+        ],
+      );
+    }
 
     return div(
       classes: 'terminal-canonical-panel',
@@ -615,7 +1596,7 @@ class _TerminalSingleWorldWorkstationState
               onTap: () => _switchTab(_TerminalTab.webarTabletop, encounter),
             ),
             _buildTabButton(
-              label: '3. MOO / SSH CONSOLE',
+              label: '3. TERMINAL CONSOLE',
               selected: _activeTab == _TerminalTab.subnetConsole,
               accentColor: '#38bdf8',
               onTap: () => _switchTab(_TerminalTab.subnetConsole, encounter),
@@ -632,7 +1613,7 @@ class _TerminalSingleWorldWorkstationState
         else if (_activeTab == _TerminalTab.webarTabletop)
           _buildWebArTabletopView(encounter, room)
         else
-          _buildSubnetConsoleView(room),
+          _buildSubnetConsoleView(_resolveConsoleRoom()),
 
         // 5. Compact Live Feedback Tail (shown on Encounter & WebAR tabs so every button press shows instant narrative output)
         if (_activeTab != _TerminalTab.subnetConsole && _consoleLogs.isNotEmpty)
@@ -1320,103 +2301,253 @@ class _TerminalSingleWorldWorkstationState
     );
   }
 
-  // --- TAB 3: REAL-TIME MOO / SSH SUBNET CONSOLE ---
+  // --- TAB 3: REAL-TIME MULTIPLAYER TERMINAL CONSOLE (PHASE 2 BLOWTORCH UI) ---
 
-  Component _buildSubnetConsoleView(WorldRoom? room) {
-    const quickCmds = [
+  Component _buildSubnetConsoleView(
+    WorldRoom? room, {
+    bool isFullscreen = false,
+  }) {
+    final exits = room?.exits.keys.map((e) => e.toLowerCase()).toSet() ??
+        const <String>{};
+    final onlinePlayers = _activeOnlinePlayers();
+    final isSignedIn = (getCurrentUserId() ?? '').isNotEmpty;
+    const compassDirs = [
+      ('N', 'north'),
+      ('S', 'south'),
+      ('E', 'east'),
+      ('W', 'west'),
+      ('IN', 'in'),
+      ('OUT', 'out'),
+    ];
+    final macroCmds = <String>[
       'look',
-      'examine crate',
-      'buy grenade',
-      'listen',
-      'unlock locker 7742',
-      'status',
+      'who',
       'inventory',
+      'status',
+      'examine crate',
       'help',
     ];
 
+    final logBoxStyle = isFullscreen
+        ? 'flex:1;min-height:0;overflow-y:auto;background:#02040a;border:1px solid #005522;padding:10px 28px 10px 12px;border-radius:6px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.48;-webkit-overflow-scrolling:touch;'
+        : 'height:${component.isCompactDrawer ? "240px" : "calc(100vh - 300px)"};min-height:${component.isCompactDrawer ? "240px" : "360px"};max-height:${component.isCompactDrawer ? "300px" : "680px"};overflow-y:auto;background:#03060c;border:1px solid #005522;padding:10px;border-radius:6px;display:flex;flex-direction:column;gap:4px;font-size:11.5px;line-height:1.44;-webkit-overflow-scrolling:touch;';
+
     return div(
-      attributes: const {
-        'style': 'display:flex;flex-direction:column;gap:8px;',
+      attributes: {
+        'style': isFullscreen
+            ? 'flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;'
+            : 'display:flex;flex-direction:column;gap:8px;',
       },
       [
-        if (room != null)
+        // Docked Room Status Bar + Online Pill + Fullscreen Toggle (hidden in fullscreen)
+        if (!isFullscreen)
           div(
+            attributes: const {
+              'style':
+                  'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;',
+            },
             [
-              Component.text(
-                'SSH / MOO ROOM BINDING: ${room.title} (${room.id})',
+              div(
+                attributes: const {
+                  'style':
+                      'display:flex;align-items:center;gap:6px;min-width:0;flex:1;',
+                },
+                [
+                  span(
+                    [
+                      Component.text(
+                        room != null
+                            ? 'ROOM: ${room.title}'
+                            : 'ROOM: $_currentRoomId',
+                      ),
+                    ],
+                    attributes: const {
+                      'style':
+                          'font-size:10px;color:#38bdf8;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;',
+                    },
+                  ),
+                ],
+              ),
+              div(
+                attributes: const {
+                  'style':
+                      'display:flex;align-items:center;gap:6px;flex-shrink:0;',
+                },
+                [
+                  span(
+                    [
+                      Component.text(
+                        'ONLINE: ${onlinePlayers.length}${isSignedIn ? "" : " (RO)"}',
+                      ),
+                    ],
+                    attributes: {
+                      'style':
+                          'font-size:9px;padding:2px 6px;border-radius:3px;font-weight:bold;border:1px solid ${onlinePlayers.isNotEmpty ? "#00FF41" : "#334155"};color:${onlinePlayers.isNotEmpty ? "#00FF41" : "#94a3b8"};background:${onlinePlayers.isNotEmpty ? "rgba(0,255,65,0.12)" : "#0f172a"};',
+                    },
+                  ),
+                  button(
+                    [Component.text('⛶ FULLSCREEN')],
+                    attributes: const {
+                      'type': 'button',
+                      'style':
+                          'font-size:9px;padding:3px 8px;border-radius:4px;font-family:monospace;font-weight:bold;cursor:pointer;border:1px solid #38bdf8;background:rgba(56,189,248,0.14);color:#38bdf8;',
+                    },
+                    events: {
+                      'click': (_) => _setConsoleFullscreen(true),
+                    },
+                  ),
+                ],
               ),
             ],
-            attributes: const {
-              'style': 'font-size:10px;color:#38bdf8;font-weight:bold;',
-            },
           ),
+
+        // Scrollback Container + Floating Jump-to-Latest Pill (+ subtle corner exit in fullscreen)
         div(
           attributes: {
-            'style':
-                'height:${component.isCompactDrawer ? "190px" : "270px"};overflow-y:auto;background:#03060c;border:1px solid #005522;padding:10px;border-radius:6px;display:flex;flex-direction:column;gap:4px;font-size:11px;line-height:1.4;',
+            'style': isFullscreen
+                ? 'flex:1;min-height:0;position:relative;display:flex;flex-direction:column;'
+                : 'position:relative;display:flex;flex-direction:column;',
           },
           [
-            for (final line in _consoleLogs)
-              div(
-                [Component.text(line)],
-                attributes: {
-                  'style': 'color:${_logColor(line)};white-space:pre-wrap;',
+            div(
+              id: _consoleLogId,
+              attributes: {'style': logBoxStyle},
+              events: {
+                'scroll': (_) {
+                  if (_hasUnreadBelow &&
+                      isContainerNearBottom(_consoleLogId)) {
+                    setState(() => _hasUnreadBelow = false);
+                  }
+                },
+              },
+              [
+                for (final line in _consoleLogs)
+                  div(
+                    [Component.text(line)],
+                    attributes: {
+                      'style':
+                          'color:${_logColor(line)};white-space:pre-wrap;word-break:break-word;',
+                    },
+                  ),
+              ],
+            ),
+            if (isFullscreen)
+              button(
+                [Component.text('✕')],
+                attributes: const {
+                  'type': 'button',
+                  'aria-label': 'Exit fullscreen',
+                  'title': 'Exit fullscreen',
+                  'style':
+                      'position:absolute;top:6px;right:6px;width:24px;height:24px;padding:0;border-radius:4px;background:rgba(15,23,42,0.72);color:#94a3b8;border:1px solid rgba(148,163,184,0.28);font-family:monospace;font-size:12px;line-height:1;cursor:pointer;',
+                },
+                events: {
+                  'click': (_) => _setConsoleFullscreen(false),
                 },
               ),
-          ],
-        ),
-        div(
-          attributes: const {'style': 'display:flex;flex-wrap:wrap;gap:4px;'},
-          [
-            for (final cmd in quickCmds)
+            if (_hasUnreadBelow)
               button(
-                [Component.text(cmd)],
+                [Component.text('↓ NEW')],
                 attributes: const {
                   'type': 'button',
                   'style':
-                      'padding:2px 7px;background:#0f172a;border:1px solid #1e293b;color:#94a3b8;border-radius:3px;font-family:monospace;font-size:9px;cursor:pointer;',
+                      'position:absolute;right:12px;bottom:10px;padding:4px 10px;border-radius:999px;background:#00FF41;color:#050811;border:none;font-family:monospace;font-size:10px;font-weight:bold;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,0.6);',
                 },
                 events: {
-                  'click': (_) => _handleConsoleSubmit(cmd),
+                  'click': (_) {
+                    setState(() => _hasUnreadBelow = false);
+                    _scheduleConsoleScrollBottom(smooth: true);
+                  },
                 },
               ),
           ],
         ),
-        div(
+
+        // Compass + Quick Macro Bar (docked mode only — hidden in minimal fullscreen)
+        if (!isFullscreen)
+          div(
+            attributes: const {
+              'style':
+                  'display:flex;flex-wrap:wrap;align-items:center;gap:4px;',
+            },
+            [
+              for (final (shortLabel, dir) in compassDirs)
+                if (exits.contains(dir))
+                  button(
+                    [Component.text(shortLabel)],
+                    attributes: const {
+                      'type': 'button',
+                      'style':
+                          'min-width:34px;min-height:24px;padding:0 7px;background:rgba(0,255,65,0.16);border:1px solid #00FF41;color:#00FF41;border-radius:4px;font-family:monospace;font-size:9px;font-weight:bold;cursor:pointer;',
+                    },
+                    events: {
+                      'click': (_) => _handleConsoleSubmit('go $dir'),
+                    },
+                  ),
+              for (final cmd in macroCmds)
+                button(
+                  [Component.text(cmd)],
+                  attributes: const {
+                    'type': 'button',
+                    'style':
+                        'min-height:22px;padding:0 8px;background:#0f172a;border:1px solid #1e293b;color:#cbd5e1;border-radius:4px;font-family:monospace;font-size:9px;cursor:pointer;',
+                  },
+                  events: {
+                    'click': (_) => _handleConsoleSubmit(cmd),
+                  },
+                ),
+            ],
+          ),
+
+        // Bottom Command Input Bar (flush to keyboard, equal-height input & SEND, no leading >)
+        form(
           attributes: const {
-            'style': 'display:flex;gap:6px;align-items:center;',
+            'autocomplete': 'off',
+            'style':
+                'display:flex;gap:6px;align-items:stretch;flex-shrink:0;margin:0;padding:0;',
+          },
+          events: {
+            'submit': (e) {
+              e.preventDefault();
+              _handleConsoleSubmit();
+            },
           },
           [
-            span(
-              [Component.text('>')],
-              attributes: const {
-                'style': 'font-weight:bold;color:#00FF41;font-size:13px;',
-              },
-            ),
             input(
+              id: _consoleInputId,
               attributes: {
-                'type': 'text',
-                'placeholder':
-                    'Enter MOO/SSH command (look, buy grenade, listen, kill razor)...',
+                'type': 'search',
+                'name': 'terminal_cmd',
+                'autocomplete': 'off',
+                'autocorrect': 'off',
+                'autocapitalize': 'off',
+                'spellcheck': 'false',
+                'data-lpignore': 'true',
+                'data-1p-ignore': 'true',
+                'data-form-type': 'other',
+                'enterkeyhint': 'send',
+                'placeholder': isSignedIn
+                    ? 'Say ("hi), :emote, look, who, go south...'
+                    : 'Sign in to chat/move (look, who, help)...',
                 'value': _consoleInput,
                 'style':
-                    'flex:1;padding:7px 10px;background:#03060c;border:1px solid #00FF41;color:#00FF41;font-family:monospace;font-size:11px;border-radius:5px;outline:none;',
+                    'flex:1;min-width:0;height:${isFullscreen ? "44px" : "34px"};margin:0;padding:0 11px;box-sizing:border-box;background:#03060c;border:1px solid #00FF41;color:#00FF41;font-family:monospace;font-size:${(isFullscreen || component.isCompactDrawer) ? "16px" : "12px"};line-height:1;border-radius:5px;outline:none;-webkit-appearance:none;appearance:none;',
               },
               events: {
-                'input': (e) =>
-                    setState(() => _consoleInput = getInputValue(e)),
+                'input': (e) {
+                  _historyIndex = -1;
+                  setState(() => _consoleInput = getInputValue(e));
+                },
+                'keydown': _handleConsoleKeyDown,
               },
             ),
             button(
               [Component.text('SEND')],
               attributes: {
-                'type': 'button',
+                'type': 'submit',
                 'style':
-                    'padding:7px 12px;background:#00FF41;color:#050811;border:none;border-radius:5px;font-family:monospace;font-size:11px;font-weight:bold;cursor:pointer;',
+                    'height:${isFullscreen ? "44px" : "34px"};margin:0;padding:0 ${isFullscreen ? "14px" : "12px"};box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#00FF41;color:#050811;border:1px solid #00FF41;border-radius:5px;font-family:monospace;font-size:12px;font-weight:bold;line-height:1;cursor:pointer;flex-shrink:0;',
                 if (_isBusy) 'disabled': 'true',
-              },
-              events: {
-                'click': (_) => _handleConsoleSubmit(),
               },
             ),
           ],
@@ -1434,6 +2565,18 @@ class _TerminalSingleWorldWorkstationState
     }
     if (line.startsWith('>')) {
       return '#38bdf8';
+    }
+    if (line.startsWith('== ')) {
+      return '#e2e8f0';
+    }
+    if (line.contains(' says, "') || line.startsWith('You say, "')) {
+      return '#fde047';
+    }
+    if (line.endsWith(' arrives.') ||
+        line.contains(' arrives from ') ||
+        line.endsWith(' leaves.') ||
+        line.contains(' leaves ')) {
+      return '#94a3b8';
     }
     if (line.contains('NOW PLAYING') || line.contains('WEBAR')) {
       return '#f472b6';

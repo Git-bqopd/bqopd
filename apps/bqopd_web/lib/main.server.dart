@@ -21,7 +21,11 @@ void main() {
     // Sets <base href="/"> which is required for the Jaspr Router to parse URLs correctly
     base: '/',
     head: [
-      meta(name: 'viewport', content: 'width=device-width, initial-scale=1.0'),
+      meta(
+        name: 'viewport',
+        content:
+            'width=device-width, initial-scale=1.0, interactive-widget=resizes-content',
+      ),
       link(href: 'favicon.ico', rel: 'icon', attributes: {'type': 'image/x-icon'}),
       link(href: 'favicon-32x32.png', rel: 'icon', attributes: {'type': 'image/png', 'sizes': '32x32'}),
       link(href: 'favicon-16x16.png', rel: 'icon', attributes: {'type': 'image/png', 'sizes': '16x16'}),

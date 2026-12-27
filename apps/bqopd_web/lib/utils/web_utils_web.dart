@@ -1270,4 +1270,79 @@ void Function()? listenEmailVerifiedEvent(void Function() onVerified) {
   }
 }
 
+/// Returns true when the scroll container is within [threshold] px of its bottom.
+bool isContainerNearBottom(String containerId, {double threshold = 80.0}) {
+  try {
+    final el = web.document.getElementById(containerId);
+    if (el == null) return true;
+    final remaining = el.scrollHeight - (el.scrollTop + el.clientHeight);
+    return remaining <= threshold;
+  } catch (_) {
+    return true;
+  }
+}
+
+/// Locks or unlocks `document.body` background scrolling (e.g. fullscreen overlay).
+void setBodyScrollLocked(bool locked) {
+  try {
+    final body = web.document.body;
+    if (body == null) return;
+    body.style.overflow = locked ? 'hidden' : '';
+  } catch (_) {}
+}
+
+/// Imperatively updates an `<input>` element's `.value` so command history
+/// navigation stays synchronized with the browser DOM even when unchanged keys fire.
+void setInputValueById(String id, String value) {
+  try {
+    final el = web.document.getElementById(id);
+    if (el != null && el.isA<web.HTMLInputElement>()) {
+      (el as web.HTMLInputElement).value = value;
+    }
+  } catch (_) {}
+}
+
+/// Tracks mobile `window.visualViewport` resize/scroll so fullscreen overlays
+/// stay pinned cleanly above the soft keyboard on browsers that do NOT resize
+/// the layout viewport for the keyboard (notably iOS Safari).
+/// Emits `(0, 0)` when the layout viewport already matches the visual viewport
+/// (or differs by < 120px, e.g. Android Chrome toolbar/autofill transitions)
+/// so callers stay on native `position: fixed; top: 0; bottom: 0` with zero gap.
+void Function()? listenVisualViewportChange(
+  void Function(double height, double offsetTop) onChange,
+) {
+  try {
+    final vv = web.window.visualViewport;
+    if (vv == null) return null;
+
+    void emit() {
+      final innerH = web.window.innerHeight.toDouble();
+      final vvH = vv.height.toDouble();
+      final vvTop = vv.offsetTop.toDouble();
+      final keyboardDelta = innerH - vvH;
+      if (keyboardDelta <= 120) {
+        onChange(0, 0);
+      } else {
+        onChange(vvH, vvTop);
+      }
+    }
+
+    final listener = ((web.Event _) => emit()).toJS;
+    vv.addEventListener('resize', listener);
+    vv.addEventListener('scroll', listener);
+    web.window.addEventListener('resize', listener);
+    emit();
+
+    return () {
+      try {
+        vv.removeEventListener('resize', listener);
+        vv.removeEventListener('scroll', listener);
+        web.window.removeEventListener('resize', listener);
+      } catch (_) {}
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 

@@ -388,6 +388,244 @@ class WebGameService implements IGameService {
     return seed;
   }
 
+  // --- Phase 1 Live Multiplayer Room Chat & Presence (`3. TERMINAL CONSOLE`) ---
+
+  static const String _liveRootPath =
+      'artifacts/bqopd/public/data/terminal_world/live';
+
+  static String _roomEventsPath(String roomId) =>
+      '$_liveRootPath/rooms/$roomId/events';
+
+  static String _roomPresencePath(String roomId) =>
+      '$_liveRootPath/rooms/$roomId/presence';
+
+  static String _playerSessionPath(String uid) =>
+      '$_liveRootPath/entities/$uid';
+
+  @override
+  Stream<List<RoomChatEvent>> watchLiveRoomEvents(
+    String roomId, {
+    int limit = 50,
+  }) {
+    if (roomId.isEmpty) return Stream.value(const []);
+    final controller = StreamController<List<RoomChatEvent>>.broadcast();
+    FirebaseSubscription? sub;
+
+    controller.onListen = () {
+      try {
+        sub = fsListenQueryLimit(
+          _roomEventsPath(roomId),
+          (String jsonStr) {
+            try {
+              final decoded = jsonDecode(jsonStr) as List;
+              final events = decoded.map((d) {
+                final data = Map<String, dynamic>.from(d['data'] as Map);
+                return RoomChatEvent.fromMap(d['id'] as String, data);
+              }).toList()
+                ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
+              if (!controller.isClosed) {
+                controller.add(events);
+              }
+            } catch (e) {
+              print('[WebGameService watchLiveRoomEvents parse error] $e');
+            }
+          },
+          orderBy: 'timestampMs',
+          desc: true,
+          limit: limit,
+          onError: (err) {
+            print('[WebGameService watchLiveRoomEvents error] $err');
+          },
+        );
+      } catch (e) {
+        print('[WebGameService watchLiveRoomEvents init error] $e');
+      }
+    };
+
+    controller.onCancel = () {
+      sub?.callAsFunction();
+      sub = null;
+    };
+
+    return controller.stream;
+  }
+
+  @override
+  Stream<List<RoomPresence>> watchRoomPresence(String roomId) {
+    if (roomId.isEmpty) return Stream.value(const []);
+    final controller = StreamController<List<RoomPresence>>.broadcast();
+    FirebaseSubscription? sub;
+
+    controller.onListen = () {
+      try {
+        sub = fsListenQuery(
+          _roomPresencePath(roomId),
+          null,
+          null,
+          null,
+          null,
+          null,
+          (String jsonStr) {
+            try {
+              final decoded = jsonDecode(jsonStr) as List;
+              final list = decoded.map((d) {
+                final data = Map<String, dynamic>.from(d['data'] as Map);
+                return RoomPresence.fromMap(d['id'] as String, data);
+              }).toList()
+                ..sort(
+                  (a, b) => a.handle
+                      .toLowerCase()
+                      .compareTo(b.handle.toLowerCase()),
+                );
+              if (!controller.isClosed) {
+                controller.add(list);
+              }
+            } catch (e) {
+              print('[WebGameService watchRoomPresence parse error] $e');
+            }
+          },
+          onError: (err) {
+            print('[WebGameService watchRoomPresence error] $err');
+          },
+        );
+      } catch (e) {
+        print('[WebGameService watchRoomPresence init error] $e');
+      }
+    };
+
+    controller.onCancel = () {
+      sub?.callAsFunction();
+      sub = null;
+    };
+
+    return controller.stream;
+  }
+
+  @override
+  Future<TerminalPlayerSession?> getTerminalPlayerSession(String uid) async {
+    if (uid.isEmpty) return null;
+    try {
+      final raw = await fsGetDoc(_playerSessionPath(uid));
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      if (decoded['exists'] == true && decoded['data'] is Map) {
+        return TerminalPlayerSession.fromMap(
+          uid,
+          Map<String, dynamic>.from(decoded['data'] as Map),
+        );
+      }
+    } catch (e) {
+      print('[WebGameService getTerminalPlayerSession error] $e');
+    }
+    return null;
+  }
+
+  @override
+  Future<void> upsertTerminalPlayerSession(
+    TerminalPlayerSession session,
+  ) async {
+    if (session.uid.isEmpty) return;
+    await fsSetDoc(
+      _playerSessionPath(session.uid),
+      jsonEncode(session.toMap()),
+      true,
+    );
+  }
+
+  @override
+  Future<void> publishRoomChatEvent(RoomChatEvent event) async {
+    if (event.roomId.isEmpty || event.actorId.isEmpty) return;
+    await fsAddDoc(
+      _roomEventsPath(event.roomId),
+      jsonEncode(event.toMap()),
+    );
+  }
+
+  @override
+  Future<void> heartbeatRoomPresence(RoomPresence presence) async {
+    if (presence.roomId.isEmpty || presence.uid.isEmpty) return;
+    await fsSetDoc(
+      '${_roomPresencePath(presence.roomId)}/${presence.uid}',
+      jsonEncode(presence.toMap()),
+      true,
+    );
+  }
+
+  @override
+  Future<void> removeRoomPresence(String roomId, String uid) async {
+    if (roomId.isEmpty || uid.isEmpty) return;
+    try {
+      await fsDeleteDoc('${_roomPresencePath(roomId)}/$uid');
+    } catch (_) {
+      // Best-effort cleanup on disconnect/navigation
+    }
+  }
+
+  // --- Phase 3 Parent / Child MOO Objects (`terminal_world/live/objects`) ---
+
+  static const String _liveObjectsPath = '$_liveRootPath/objects';
+
+  @override
+  Stream<List<MooObject>> watchLiveMooObjects() {
+    final controller = StreamController<List<MooObject>>.broadcast();
+    FirebaseSubscription? sub;
+
+    controller.onListen = () {
+      try {
+        sub = fsListenQuery(
+          _liveObjectsPath,
+          null,
+          null,
+          null,
+          null,
+          null,
+          (String jsonStr) {
+            try {
+              final decoded = jsonDecode(jsonStr) as List;
+              final list = decoded.map((d) {
+                final data = Map<String, dynamic>.from(d['data'] as Map);
+                data['id'] = d['id']?.toString() ?? data['id']?.toString() ?? '';
+                return MooObject.fromMap(data);
+              }).toList();
+              if (!controller.isClosed) {
+                controller.add(list);
+              }
+            } catch (e) {
+              print('[WebGameService watchLiveMooObjects parse error] $e');
+            }
+          },
+          onError: (err) {
+            print('[WebGameService watchLiveMooObjects error] $err');
+          },
+        );
+      } catch (e) {
+        print('[WebGameService watchLiveMooObjects init error] $e');
+      }
+    };
+
+    controller.onCancel = () {
+      sub?.callAsFunction();
+      sub = null;
+    };
+
+    return controller.stream;
+  }
+
+  @override
+  Future<void> upsertMooObject(MooObject object) async {
+    if (object.id.isEmpty) return;
+    await fsSetDoc(
+      '$_liveObjectsPath/${object.id}',
+      jsonEncode(object.toMap()),
+      true,
+    );
+  }
+
+  @override
+  Future<void> deleteMooObject(String objectId) async {
+    if (objectId.isEmpty) return;
+    await fsDeleteDoc('$_liveObjectsPath/$objectId');
+  }
+
   /// Disposes static listener if ever needed during teardown.
   static void disposeStaticSync() {
     _firestoreWorldSub?.callAsFunction();

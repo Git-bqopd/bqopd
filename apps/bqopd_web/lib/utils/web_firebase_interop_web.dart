@@ -1616,6 +1616,34 @@ FirebaseSubscription fsListenQueryMulti(
   return WebSubscription(jsFunc);
 }
 
+@JS('fsListenQueryLimit')
+external JSFunction _fsListenQueryLimit(
+    JSString path,
+    JSString? orderBy,
+    JSBoolean desc,
+    JSNumber limitCount,
+    JSFunction callback,
+    JSFunction? onError,
+    );
+FirebaseSubscription fsListenQueryLimit(
+    String path,
+    void Function(String) callback, {
+    String? orderBy,
+    bool desc = false,
+    int limit = 50,
+    void Function(String)? onError,
+    }) {
+  final jsFunc = _fsListenQueryLimit(
+    path.toJS,
+    orderBy?.toJS,
+    desc.toJS,
+    limit.toJS,
+    ((JSString str) => callback(str.toDart)).toJS,
+    onError == null ? null : ((JSString err) => onError(err.toDart)).toJS,
+  );
+  return WebSubscription(jsFunc);
+}
+
 @JS('fsListenCommentsForImage')
 external JSFunction _fsListenCommentsForImage(
     JSString imageId,

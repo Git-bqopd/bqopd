@@ -75,4 +75,48 @@ abstract class IGameService {
   /// Resets the canonical single world back to the baseline Sector 7G seed.
   Future<WorldStateSnapshot> resetCanonicalWorldToSeed() async =>
       const WorldStateSnapshot();
+
+  // --- Phase 1 Live Multiplayer Room Chat & Presence (`3. TERMINAL CONSOLE`) ---
+
+  /// Streams recent live chat/presence events for [roomId] ordered oldest → newest.
+  Stream<List<RoomChatEvent>> watchLiveRoomEvents(
+    String roomId, {
+    int limit = 50,
+  }) =>
+      Stream.value(const []);
+
+  /// Streams active presence records for players currently connected in [roomId].
+  Stream<List<RoomPresence>> watchRoomPresence(String roomId) =>
+      Stream.value(const []);
+
+  /// Fetches a player's persisted console session (`currentRoomId` & `handle`).
+  Future<TerminalPlayerSession?> getTerminalPlayerSession(String uid) async =>
+      null;
+
+  /// Creates or updates a player's persisted console session.
+  Future<void> upsertTerminalPlayerSession(
+    TerminalPlayerSession session,
+  ) async {}
+
+  /// Appends a live room event (`say`, `emote`, `arrive`, `leave`) to [RoomChatEvent.roomId].
+  Future<void> publishRoomChatEvent(RoomChatEvent event) async {}
+
+  /// Refreshes a player's presence heartbeat inside [RoomPresence.roomId].
+  Future<void> heartbeatRoomPresence(RoomPresence presence) async {}
+
+  /// Removes a player's presence entry when leaving [roomId] or disconnecting.
+  Future<void> removeRoomPresence(String roomId, String uid) async {}
+
+  // --- Phase 3 Parent / Child MOO Objects (`terminal_world/live/objects`) ---
+
+  /// Streams all live MOO objects (including custom parent prototype overrides
+  /// and player-cloned child objects) so inheritance chains resolve instantaneously.
+  Stream<List<MooObject>> watchLiveMooObjects() => Stream.value(const []);
+
+  /// Creates or updates a live MOO object (enforced by Firestore ownership &
+  /// prototype allowlist rules).
+  Future<void> upsertMooObject(MooObject object) async {}
+
+  /// Deletes a live MOO object (owner or GM/Admin).
+  Future<void> deleteMooObject(String objectId) async {}
 }
