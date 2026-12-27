@@ -808,6 +808,203 @@ void main() {
         TerminalWorldEngine.parseConsoleCommand('exits'),
         equals((verb: 'exits', arg: '')),
       );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('lock door'),
+        equals((verb: 'lock', arg: 'door')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('knock apt201'),
+        equals((verb: 'knock', arg: 'apt201')),
+      );
+    });
+  });
+
+  group('World Expansion Step 1 — Live Rooms & Lockable Doors', () {
+    test('WorldRoom round-trips accessMode, safeZone, reentryBlocked, ownerId & exitDoors', () {
+      const room = WorldRoom(
+        id: 'room_apt_201',
+        sectorId: 'sector_7g',
+        title: 'Apt 201',
+        description: 'Cramped studio above the dock.',
+        exits: {'out': 'room_apt_hallway'},
+        accessMode: 'locked_door',
+        safeZone: true,
+        reentryBlocked: false,
+        ownerId: 'u_kevin',
+        doorObjectId: 'door_apt_201',
+        exitDoors: {'out': 'door_apt_201'},
+      );
+      expect(WorldRoom.fromMap(room.id, room.toMap()), equals(room));
+    });
+
+    test('proto_door locks security messages and canEnterRoom enforces access rules', () {
+      final base = MooObjectSystem.buildCatalog(const []);
+      final doorProto = base[MooObjectSystem.protoDoorId]!;
+      final door = MooObjectSystem.cloneFromPrototype(
+        prototype: doorProto,
+        newId: 'door_apt_201',
+        name: 'Apt 201 Door',
+        ownerId: 'u_owner',
+        roomId: 'room_apt_hallway',
+        nowMs: 100,
+      ).copyWith(state: {'locked': true, 'passcode': '4321'});
+      final catalog = MooObjectSystem.buildCatalog([door]);
+
+      // Child owner can customize knock_msg, NOT oknock_msg or locked_msg
+      expect(
+        MooObjectSystem.canEditMessage(
+          obj: door,
+          key: 'knock_msg',
+          actorId: 'u_owner',
+          isGm: false,
+          catalog: catalog,
+        ).allowed,
+        isTrue,
+      );
+      expect(
+        MooObjectSystem.canEditMessage(
+          obj: door,
+          key: 'oknock_msg',
+          actorId: 'u_owner',
+          isGm: false,
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+
+      const hallway = WorldRoom(
+        id: 'room_apt_hallway',
+        sectorId: 'sector_7g',
+        title: 'Hallway',
+        description: 'Flickering tube lights.',
+        exits: {'east': 'room_apt_201'},
+        exitDoors: {'east': 'door_apt_201'},
+      );
+      const apt = WorldRoom(
+        id: 'room_apt_201',
+        sectorId: 'sector_7g',
+        title: 'Apt 201',
+        description: 'Studio.',
+        accessMode: 'locked_door',
+        doorObjectId: 'door_apt_201',
+      );
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: apt,
+          origin: hallway,
+          direction: 'east',
+          viewerUid: 'u_stranger',
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+
+      final unlockedCatalog = MooObjectSystem.buildCatalog([
+        door.copyWith(state: {'locked': false}),
+      ]);
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: apt,
+          origin: hallway,
+          direction: 'east',
+          viewerUid: 'u_stranger',
+          catalog: unlockedCatalog,
+        ).allowed,
+        isTrue,
+      );
+
+      const vat = WorldRoom(
+        id: 'vat_1',
+        sectorId: 'sector_7g',
+        title: 'Clone Vat',
+        description: 'Warm nutrient tank.',
+        accessMode: 'one_way_spawn',
+        reentryBlocked: true,
+      );
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: vat,
+          origin: hallway,
+          direction: 'west',
+          viewerUid: 'u_owner',
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+
+      const cube = WorldRoom(
+        id: 'cube_u_owner',
+        sectorId: 'sector_7g',
+        title: 'Cube 01',
+        description: 'Solo sleeper pod.',
+        accessMode: 'private_owner',
+        safeZone: true,
+        ownerId: 'u_owner',
+      );
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: cube,
+          origin: hallway,
+          direction: 'in',
+          viewerUid: 'u_other',
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: cube,
+          origin: hallway,
+          direction: 'in',
+          viewerUid: 'u_owner',
+          catalog: catalog,
+        ).allowed,
+        isTrue,
+      );
+    });
+
+    test('Step 2 seeds connected Sector 7G hub with Cube Hotel Lobby & locked Apt 201/202', () {
+      final state = TerminalWorldEngine.seedSector7G();
+      expect(state.rooms.length, equals(6));
+
+      final alley = state.rooms[TerminalWorldEngine.alleyRoomId]!;
+      final lobby = state.rooms[TerminalWorldEngine.cubeLobbyRoomId]!;
+      final hall = state.rooms[TerminalWorldEngine.aptHallwayRoomId]!;
+      final apt201 = state.rooms[TerminalWorldEngine.apt201RoomId]!;
+      final apt202 = state.rooms[TerminalWorldEngine.apt202RoomId]!;
+
+      expect(alley.exits['east'], equals(TerminalWorldEngine.cubeLobbyRoomId));
+      expect(alley.exits['west'], equals(TerminalWorldEngine.aptHallwayRoomId));
+      expect(lobby.safeZone, isTrue);
+      expect(lobby.exits['west'], equals(TerminalWorldEngine.alleyRoomId));
+      expect(hall.exits['north'], equals(TerminalWorldEngine.apt201RoomId));
+      expect(hall.exits['south'], equals(TerminalWorldEngine.apt202RoomId));
+      expect(apt201.accessMode, equals('locked_door'));
+      expect(apt202.accessMode, equals('locked_door'));
+
+      final catalog = MooObjectSystem.buildCatalog([
+        for (final r in state.rooms.values) ...r.objects,
+      ]);
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: apt201,
+          origin: hall,
+          direction: 'north',
+          viewerUid: 'u_visitor',
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: lobby,
+          origin: alley,
+          direction: 'east',
+          viewerUid: 'u_visitor',
+          catalog: catalog,
+        ).allowed,
+        isTrue,
+      );
     });
   });
 }

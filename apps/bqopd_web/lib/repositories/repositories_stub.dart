@@ -229,6 +229,8 @@ class StubGameService implements IGameService {
     String? handle,
   }) async =>
       const [];
+  @override
+  Stream<Map<String, WorldRoom>> watchLiveRooms() => Stream.value(const {});
 }
 
 class StubViewService implements IViewService {

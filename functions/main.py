@@ -4140,6 +4140,26 @@ _TERMINAL_PROTO_DEFAULTS: Dict[str, Dict[str, Any]] = {
             "oread_msg": "%actor% reads %object%.",
         },
     },
+    "proto_door": {
+        "id": "proto_door",
+        "name": "Apartment Door",
+        "parentId": "proto_root",
+        "messages": {
+            "look_msg": "%object% blocks the doorway.",
+            "examine_msg": "A reinforced door fitted with a numeric mag-lock.",
+            "knock_msg": "You knock firmly on %object%.",
+            "oknock_msg": "KNOCK-KNOCK! Someone knocks on %object%.",
+            "locked_msg": "ACCESS DENIED — %object% stays bolted.",
+            "lock_msg": "CLICK-CLACK! You bolt %object%.",
+            "olock_msg": "%actor% locks %object%.",
+            "unlock_msg": "CLACK-HISS! %object% unlocks.",
+            "ounlock_msg": "%actor% unlocks %object%.",
+            "open_msg": "You push %object% open.",
+            "oopen_msg": "%actor% opens %object%.",
+            "close_msg": "You pull %object% shut.",
+            "oclose_msg": "%actor% closes %object%.",
+        },
+    },
 }
 
 _TERMINAL_SEED_OBJECTS: Dict[str, Dict[str, Any]] = {
@@ -4208,6 +4228,48 @@ _TERMINAL_SEED_OBJECTS: Dict[str, Dict[str, Any]] = {
             "locked": True,
             "passcode": "7742",
             "creditsStash": 150,
+        },
+    },
+    "door_apt_201": {
+        "id": "door_apt_201",
+        "name": "Apt 201 Steel Door",
+        "aliases": ["201", "apt201", "north", "door201"],
+        "description": "Reinforced apartment door stamped \"201\" with a mag-lock keypad.",
+        "kenneyAssetId": "prop_dead_drop_locker",
+        "verbs": ["look", "open", "close", "lock", "unlock", "knock"],
+        "parentId": "proto_door",
+        "ownerId": "gm_world",
+        "roomId": "room_apt_hallway",
+        "isPrototype": False,
+        "messages": {},
+        "editableMessages": [],
+        "state": {
+            "locked": True,
+            "open": False,
+            "passcode": "2010",
+            "linkedRoomId": "room_apt_201",
+            "keyholders": [],
+        },
+    },
+    "door_apt_202": {
+        "id": "door_apt_202",
+        "name": "Apt 202 Steel Door",
+        "aliases": ["202", "apt202", "south", "door202"],
+        "description": "Scratched steel apartment door stamped \"202\" with a mag-lock keypad.",
+        "kenneyAssetId": "prop_dead_drop_locker",
+        "verbs": ["look", "open", "close", "lock", "unlock", "knock"],
+        "parentId": "proto_door",
+        "ownerId": "gm_world",
+        "roomId": "room_apt_hallway",
+        "isPrototype": False,
+        "messages": {},
+        "editableMessages": [],
+        "state": {
+            "locked": True,
+            "open": False,
+            "passcode": "2020",
+            "linkedRoomId": "room_apt_202",
+            "keyholders": [],
         },
     },
 }
@@ -4516,7 +4578,7 @@ def _execute_terminal_action_tx(
       out.append(hint)
     return _response(out)
 
-  # --- UNLOCK ---
+  # --- UNLOCK (locker keypad OR proto_door owner/keyholder/passcode) ---
   if action == "unlock":
     obj_id = target_id or "locker_dead_drop_42"
     obj, obj_ref, parents = _load_object_and_parents(obj_id)
@@ -4526,8 +4588,14 @@ def _execute_terminal_action_tx(
     if not state.get("locked", True):
       return _response([f"{obj.get('name', obj_id)} is already unlocked."])
     expected = str(state.get("passcode") or "")
+    keyholders = [str(k) for k in (state.get("keyholders") or [])]
+    is_owner_or_key = (
+        str(obj.get("ownerId") or "") == caller_uid
+        or caller_uid in keyholders
+    )
+    code_ok = bool(expected) and bool(code) and code.strip() == expected
     tokens = {"actor": actor_handle}
-    if not code or code.strip() != expected:
+    if not (is_owner_or_key or code_ok):
       denied = _resolve_moo_message_server(
           obj, "locked_msg", parents, tokens,
           fallback="ACCESS DENIED on %object%.",
@@ -4556,6 +4624,111 @@ def _execute_terminal_action_tx(
     if stash > 0:
       lines.append(f"You loot {stash}c! Credits: {credits}c")
     return _response(lines)
+
+  # --- LOCK / OPEN / CLOSE / KNOCK (proto_door) ---
+  if action in ("lock", "open", "close", "knock"):
+    obj_id = target_id
+    if not obj_id:
+      return _response([f"Specify a door to {action}."])
+    obj, obj_ref, parents = _load_object_and_parents(obj_id)
+    if not obj:
+      return _response([f'No door matching "{obj_id}" found.'])
+    state = dict(obj.get("state") or {})
+    tokens = {"actor": actor_handle}
+
+    if action == "knock":
+      caller_msg = _resolve_moo_message_server(
+          obj, "knock_msg", parents, tokens,
+          fallback="You knock firmly on %object%.",
+      )
+      room_msg = _resolve_moo_message_server(
+          obj, "oknock_msg", parents, tokens,
+          fallback="KNOCK-KNOCK! Someone knocks on %object%.",
+      )
+      _emit_event(room_msg)
+      linked_room = str(state.get("linkedRoomId") or "")
+      home_room = str(obj.get("roomId") or "")
+      other_room = (
+          home_room
+          if linked_room == room_id and home_room and home_room != room_id
+          else linked_room
+      )
+      if other_room and other_room != room_id:
+        other_evt = db.collection(
+            f"{_TERMINAL_LIVE_ROOT}/rooms/{other_room}/events"
+        ).document()
+        tx.set(
+            other_evt,
+            _default_room_event(
+                other_room, caller_uid, actor_handle, room_msg, now_ms
+            ),
+        )
+      return _response([caller_msg])
+
+    expected = str(state.get("passcode") or "")
+    keyholders = [str(k) for k in (state.get("keyholders") or [])]
+    is_owner_or_key = (
+        str(obj.get("ownerId") or "") == caller_uid
+        or caller_uid in keyholders
+    )
+    code_ok = bool(expected) and bool(code) and code.strip() == expected
+
+    if action == "lock":
+      if not (is_owner_or_key or code_ok):
+        return _response(["DENIED: You need ownership, a key, or the passcode to lock this door."])
+      state["locked"] = True
+      state["open"] = False
+      obj["state"] = state
+      obj["updatedAtMs"] = now_ms
+      tx.set(obj_ref, obj, merge=True)
+      msg = _resolve_moo_message_server(
+          obj, "lock_msg", parents, tokens,
+          fallback="CLICK-CLACK! You bolt %object%.",
+      )
+      omsg = _resolve_moo_message_server(
+          obj, "olock_msg", parents, tokens,
+          fallback="%actor% locks %object%.",
+      )
+      _emit_event(omsg)
+      return _response([msg])
+
+    if action == "open":
+      if state.get("locked", False):
+        denied = _resolve_moo_message_server(
+            obj, "locked_msg", parents, tokens,
+            fallback="ACCESS DENIED — %object% stays bolted.",
+        )
+        return _response([denied])
+      state["open"] = True
+      obj["state"] = state
+      obj["updatedAtMs"] = now_ms
+      tx.set(obj_ref, obj, merge=True)
+      msg = _resolve_moo_message_server(
+          obj, "open_msg", parents, tokens,
+          fallback="You push %object% open.",
+      )
+      omsg = _resolve_moo_message_server(
+          obj, "oopen_msg", parents, tokens,
+          fallback="%actor% opens %object%.",
+      )
+      _emit_event(omsg)
+      return _response([msg])
+
+    if action == "close":
+      state["open"] = False
+      obj["state"] = state
+      obj["updatedAtMs"] = now_ms
+      tx.set(obj_ref, obj, merge=True)
+      msg = _resolve_moo_message_server(
+          obj, "close_msg", parents, tokens,
+          fallback="You pull %object% shut.",
+      )
+      omsg = _resolve_moo_message_server(
+          obj, "oclose_msg", parents, tokens,
+          fallback="%actor% closes %object%.",
+      )
+      _emit_event(omsg)
+      return _response([msg])
 
   # --- KILL / ATTACK ---
   if action == "kill":
@@ -4615,7 +4788,18 @@ def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
   data = req.data or {}
   action = str(data.get("action") or "").strip().lower()
-  if action not in ("buy", "listen", "unlock", "kill", "status", "inventory"):
+  if action not in (
+      "buy",
+      "listen",
+      "unlock",
+      "lock",
+      "knock",
+      "open",
+      "close",
+      "kill",
+      "status",
+      "inventory",
+  ):
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
         message="Invalid action.",

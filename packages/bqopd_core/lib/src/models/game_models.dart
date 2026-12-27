@@ -635,6 +635,17 @@ class WorldRoom extends Equatable {
   final List<String> occupantIds;
   final String? ownerCrewId;
 
+  // Step 1 World Expansion: room access control, doors, Cube Hotel & Clone Vat flags
+  /// One of: `'public'`, `'locked_door'`, `'private_owner'`, `'one_way_spawn'`.
+  final String accessMode;
+  final bool safeZone;
+  final bool reentryBlocked;
+  final String? ownerId;
+  final String? doorObjectId;
+
+  /// Optional mapping of exit direction (e.g. `'east'`, `'apt201'`) -> `proto_door` object ID.
+  final Map<String, String> exitDoors;
+
   const WorldRoom({
     required this.id,
     required this.sectorId,
@@ -646,6 +657,12 @@ class WorldRoom extends Equatable {
     this.objects = const [],
     this.occupantIds = const [],
     this.ownerCrewId,
+    this.accessMode = 'public',
+    this.safeZone = false,
+    this.reentryBlocked = false,
+    this.ownerId,
+    this.doorObjectId,
+    this.exitDoors = const {},
   });
 
   WorldRoom copyWith({
@@ -659,6 +676,12 @@ class WorldRoom extends Equatable {
     List<MooObject>? objects,
     List<String>? occupantIds,
     String? ownerCrewId,
+    String? accessMode,
+    bool? safeZone,
+    bool? reentryBlocked,
+    String? ownerId,
+    String? doorObjectId,
+    Map<String, String>? exitDoors,
   }) {
     return WorldRoom(
       id: id ?? this.id,
@@ -671,6 +694,12 @@ class WorldRoom extends Equatable {
       objects: objects ?? this.objects,
       occupantIds: occupantIds ?? this.occupantIds,
       ownerCrewId: ownerCrewId ?? this.ownerCrewId,
+      accessMode: accessMode ?? this.accessMode,
+      safeZone: safeZone ?? this.safeZone,
+      reentryBlocked: reentryBlocked ?? this.reentryBlocked,
+      ownerId: ownerId ?? this.ownerId,
+      doorObjectId: doorObjectId ?? this.doorObjectId,
+      exitDoors: exitDoors ?? this.exitDoors,
     );
   }
 
@@ -696,6 +725,14 @@ class WorldRoom extends Equatable {
           .toList(),
       occupantIds: List<String>.from((map['occupantIds'] as List?) ?? const []),
       ownerCrewId: map['ownerCrewId']?.toString(),
+      accessMode: map['accessMode']?.toString() ?? 'public',
+      safeZone: map['safeZone'] == true,
+      reentryBlocked: map['reentryBlocked'] == true,
+      ownerId: map['ownerId']?.toString(),
+      doorObjectId: map['doorObjectId']?.toString(),
+      exitDoors: Map<String, String>.from(
+        (map['exitDoors'] as Map?) ?? const {},
+      ),
     );
   }
 
@@ -709,6 +746,13 @@ class WorldRoom extends Equatable {
     'objects': objects.map((p) => p.toMap()).toList(),
     'occupantIds': occupantIds,
     if (ownerCrewId != null) 'ownerCrewId': ownerCrewId,
+    'accessMode': accessMode,
+    'safeZone': safeZone,
+    'reentryBlocked': reentryBlocked,
+    if (ownerId != null && ownerId!.isNotEmpty) 'ownerId': ownerId,
+    if (doorObjectId != null && doorObjectId!.isNotEmpty)
+      'doorObjectId': doorObjectId,
+    if (exitDoors.isNotEmpty) 'exitDoors': exitDoors,
   };
 
   @override
@@ -723,6 +767,12 @@ class WorldRoom extends Equatable {
     objects,
     occupantIds,
     ownerCrewId,
+    accessMode,
+    safeZone,
+    reentryBlocked,
+    ownerId,
+    doorObjectId,
+    exitDoors,
   ];
 }
 

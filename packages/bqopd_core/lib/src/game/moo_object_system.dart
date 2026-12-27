@@ -22,6 +22,7 @@ class MooObjectSystem {
   static const String protoVendorId = 'proto_vendor';
   static const String protoAudioDeckId = 'proto_audio_deck';
   static const String protoLockableId = 'proto_lockable';
+  static const String protoDoorId = 'proto_door';
 
   /// Built-in canonical parent prototypes. GMs can override or extend these
   /// with live docs in `terminal_world/live/objects/{protoId}`.
@@ -134,6 +135,34 @@ class MooObjectSystem {
           'ounlock_msg': '%actor% unlocks %object%.',
         },
         editableMessages: ['look_msg', 'examine_msg'],
+      ),
+      protoDoorId: const MooObject(
+        id: protoDoorId,
+        name: 'Apartment Door',
+        aliases: ['door', 'entry', 'apt'],
+        description: 'Steel security door with a mag-lock keypad.',
+        kenneyAssetId: 'prop_dead_drop_locker',
+        verbs: ['look', 'open', 'close', 'lock', 'unlock', 'knock'],
+        parentId: protoRootId,
+        ownerId: 'gm_world',
+        isPrototype: true,
+        messages: {
+          'look_msg': '%object% blocks the doorway.',
+          'examine_msg': 'A reinforced door fitted with a numeric mag-lock.',
+          'knock_msg': 'You knock firmly on %object%.',
+          // Security & room broadcast messages locked on parent.
+          'oknock_msg': 'KNOCK-KNOCK! Someone knocks on %object%.',
+          'locked_msg': 'ACCESS DENIED — %object% stays bolted.',
+          'lock_msg': 'CLICK-CLACK! You bolt %object%.',
+          'olock_msg': '%actor% locks %object%.',
+          'unlock_msg': 'CLACK-HISS! %object% unlocks.',
+          'ounlock_msg': '%actor% unlocks %object%.',
+          'open_msg': 'You push %object% open.',
+          'oopen_msg': '%actor% opens %object%.',
+          'close_msg': 'You pull %object% shut.',
+          'oclose_msg': '%actor% closes %object%.',
+        },
+        editableMessages: ['look_msg', 'examine_msg', 'knock_msg'],
       ),
     };
   }

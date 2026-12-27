@@ -131,7 +131,7 @@ abstract class IGameService {
       Stream.value(const {});
 
   /// Calls the transactional `terminal_action` Cloud Function for shared verbs
-  /// (`buy`, `listen`, `unlock`, `kill`, `status`, `inventory`).
+  /// (`buy`, `listen`, `unlock`, `lock`, `knock`, `open`, `close`, `kill`, `status`, `inventory`).
   Future<List<String>> executeSharedTerminalAction({
     required String action,
     required String roomId,
@@ -140,4 +140,8 @@ abstract class IGameService {
     String? handle,
   }) async =>
       const [];
+
+  /// Streams live room definitions from `terminal_world/live/rooms/{roomId}`
+  /// (cubes, apartments, Clone Vats, and GM-created live rooms).
+  Stream<Map<String, WorldRoom>> watchLiveRooms() => Stream.value(const {});
 }

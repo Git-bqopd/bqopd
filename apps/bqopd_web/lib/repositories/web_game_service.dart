@@ -740,6 +740,59 @@ class WebGameService implements IGameService {
     return const [];
   }
 
+  static const String _liveRoomsPath = '$_liveRootPath/rooms';
+
+  @override
+  Stream<Map<String, WorldRoom>> watchLiveRooms() {
+    final controller = StreamController<Map<String, WorldRoom>>.broadcast();
+    FirebaseSubscription? sub;
+
+    controller.onListen = () {
+      try {
+        sub = fsListenQuery(
+          _liveRoomsPath,
+          null,
+          null,
+          null,
+          null,
+          null,
+          (String jsonStr) {
+            try {
+              final decoded = jsonDecode(jsonStr) as List;
+              final out = <String, WorldRoom>{};
+              for (final d in decoded) {
+                final id = d['id']?.toString() ?? '';
+                if (id.isNotEmpty && d['data'] is Map) {
+                  out[id] = WorldRoom.fromMap(
+                    id,
+                    Map<String, dynamic>.from(d['data'] as Map),
+                  );
+                }
+              }
+              if (!controller.isClosed) {
+                controller.add(out);
+              }
+            } catch (e) {
+              print('[WebGameService watchLiveRooms parse error] $e');
+            }
+          },
+          onError: (err) {
+            print('[WebGameService watchLiveRooms error] $err');
+          },
+        );
+      } catch (e) {
+        print('[WebGameService watchLiveRooms init error] $e');
+      }
+    };
+
+    controller.onCancel = () {
+      sub?.callAsFunction();
+      sub = null;
+    };
+
+    return controller.stream;
+  }
+
   /// Disposes static listener if ever needed during teardown.
   static void disposeStaticSync() {
     _firestoreWorldSub?.callAsFunction();

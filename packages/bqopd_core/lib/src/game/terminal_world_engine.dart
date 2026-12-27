@@ -39,6 +39,12 @@ class TerminalWorldEngine {
   // Canonical IDs for the seeded Sector 7G Warehouse & Gang Ad scenario
   static const String warehouseRoomId = 'room_warehouse_7g_east';
   static const String alleyRoomId = 'room_alley_7g_south';
+  static const String cubeLobbyRoomId = 'room_cube_lobby';
+  static const String aptHallwayRoomId = 'room_apt_hallway';
+  static const String apt201RoomId = 'room_apt_201';
+  static const String apt202RoomId = 'room_apt_202';
+  static const String doorApt201Id = 'door_apt_201';
+  static const String doorApt202Id = 'door_apt_202';
   static const String hiredThugId = 'thug_razor_7g';
   static const String grenadeCrateId = 'crate_frag_01';
   static const String boomboxPropId = 'boombox_7g_01';
@@ -205,11 +211,15 @@ class TerminalWorldEngine {
       sectorId: 'sector_7g',
       title: 'Sector 7G · Rain-Slick Dockside Alley',
       description:
-          'Narrow service alley behind the East Dock piers. Power cables hum overhead toward the rented warehouse shutter to the north.',
+          'Narrow service alley behind the East Dock piers. Power cables hum toward the warehouse shutter to the north. A glowing magenta neon sign marks the Cube Hotel to the east, and a rusted stairwell leads west into the Dockside Apartments.',
       exits: {
         'north': warehouseRoomId,
         'in': warehouseRoomId,
         'warehouse': warehouseRoomId,
+        'east': cubeLobbyRoomId,
+        'hotel': cubeLobbyRoomId,
+        'west': aptHallwayRoomId,
+        'apartments': aptHallwayRoomId,
       },
       objects: [
         MooObject(
@@ -242,6 +252,144 @@ class TerminalWorldEngine {
           verbs: ['look'],
         ),
       ],
+      occupantIds: [],
+    );
+
+    const cubeLobbyRoom = WorldRoom(
+      id: cubeLobbyRoomId,
+      sectorId: 'sector_7g',
+      title: 'Sector 7G · Neon Cube Hotel Lobby',
+      description:
+          'Cramped linoleum lobby buzzing with ozone and cheap synth muzak. Rows of stacked coffin-cube sleep pods disappear down a dimly lit corridor behind a bulletproof check-in kiosk. No weapons allowed inside.',
+      exits: {
+        'west': alleyRoomId,
+        'out': alleyRoomId,
+        'alley': alleyRoomId,
+      },
+      safeZone: true,
+      objects: [
+        MooObject(
+          id: 'kiosk_cube_checkin',
+          name: 'Automated Cube Check-In Kiosk',
+          aliases: ['kiosk', 'desk', 'terminal', 'checkin'],
+          description:
+              'Blinking CRT terminal behind scuffed plexiglass: "PRIVATE SLEEPER CUBES — SAFE LOGOUT. Type rent cube (coming online shortly)."',
+          kenneyAssetId: 'prop_cargo_pallet',
+          parentId: 'proto_prop',
+          ownerId: 'gm_world',
+          roomId: cubeLobbyRoomId,
+          verbs: ['look'],
+        ),
+      ],
+      occupantIds: [],
+    );
+
+    const doorApt201 = MooObject(
+      id: doorApt201Id,
+      name: 'Apt 201 Steel Door',
+      aliases: ['201', 'apt201', 'north', 'door201'],
+      description: 'Reinforced apartment door stamped "201" with a mag-lock keypad.',
+      kenneyAssetId: 'prop_dead_drop_locker',
+      verbs: ['look', 'open', 'close', 'lock', 'unlock', 'knock'],
+      parentId: 'proto_door',
+      ownerId: 'gm_world',
+      roomId: aptHallwayRoomId,
+      state: {
+        'locked': true,
+        'open': false,
+        'passcode': '2010',
+        'linkedRoomId': apt201RoomId,
+        'keyholders': <String>[],
+      },
+    );
+
+    const doorApt202 = MooObject(
+      id: doorApt202Id,
+      name: 'Apt 202 Steel Door',
+      aliases: ['202', 'apt202', 'south', 'door202'],
+      description: 'Scratched steel apartment door stamped "202" with a mag-lock keypad.',
+      kenneyAssetId: 'prop_dead_drop_locker',
+      verbs: ['look', 'open', 'close', 'lock', 'unlock', 'knock'],
+      parentId: 'proto_door',
+      ownerId: 'gm_world',
+      roomId: aptHallwayRoomId,
+      state: {
+        'locked': true,
+        'open': false,
+        'passcode': '2020',
+        'linkedRoomId': apt202RoomId,
+        'keyholders': <String>[],
+      },
+    );
+
+    const aptHallwayRoom = WorldRoom(
+      id: aptHallwayRoomId,
+      sectorId: 'sector_7g',
+      title: 'Sector 7G · Dockside Apartments (2F Hallway)',
+      description:
+          'Narrow corridor with flickering fluorescent tubes and peeling concrete paint. Steel apartment doors face each other: Apt 201 to the north, Apt 202 to the south. The stairwell back to the alley lies east.',
+      exits: {
+        'east': alleyRoomId,
+        'out': alleyRoomId,
+        'alley': alleyRoomId,
+        'north': apt201RoomId,
+        'apt201': apt201RoomId,
+        'south': apt202RoomId,
+        'apt202': apt202RoomId,
+      },
+      exitDoors: {
+        'north': doorApt201Id,
+        'apt201': doorApt201Id,
+        'south': doorApt202Id,
+        'apt202': doorApt202Id,
+      },
+      objects: [doorApt201, doorApt202],
+      occupantIds: [],
+    );
+
+    const apt201Room = WorldRoom(
+      id: apt201RoomId,
+      sectorId: 'sector_7g',
+      title: 'Sector 7G · Apartment 201 (Neon Studio)',
+      description:
+          'A compact concrete studio overlooking the rainy dockyard. A bare mattress, a milk crate, and a buzzing window AC unit give it just enough warmth to feel like home.',
+      exits: {
+        'south': aptHallwayRoomId,
+        'out': aptHallwayRoomId,
+        'hallway': aptHallwayRoomId,
+      },
+      accessMode: 'locked_door',
+      safeZone: true,
+      doorObjectId: doorApt201Id,
+      exitDoors: {
+        'south': doorApt201Id,
+        'out': doorApt201Id,
+        'hallway': doorApt201Id,
+      },
+      objects: [doorApt201],
+      occupantIds: [],
+    );
+
+    const apt202Room = WorldRoom(
+      id: apt202RoomId,
+      sectorId: 'sector_7g',
+      title: 'Sector 7G · Apartment 202 (Rain Loft)',
+      description:
+          'A narrow loft lit by amber sodium vapor leaking through wired glass. Exposed conduit runs along the ceiling toward a bolted steel door facing the hallway.',
+      exits: {
+        'north': aptHallwayRoomId,
+        'out': aptHallwayRoomId,
+        'hallway': aptHallwayRoomId,
+      },
+      accessMode: 'locked_door',
+      safeZone: true,
+      doorObjectId: doorApt202Id,
+      exitDoors: {
+        'north': doorApt202Id,
+        'out': doorApt202Id,
+        'hallway': doorApt202Id,
+      },
+      objects: [doorApt202],
       occupantIds: [],
     );
 
@@ -427,6 +575,10 @@ class TerminalWorldEngine {
       rooms: {
         warehouseRoomId: warehouseRoom,
         alleyRoomId: alleyRoom,
+        cubeLobbyRoomId: cubeLobbyRoom,
+        aptHallwayRoomId: aptHallwayRoom,
+        apt201RoomId: apt201Room,
+        apt202RoomId: apt202Room,
       },
       entities: {
         ownerEntityId: ownerEntity,
@@ -1116,6 +1268,10 @@ class TerminalWorldEngine {
             '  @note <title>=<text>       - Quick-create a readable note in this room',
             '  @destroy <obj>             - Remove an owned child object',
             '  exits                      - List exits from this room',
+            '  unlock <target> <code>     - Unlock a locker or door with a keypad/key',
+            '  lock <door>                - Bolt a door you own or hold a key for',
+            '  knock <door>               - Knock on a door (heard on both sides)',
+            '  open / close <door>        - Open or shut an unlocked door',
             '  read <note>                - Read a note/dead-drop in the room',
           ],
         );
@@ -1218,6 +1374,12 @@ class TerminalWorldEngine {
         return (verb: '@destroy', arg: rest);
       case 'exits':
         return (verb: 'exits', arg: '');
+      case 'lock':
+      case 'unlock':
+      case 'knock':
+      case 'open':
+      case 'close':
+        return (verb: first, arg: rest);
       case 'help':
       case '?':
         return (verb: 'help', arg: '');
@@ -1324,6 +1486,51 @@ class TerminalWorldEngine {
       lines.add('Online here: ${playerNames.join(', ')}');
     }
     return lines;
+  }
+
+  /// Evaluates whether [viewerUid] may move from [origin] via [direction] into
+  /// [destination], honoring `reentryBlocked`, `private_owner`, and any locked
+  /// `proto_door` referenced by `origin.exitDoors[direction]` or `destination.doorObjectId`.
+  static ({bool allowed, String reason, String? blockingDoorId}) canEnterRoom({
+    required WorldRoom destination,
+    required WorldRoom? origin,
+    required String direction,
+    required String? viewerUid,
+    required Map<String, MooObject> catalog,
+  }) {
+    if (destination.reentryBlocked) {
+      return (
+        allowed: false,
+        reason: 'That doorway is sealed one-way — you cannot go back inside.',
+        blockingDoorId: null,
+      );
+    }
+    if (destination.accessMode == 'private_owner' &&
+        (viewerUid == null ||
+            viewerUid.isEmpty ||
+            (destination.ownerId != null &&
+                destination.ownerId!.isNotEmpty &&
+                destination.ownerId != viewerUid))) {
+      return (
+        allowed: false,
+        reason: '${destination.title} is private — only the occupant can enter.',
+        blockingDoorId: null,
+      );
+    }
+    final dirKey = direction.trim().toLowerCase();
+    final doorId = origin?.exitDoors[dirKey] ?? destination.doorObjectId;
+    if (doorId != null && doorId.isNotEmpty) {
+      final door = catalog[doorId];
+      if (door != null && door.state['locked'] == true) {
+        return (
+          allowed: false,
+          reason:
+              '${door.name} is locked. Try: unlock ${door.id} <code> or knock ${door.id}.',
+          blockingDoorId: door.id,
+        );
+      }
+    }
+    return (allowed: true, reason: '', blockingDoorId: null);
   }
 
   // ===========================================================================

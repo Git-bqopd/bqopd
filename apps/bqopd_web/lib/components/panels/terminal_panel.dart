@@ -117,6 +117,10 @@ class _TerminalSingleWorldWorkstationState
   Map<String, dynamic>? _liveEntityStats;
   Map<String, Map<String, dynamic>> _liveNpcs = const {};
 
+  // World Expansion Step 1: live rooms map overlaying seeded rooms
+  StreamSubscription<Map<String, WorldRoom>>? _liveRoomsSub;
+  Map<String, WorldRoom> _liveRooms = const {};
+
   final List<String> _consoleLogs = [
     'TERMINAL // SINGLE CANONICAL WORLD [SECTOR 7G]',
     'Type "help" for commands · "hi to speak · :waves to emote · who to list players.',
@@ -160,6 +164,7 @@ class _TerminalSingleWorldWorkstationState
     _liveObjectsSub?.cancel();
     _entityStatsSub?.cancel();
     _liveNpcsSub?.cancel();
+    _liveRoomsSub?.cancel();
     _teardownFullscreenChrome();
     final uid = getCurrentUserId();
     if (kIsWeb && uid != null && uid.isNotEmpty && _liveRoomInitialized) {
@@ -374,10 +379,16 @@ class _TerminalSingleWorldWorkstationState
     return _roomPresence.where((p) => p.isOnlineAt(nowMs)).toList();
   }
 
+  Map<String, WorldRoom> _allRooms() => {
+        ..._worldState.rooms,
+        ..._liveRooms,
+      };
+
   WorldRoom? _resolveConsoleRoom() {
-    return _worldState.rooms[_currentRoomId] ??
-        _worldState.rooms[TerminalWorldEngine.warehouseRoomId] ??
-        (_worldState.rooms.isNotEmpty ? _worldState.rooms.values.first : null);
+    final rooms = _allRooms();
+    return rooms[_currentRoomId] ??
+        rooms[TerminalWorldEngine.warehouseRoomId] ??
+        (rooms.isNotEmpty ? rooms.values.first : null);
   }
 
   Future<String> _ensurePlayerHandle(String uid) async {
@@ -432,10 +443,10 @@ class _TerminalSingleWorldWorkstationState
     if (isSignedIn) {
       final handle = await _ensurePlayerHandle(uid);
       final savedSession = await _gameService.getTerminalPlayerSession(uid);
-      if (savedSession != null &&
-          _worldState.rooms.containsKey(savedSession.currentRoomId)) {
+      final rooms = _allRooms();
+      if (savedSession != null && savedSession.currentRoomId.isNotEmpty) {
         targetRoomId = savedSession.currentRoomId;
-      } else if (!_worldState.rooms.containsKey(targetRoomId)) {
+      } else if (!rooms.containsKey(targetRoomId)) {
         targetRoomId = TerminalWorldEngine.warehouseRoomId;
       }
       if (!mounted) return;
@@ -450,12 +461,13 @@ class _TerminalSingleWorldWorkstationState
     } else {
       _liveSessionUid = null;
       _resolvedHandle = null;
-      if (!_worldState.rooms.containsKey(targetRoomId)) {
+      if (!_allRooms().containsKey(targetRoomId)) {
         targetRoomId = TerminalWorldEngine.warehouseRoomId;
       }
     }
 
     if (!mounted) return;
+    _ensureLiveRoomsSubscribed();
     _ensureLiveObjectsSubscribed();
     _ensureLiveNpcsSubscribed();
     if (isSignedIn) {
@@ -470,7 +482,7 @@ class _TerminalSingleWorldWorkstationState
     }
     _subscribeToLiveRoom(targetRoomId, announceArrival: isSignedIn);
 
-    final room = _worldState.rooms[targetRoomId];
+    final room = _allRooms()[targetRoomId];
     if (room != null && mounted) {
       setState(() {
         _appendLogs(
@@ -576,6 +588,16 @@ class _TerminalSingleWorldWorkstationState
 
   // --- Phase 3 Parent / Child MOO Objects Helpers ---
 
+  void _ensureLiveRoomsSubscribed() {
+    if (_liveRoomsSub != null) return;
+    _liveRoomsSub = _gameService.watchLiveRooms().listen((rooms) {
+      if (!mounted) return;
+      setState(() {
+        _liveRooms = rooms;
+      });
+    });
+  }
+
   void _ensureLiveObjectsSubscribed() {
     if (_liveObjectsSub != null) return;
     _liveObjectsSub = _gameService.watchLiveMooObjects().listen((list) {
@@ -641,8 +663,18 @@ class _TerminalSingleWorldWorkstationState
     return gm;
   }
 
-  Map<String, MooObject> _mooCatalog() =>
-      MooObjectSystem.buildCatalog(_liveObjects);
+  Map<String, MooObject> _mooCatalog() {
+    final seededProps = <String, MooObject>{};
+    for (final r in _allRooms().values) {
+      for (final obj in r.objects) {
+        if (obj.id.isNotEmpty) seededProps[obj.id] = obj;
+      }
+    }
+    return MooObjectSystem.buildCatalog([
+      ...seededProps.values,
+      ..._liveObjects,
+    ]);
+  }
 
   List<MooObject> _liveObjectsInRoom(String roomId) => _liveObjects
       .where((o) => !o.isPrototype && o.roomId == roomId)
@@ -1074,8 +1106,9 @@ class _TerminalSingleWorldWorkstationState
         return const ['Exits: none'];
       }
       final lines = <String>['EXITS FROM ${room.title.toUpperCase()}:'];
+      final rooms = _allRooms();
       room.exits.forEach((dir, destId) {
-        final destTitle = _worldState.rooms[destId]?.title ?? destId;
+        final destTitle = rooms[destId]?.title ?? destId;
         lines.add('  $dir -> $destTitle');
       });
       return lines;
@@ -1482,14 +1515,36 @@ class _TerminalSingleWorldWorkstationState
           }
           return;
         }
+        final allRooms = _allRooms();
         final nextRoomId = room.exits[direction];
-        if (nextRoomId == null || !_worldState.rooms.containsKey(nextRoomId)) {
+        final nextRoom = nextRoomId != null ? allRooms[nextRoomId] : null;
+        if (nextRoomId == null || nextRoom == null) {
           if (mounted) {
             setState(() {
               _appendLogs([
                 '> $cmd',
                 'No exit "$direction". Available exits: ${room.exits.keys.join(', ')}',
               ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+
+        final access = TerminalWorldEngine.canEnterRoom(
+          destination: nextRoom,
+          origin: room,
+          direction: direction,
+          viewerUid: uid,
+          catalog: _mooCatalog(),
+        );
+        if (!access.allowed) {
+          if (kIsWeb) {
+            playTerminalAsciiFx(_consoleFxId, 'denied', '!! ACCESS DENIED !!');
+          }
+          if (mounted) {
+            setState(() {
+              _appendLogs(['> $cmd', 'DENIED: ${access.reason}']);
               _isBusy = false;
             });
           }
@@ -1525,20 +1580,18 @@ class _TerminalSingleWorldWorkstationState
           arrivalDirection: TerminalWorldEngine.oppositeDirection(direction),
         );
         await _sendPresenceHeartbeat(nextRoomId, uid);
-        final nextRoom = _worldState.rooms[nextRoomId];
         if (mounted) {
           setState(() {
             _appendLogs(
               [
                 '> $cmd',
-                if (nextRoom != null)
-                  ...TerminalWorldEngine.describeLiveRoom(
-                    room: nextRoom,
-                    onlinePlayers: const [],
-                    viewerId: uid,
-                    entities: _entitiesWithLiveNpcs(),
-                    liveObjects: _liveObjectsInRoom(nextRoomId),
-                  ),
+                ...TerminalWorldEngine.describeLiveRoom(
+                  room: nextRoom,
+                  onlinePlayers: const [],
+                  viewerId: uid,
+                  entities: _entitiesWithLiveNpcs(),
+                  liveObjects: _liveObjectsInRoom(nextRoomId),
+                ),
               ],
               forceScroll: true,
             );
@@ -1548,13 +1601,17 @@ class _TerminalSingleWorldWorkstationState
         return;
       }
 
-      // 4B. Phase 4 server-authoritative shared world verbs (Firestore transactions)
+      // 4B. Phase 4 + Step 1 server-authoritative shared world verbs (Firestore transactions)
       const sharedActionAliases = <String, String>{
         'buy': 'buy',
         'purchase': 'buy',
         'listen': 'listen',
         'play': 'listen',
         'unlock': 'unlock',
+        'lock': 'lock',
+        'knock': 'knock',
+        'open': 'open',
+        'close': 'close',
         'kill': 'kill',
         'attack': 'kill',
         'k': 'kill',
@@ -1570,14 +1627,61 @@ class _TerminalSingleWorldWorkstationState
         final handle = await _ensurePlayerHandle(uid);
         String? targetId;
         String? unlockCode;
-        if (sharedAction == 'unlock') {
+        if (sharedAction == 'unlock' || sharedAction == 'lock') {
           final tokens = parsed.arg
               .split(RegExp(r'\s+'))
               .where((s) => s.isNotEmpty)
               .toList();
-          if (tokens.isNotEmpty) unlockCode = tokens.last;
-          targetId = _findMooObject('locker', room: room, includePrototypes: false)?.id ??
+          if (tokens.isNotEmpty &&
+              RegExp(r'^[0-9A-Za-z]{3,16}$').hasMatch(tokens.last) &&
+              tokens.length >= 2) {
+            unlockCode = tokens.last;
+            final targetQuery =
+                tokens.sublist(0, tokens.length - 1).join(' ');
+            targetId = _findMooObject(
+                  targetQuery,
+                  room: room,
+                  includePrototypes: false,
+                )?.id ??
+                room?.exitDoors[targetQuery.toLowerCase()];
+          } else if (tokens.isNotEmpty) {
+            // Single token could be a door/object name (keyholder/owner) or locker passcode
+            final matchObj = _findMooObject(
+              tokens.first,
+              room: room,
+              includePrototypes: false,
+            );
+            if (matchObj != null) {
+              targetId = matchObj.id;
+            } else if (room?.exitDoors.containsKey(tokens.first.toLowerCase()) ==
+                true) {
+              targetId = room!.exitDoors[tokens.first.toLowerCase()];
+            } else {
+              unlockCode = tokens.first;
+            }
+          }
+          targetId ??= (room?.exitDoors.isNotEmpty == true
+                  ? room!.exitDoors.values.first
+                  : null) ??
+              _findMooObject('locker', room: room, includePrototypes: false)
+                  ?.id ??
               TerminalWorldEngine.lockerPropId;
+        } else if (sharedAction == 'knock' ||
+            sharedAction == 'open' ||
+            sharedAction == 'close') {
+          final query = parsed.arg.trim();
+          targetId = (query.isNotEmpty
+                  ? (_findMooObject(
+                        query,
+                        room: room,
+                        includePrototypes: false,
+                      )?.id ??
+                      room?.exitDoors[query.toLowerCase()])
+                  : null) ??
+              (room?.exitDoors.isNotEmpty == true
+                  ? room!.exitDoors.values.first
+                  : null) ??
+              room?.doorObjectId;
         } else if (sharedAction == 'buy') {
           targetId = (parsed.arg.isNotEmpty
                   ? _findMooObject(parsed.arg, room: room, includePrototypes: false)?.id

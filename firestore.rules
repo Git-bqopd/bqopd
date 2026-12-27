@@ -638,6 +638,12 @@ match /artifacts/{appId}/public/data/terminal_world/{docId} {
   allow write: if isTerminalGM();
 }
 
+// Step 1 World Expansion: live room definitions (public read; GM/Admin/Cloud Function write).
+match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId} {
+  allow read: if true;
+  allow write: if isTerminalGM() || isAdmin();
+}
+
 // Live multiplayer rooms, append-only chat/action events, presence, and player location.
 match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/events/{eventId} {
   allow read: if true;
