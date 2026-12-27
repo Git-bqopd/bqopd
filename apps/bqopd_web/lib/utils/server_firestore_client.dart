@@ -1377,6 +1377,11 @@ class ServerFirestoreClient {
                         'originFolioId': imgData['originFolioId'],
                       if (imgData['originFolioTitle'] != null)
                         'originFolioTitle': imgData['originFolioTitle'],
+                      if (imgData['isGame'] == true) 'isGame': true,
+                      if (imgData['youtubeId'] != null)
+                        'youtubeId': imgData['youtubeId'],
+                      if (imgData['isIndiciaPage'] == true)
+                        'isIndiciaPage': true,
                     };
                   }
                 }),
@@ -1664,6 +1669,11 @@ class ServerFirestoreClient {
                         'originFolioId': imgDoc['originFolioId'],
                       if (imgDoc['originFolioTitle'] != null)
                         'originFolioTitle': imgDoc['originFolioTitle'],
+                      if (imgDoc['isGame'] == true) 'isGame': true,
+                      if (imgDoc['youtubeId'] != null)
+                        'youtubeId': imgDoc['youtubeId'],
+                      if (imgDoc['isIndiciaPage'] == true)
+                        'isIndiciaPage': true,
                     };
                   }
                 }),
