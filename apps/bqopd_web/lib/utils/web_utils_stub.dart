@@ -221,4 +221,7 @@ void playTerminalAsciiFx(String elementId, String fxKind, String label) {}
 /// Server VM stub for stopping an active ASCII animation loop.
 void stopTerminalAsciiFx(String elementId) {}
 
+/// Server VM stub for listening to browser `pagehide` events.
+void Function()? listenPageHide(void Function() onPageHide) => null;
+
 

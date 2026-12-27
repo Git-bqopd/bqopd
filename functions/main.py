@@ -4914,6 +4914,30 @@ def _execute_terminal_action_tx(
     entity["currentRoomId"] = _TERMINAL_VAT_EXIT_ROOM
     entity["vatRoomId"] = ""
     _save_entity()
+    # Step 6: when a disposable guest clone steps out of the vat, register its body
+    # in `npcs/clone_<uid>` so it persists as a low-level NPC even after tab close.
+    if is_anonymous:
+      clone_npc_id = f"clone_{caller_uid}"
+      clone_npc_ref = db.document(f"{npcs_col}/{clone_npc_id}")
+      tx.set(
+          clone_npc_ref,
+          {
+              "id": clone_npc_id,
+              "handle": actor_handle,
+              "aliases": [actor_handle.lower(), "clone"],
+              "roomId": _TERMINAL_VAT_EXIT_ROOM,
+              "alive": True,
+              "hp": 18,
+              "maxHp": 18,
+              "lootCredits": 15,
+              "defeatedBy": "",
+              "isGuestClone": True,
+              "npcControlled": False,
+              "ownerUid": caller_uid,
+              "updatedAtMs": now_ms,
+          },
+          merge=True,
+      )
     exit_evt = db.collection(
         f"{_TERMINAL_LIVE_ROOT}/rooms/{_TERMINAL_VAT_EXIT_ROOM}/events"
     ).document()
@@ -4932,6 +4956,45 @@ def _execute_terminal_action_tx(
     ])
     res["nextRoomId"] = _TERMINAL_VAT_EXIT_ROOM
     return res
+
+  # --- ABANDON CLONE (Step 6: turn disconnected guest clone into full low-level NPC) ---
+  if action == "abandon_clone":
+    if not is_anonymous:
+      return _response(["Only disposable guest clones become NPCs on disconnect."])
+    if room_id.startswith("vat_") or room_id.startswith("cube_"):
+      return _response(["Clone stayed inside a private chamber."])
+    clone_npc_id = f"clone_{caller_uid}"
+    clone_npc_ref = db.document(f"{npcs_col}/{clone_npc_id}")
+    existing_snap = clone_npc_ref.get(transaction=tx)
+    existing = dict(existing_snap.to_dict() or {}) if existing_snap.exists else {}
+    alive = existing.get("alive", True)
+    hp_val = int(existing.get("hp", 18))
+    max_hp_val = int(existing.get("maxHp", 18))
+    tx.set(
+        clone_npc_ref,
+        {
+            "id": clone_npc_id,
+            "handle": str(existing.get("handle") or actor_handle),
+            "aliases": [actor_handle.lower(), "clone"],
+            "roomId": room_id,
+            "alive": alive,
+            "hp": hp_val,
+            "maxHp": max_hp_val,
+            "lootCredits": int(existing.get("lootCredits", 15)),
+            "defeatedBy": str(existing.get("defeatedBy") or ""),
+            "isGuestClone": True,
+            "npcControlled": True,
+            "ownerUid": caller_uid,
+            "abandonedAtMs": now_ms,
+            "updatedAtMs": now_ms,
+        },
+        merge=True,
+    )
+    if alive:
+      _emit_event(
+          f"{actor_handle} goes slack-eyed and stands still — the link has gone dead."
+      )
+    return _response([f"{actor_handle} left behind as an NPC in {room_id}."])
 
   # --- KILL / ATTACK ---
   if action == "kill":
@@ -5035,6 +5098,7 @@ def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "checkout_cube",
       "enter_vat",
       "seal_vat",
+      "abandon_clone",
       "kill",
       "status",
       "inventory",

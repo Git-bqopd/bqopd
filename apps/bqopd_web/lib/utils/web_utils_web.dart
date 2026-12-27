@@ -1532,4 +1532,22 @@ void playTerminalAsciiFx(String elementId, String fxKind, String label) {
   } catch (_) {}
 }
 
+/// Attaches a `pagehide` listener on `window` so disposable guest clones can
+/// fire a best-effort abandon-to-NPC signal when the tab closes.
+void Function()? listenPageHide(void Function() onPageHide) {
+  try {
+    final listener = ((web.Event _) {
+      onPageHide();
+    }).toJS;
+    web.window.addEventListener('pagehide', listener);
+    return () {
+      try {
+        web.window.removeEventListener('pagehide', listener);
+      } catch (_) {}
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 

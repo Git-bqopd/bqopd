@@ -121,6 +121,10 @@ class _TerminalSingleWorldWorkstationState
   StreamSubscription<Map<String, WorldRoom>>? _liveRoomsSub;
   Map<String, WorldRoom> _liveRooms = const {};
 
+  // World Expansion Step 6: abandon-to-NPC cleanup on tab close / dispose
+  void Function()? _disposePageHideListener;
+  bool _guestAbandonSent = false;
+
   final List<String> _consoleLogs = [
     'TERMINAL // SINGLE CANONICAL WORLD [SECTOR 7G]',
     'Type "help" for commands · "hi to speak · :waves to emote · who to list players.',
@@ -165,6 +169,9 @@ class _TerminalSingleWorldWorkstationState
     _entityStatsSub?.cancel();
     _liveNpcsSub?.cancel();
     _liveRoomsSub?.cancel();
+    _disposePageHideListener?.call();
+    _disposePageHideListener = null;
+    _triggerAbandonGuestClone();
     _teardownFullscreenChrome();
     final uid = getCurrentUserId();
     if (kIsWeb && uid != null && uid.isNotEmpty && _liveRoomInitialized) {
@@ -519,6 +526,9 @@ class _TerminalSingleWorldWorkstationState
       } else {
         _isTerminalGm = false;
         _checkedGmUid = uid;
+        _guestAbandonSent = false;
+        _disposePageHideListener?.call();
+        _disposePageHideListener = listenPageHide(_triggerAbandonGuestClone);
       }
     } else {
       _entityStatsSub?.cancel();
@@ -539,7 +549,7 @@ class _TerminalSingleWorldWorkstationState
       setState(() {
         _appendLogs(
           TerminalWorldEngine.describeLiveRoom(
-            room: room,
+            room: _roomWithLiveNpcs(room),
             onlinePlayers: _activeOnlinePlayers(),
             viewerId: _resolveActorId(),
             entities: _entitiesWithLiveNpcs(),
@@ -680,23 +690,102 @@ class _TerminalSingleWorldWorkstationState
     });
   }
 
-  /// Overlays authoritative Phase 4 live NPC state (HP / DEAD) onto seeded entities.
+  void _triggerAbandonGuestClone() {
+    if (!kIsWeb || _guestAbandonSent || !_liveRoomInitialized) return;
+    if (!isCurrentUserAnonymous()) return;
+    final uid = getCurrentUserId();
+    if (uid == null || uid.isEmpty) return;
+    if (_currentRoomId.startsWith('vat_') ||
+        _currentRoomId.startsWith('cube_')) {
+      return;
+    }
+    _guestAbandonSent = true;
+    unawaited(
+      _gameService
+          .executeSharedTerminalAction(
+            action: 'abandon_clone',
+            roomId: _currentRoomId,
+            handle: _resolvedHandle ?? 'Clone_${uid.substring(0, 4).toUpperCase()}',
+          )
+          .catchError((_) => const <String>[]),
+    );
+  }
+
+  /// Overlays authoritative Phase 4 live NPC state (HP / DEAD) onto seeded entities
+  /// AND synthesizes live entries for abandoned guest clones (`clone_<uid>`).
   Map<String, WorldEntity> _entitiesWithLiveNpcs() {
     if (_liveNpcs.isEmpty) return _worldState.entities;
     final merged = Map<String, WorldEntity>.from(_worldState.entities);
     _liveNpcs.forEach((npcId, data) {
-      final base = merged[npcId];
-      if (base == null) return;
       final alive = data['alive'] != false;
-      final hp = (data['hp'] as num?)?.toInt() ?? base.currentHp;
-      final maxHp = (data['maxHp'] as num?)?.toInt() ?? base.maxHp;
-      merged[npcId] = base.copyWith(
-        currentHp: hp,
-        maxHp: maxHp,
-        condition: alive ? EntityCondition.alive : EntityCondition.dead,
-      );
+      final base = merged[npcId];
+      if (base != null) {
+        final hp = (data['hp'] as num?)?.toInt() ?? base.currentHp;
+        final maxHp = (data['maxHp'] as num?)?.toInt() ?? base.maxHp;
+        merged[npcId] = base.copyWith(
+          currentHp: hp,
+          maxHp: maxHp,
+          condition: alive ? EntityCondition.alive : EntityCondition.dead,
+        );
+      } else {
+        final handle = data['handle']?.toString() ?? npcId;
+        final roomId =
+            data['roomId']?.toString() ?? TerminalWorldEngine.alleyRoomId;
+        final hp = (data['hp'] as num?)?.toInt() ?? 18;
+        final maxHp = (data['maxHp'] as num?)?.toInt() ?? 18;
+        final isAbandoned = data['npcControlled'] == true;
+        merged[npcId] = WorldEntity(
+          id: npcId,
+          ownerId: data['ownerUid']?.toString() ?? 'guest_clone',
+          handle: handle,
+          bio: isAbandoned
+              ? 'An empty-eyed disposable clone shell humming with residual link static.'
+              : 'A freshly decanted disposable clone.',
+          role: EntityRole.npc,
+          condition: alive ? EntityCondition.alive : EntityCondition.dead,
+          currentRoomId: roomId,
+          kenneyCharacterId: 'char_player_runner',
+          maxHp: maxHp,
+          currentHp: hp,
+          credits: (data['lootCredits'] as num?)?.toInt() ?? 15,
+        );
+      }
     });
     return merged;
+  }
+
+  /// Includes any live NPCs (such as abandoned guest clones) located in [room].
+  WorldRoom _roomWithLiveNpcs(WorldRoom room) {
+    if (_liveNpcs.isEmpty) return room;
+    final occ = <String>{...room.occupantIds};
+    _liveNpcs.forEach((npcId, data) {
+      if (data['roomId']?.toString() == room.id) {
+        occ.add(npcId);
+      }
+    });
+    if (occ.length == room.occupantIds.length) return room;
+    return room.copyWith(occupantIds: occ.toList());
+  }
+
+  String? _resolveLiveNpcTargetId(String query, String roomId) {
+    final q = query.trim().toLowerCase();
+    for (final entry in _liveNpcs.entries) {
+      final data = entry.value;
+      if (data['roomId']?.toString() != roomId) continue;
+      final id = entry.key.toLowerCase();
+      final handle = data['handle']?.toString().toLowerCase() ?? '';
+      final aliases = (data['aliases'] as List?)
+              ?.map((e) => e.toString().toLowerCase())
+              .toList() ??
+          const <String>[];
+      if (q.isEmpty ||
+          id == q ||
+          handle.contains(q) ||
+          aliases.any((a) => a == q || a.contains(q))) {
+        return entry.key;
+      }
+    }
+    return null;
   }
 
   Future<bool> _ensureGmStatus(String uid) async {
@@ -796,6 +885,22 @@ class _TerminalSingleWorldWorkstationState
       }
       final obj = _findMooObject(arg, room: room);
       if (obj == null) {
+        // Also allow examining live NPCs / abandoned guest clones in this room
+        final npcId = _resolveLiveNpcTargetId(arg, _currentRoomId);
+        if (npcId != null) {
+          final data = _liveNpcs[npcId]!;
+          final alive = data['alive'] != false;
+          final handle = data['handle']?.toString() ?? npcId;
+          final hp = (data['hp'] as num?)?.toInt() ?? 18;
+          final maxHp = (data['maxHp'] as num?)?.toInt() ?? 18;
+          final isShell = data['npcControlled'] == true;
+          return [
+            '== ${handle.toUpperCase()} [${alive ? "$hp/$maxHp HP" : "DEAD"}] ==',
+            isShell
+                ? 'Empty-eyed disposable clone — neural link severed.'
+                : 'A living clone wandering Sector 7G.',
+          ];
+        }
         return null; // fall through to legacy engine for actors/props
       }
       final itemName = obj.state['itemName']?.toString() ??
@@ -1515,7 +1620,7 @@ class _TerminalSingleWorldWorkstationState
             _appendLogs([
               '> $cmd',
               ...TerminalWorldEngine.describeLiveRoom(
-                room: room,
+                room: _roomWithLiveNpcs(room),
                 onlinePlayers: _activeOnlinePlayers(),
                 viewerId: _resolveActorId(),
                 entities: _entitiesWithLiveNpcs(),
@@ -1638,7 +1743,7 @@ class _TerminalSingleWorldWorkstationState
                   ...sealLines,
                   if (alleyRoom != null)
                     ...TerminalWorldEngine.describeLiveRoom(
-                      room: alleyRoom,
+                      room: _roomWithLiveNpcs(alleyRoom),
                       onlinePlayers: const [],
                       viewerId: uid,
                       entities: _entitiesWithLiveNpcs(),
@@ -1689,7 +1794,7 @@ class _TerminalSingleWorldWorkstationState
               [
                 '> $cmd',
                 ...TerminalWorldEngine.describeLiveRoom(
-                  room: nextRoom,
+                  room: _roomWithLiveNpcs(nextRoom),
                   onlinePlayers: const [],
                   viewerId: uid,
                   entities: _entitiesWithLiveNpcs(),
@@ -1799,7 +1904,8 @@ class _TerminalSingleWorldWorkstationState
                   : null) ??
               TerminalWorldEngine.boomboxPropId;
         } else if (sharedAction == 'kill') {
-          targetId = TerminalWorldEngine.hiredThugId;
+          targetId = _resolveLiveNpcTargetId(parsed.arg, _currentRoomId) ??
+              TerminalWorldEngine.hiredThugId;
         }
 
         final lines = await _gameService.executeSharedTerminalAction(
