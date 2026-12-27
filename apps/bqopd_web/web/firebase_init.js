@@ -915,6 +915,26 @@ window.claimHandleWithFirebase = function(username, displayName, photoUrl) {
 window.logoutFromFirebase = function() { return firebase.auth().signOut(); };
 window.getCurrentUserId = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.uid : null; };
 window.getCurrentUserEmail = function() { return firebase.auth().currentUser ? firebase.auth().currentUser.email : null; };
+window.isCurrentUserAnonymous = function() {
+  var u = firebase.auth().currentUser;
+  return !!(u && u.isAnonymous);
+};
+// Step 5 Guest-as-Clone: creates a RAM-only (persistence NONE) anonymous clone UID
+// so closing/refreshing the browser abandons that clone permanently.
+window.signInAsGuestClone = function() {
+  var existing = firebase.auth().currentUser;
+  if (existing && existing.uid) {
+    return Promise.resolve(existing.uid);
+  }
+  return window.ensureAppCheckReady().then(function() {
+    var nonePersistence = (firebase.auth.Auth && firebase.auth.Auth.Persistence && firebase.auth.Auth.Persistence.NONE) || 'none';
+    return firebase.auth().setPersistence(nonePersistence);
+  }).then(function() {
+    return firebase.auth().signInAnonymously();
+  }).then(function(cred) {
+    return (cred && cred.user && cred.user.uid) ? cred.user.uid : '';
+  });
+};
 window.isCurrentUserEmailVerified = function() {
   var u = firebase.auth().currentUser;
   return !!(u && u.emailVerified);

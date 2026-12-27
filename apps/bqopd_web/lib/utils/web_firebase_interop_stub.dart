@@ -80,6 +80,10 @@ String? getCurrentUserId() => null;
 
 String? getCurrentUserEmail() => null;
 
+bool isCurrentUserAnonymous() => false;
+
+Future<String> signInAsGuestClone() async => '';
+
 bool isCurrentUserEmailVerified() => false;
 
 Future<bool> reloadAndCheckEmailVerified() async => false;

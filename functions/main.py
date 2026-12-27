@@ -1754,8 +1754,9 @@ def _require_auth(
     req: https_fn.CallableRequest,
     *,
     require_verified: bool = True,
+    allow_anonymous: bool = False,
 ) -> Tuple[str, Dict[str, Any]]:
-  """Requires a signed-in, non-anonymous Firebase Auth caller (and verified email by default)."""
+  """Requires a signed-in Firebase Auth caller (non-anonymous & verified email by default)."""
   if not req.auth or not getattr(req.auth, "uid", None):
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
@@ -1763,12 +1764,16 @@ def _require_auth(
     )
   token = req.auth.token if isinstance(req.auth.token, dict) else {}
   firebase_info = token.get("firebase")
-  if isinstance(firebase_info, dict) and firebase_info.get("sign_in_provider") == "anonymous":
+  is_anon = (
+      isinstance(firebase_info, dict)
+      and firebase_info.get("sign_in_provider") == "anonymous"
+  )
+  if is_anon and not allow_anonymous:
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
         message="A registered account is required for this action.",
     )
-  if require_verified and token.get("email_verified") is not True:
+  if require_verified and not is_anon and token.get("email_verified") is not True:
     raise https_fn.HttpsError(
         code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
         message="Please verify your email address to use this feature.",
@@ -4379,6 +4384,7 @@ def _execute_terminal_action_tx(
     code: str,
     now_ms: int,
     rng: Optional[random.Random] = None,
+    is_anonymous: bool = False,
 ) -> Dict[str, Any]:
   """Atomically resolves shared multiplayer verbs (`buy`, `listen`, `unlock`, `kill`, `status`, `inventory`)."""
   rand = rng if rng is not None else random.Random()
@@ -4416,6 +4422,8 @@ def _execute_terminal_action_tx(
     entity["hp"] = hp
     entity["maxHp"] = max_hp
     entity["inventory"] = inventory[:_TERMINAL_MAX_INVENTORY]
+    if is_anonymous:
+      entity["isGuestClone"] = True
     entity["updatedAtMs"] = now_ms
     tx.set(ent_ref, entity, merge=True)
 
@@ -4779,6 +4787,10 @@ def _execute_terminal_action_tx(
       return res
 
     # rent_cube
+    if is_anonymous:
+      return _response([
+          "DENIED: Sign in with a registered bqopd account to rent a private sleeper cube."
+      ])
     if cube_snap.exists:
       entity["currentRoomId"] = cube_room_id
       entity["cubeRoomId"] = cube_room_id
@@ -4989,8 +5001,15 @@ def _execute_terminal_action_tx(
 
 @https_fn.on_call(memory=256, timeout_sec=30)
 def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
-  """Transactional multiplayer verb endpoint for `3. TERMINAL CONSOLE` (Phase 4)."""
-  caller_uid, caller_token = _require_auth(req, require_verified=False)
+  """Transactional multiplayer verb endpoint for `3. TERMINAL CONSOLE` (Phase 4+)."""
+  caller_uid, caller_token = _require_auth(
+      req, require_verified=False, allow_anonymous=True
+  )
+  firebase_info = caller_token.get("firebase")
+  is_anonymous = (
+      isinstance(firebase_info, dict)
+      and firebase_info.get("sign_in_provider") == "anonymous"
+  )
   db = firestore.client()
   _enforce_rate_limit(
       caller_uid,
@@ -5030,8 +5049,11 @@ def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
   code = str(data.get("code") or "").strip()[:16]
   raw_handle = str(data.get("handle") or "").strip()[:60]
   if not raw_handle:
-    email = str(caller_token.get("email") or "")
-    raw_handle = email.split("@")[0][:60] if "@" in email else f"Runner_{caller_uid[:6]}"
+    if is_anonymous:
+      raw_handle = f"Clone_{caller_uid[:4].upper()}"
+    else:
+      email = str(caller_token.get("email") or "")
+      raw_handle = email.split("@")[0][:60] if "@" in email else f"Runner_{caller_uid[:6]}"
 
   now_ms = int(time.time() * 1000)
   transaction = db.transaction()
@@ -5048,6 +5070,7 @@ def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
         target_id=target_id,
         code=code,
         now_ms=now_ms,
+        is_anonymous=is_anonymous,
     )
 
   return _run(transaction)

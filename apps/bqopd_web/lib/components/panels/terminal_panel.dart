@@ -395,6 +395,13 @@ class _TerminalSingleWorldWorkstationState
     if (_resolvedHandle != null && _liveSessionUid == uid) {
       return _resolvedHandle!;
     }
+    if (kIsWeb && isCurrentUserAnonymous()) {
+      final tag = uid.length >= 4 ? uid.substring(0, 4).toUpperCase() : uid;
+      final cloneHandle = 'Clone_$tag';
+      _resolvedHandle = cloneHandle;
+      _liveSessionUid = uid;
+      return cloneHandle;
+    }
     String handle = '';
     try {
       final raw = await fsGetDoc('profiles/$uid');
@@ -430,8 +437,8 @@ class _TerminalSingleWorldWorkstationState
 
   Future<void> _ensureLiveConsoleConnected() async {
     if (!kIsWeb) return;
-    final uid = getCurrentUserId();
-    final isSignedIn = uid != null && uid.isNotEmpty;
+    String? uid = getCurrentUserId();
+    bool isSignedIn = uid != null && uid.isNotEmpty;
 
     if (_liveRoomInitialized && _liveSessionUid == (isSignedIn ? uid : null)) {
       return;
@@ -440,9 +447,22 @@ class _TerminalSingleWorldWorkstationState
     _liveRoomInitialized = true;
     String targetRoomId = _currentRoomId;
 
-    if (isSignedIn) {
+    // Step 5 Guest-as-Clone: logged-out visitors spawn as a RAM-only anonymous
+    // clone inside a one-way Clone Vat (abandoned forever on tab close/refresh).
+    if (!isSignedIn) {
+      final guestUid = await signInAsGuestClone();
+      if (guestUid.isNotEmpty) {
+        uid = guestUid;
+        isSignedIn = true;
+      }
+    }
+
+    if (isSignedIn && uid != null && uid.isNotEmpty) {
       final handle = await _ensurePlayerHandle(uid);
-      final savedSession = await _gameService.getTerminalPlayerSession(uid);
+      final isGuest = isCurrentUserAnonymous();
+      final savedSession = isGuest
+          ? null
+          : await _gameService.getTerminalPlayerSession(uid);
       if (savedSession != null && savedSession.currentRoomId.isNotEmpty) {
         targetRoomId = savedSession.currentRoomId;
         if (!mounted) return;
@@ -455,7 +475,7 @@ class _TerminalSingleWorldWorkstationState
           ),
         );
       } else {
-        // Brand-new player: spawn inside a one-way private Clone Vat!
+        // Brand-new player or disposable guest clone: spawn inside a one-way Clone Vat!
         try {
           final vatLines = await _gameService.executeSharedTerminalAction(
             action: 'enter_vat',
@@ -466,8 +486,14 @@ class _TerminalSingleWorldWorkstationState
           if (refreshed != null && refreshed.currentRoomId.isNotEmpty) {
             targetRoomId = refreshed.currentRoomId;
           }
-          if (mounted && vatLines.isNotEmpty) {
-            setState(() => _appendLogs(vatLines));
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                ...vatLines,
+                if (isGuest)
+                  'DISPOSABLE CLONE ($handle) — closing or refreshing this tab abandons this body permanently.',
+              ]);
+            });
           }
         } catch (_) {
           // Graceful fallback if offline or function unavailable
@@ -486,9 +512,14 @@ class _TerminalSingleWorldWorkstationState
     _ensureLiveRoomsSubscribed();
     _ensureLiveObjectsSubscribed();
     _ensureLiveNpcsSubscribed();
-    if (isSignedIn) {
+    if (isSignedIn && uid != null && uid.isNotEmpty) {
       _ensureEntityStatsSubscribed(uid);
-      unawaited(_ensureGmStatus(uid));
+      if (!isCurrentUserAnonymous()) {
+        unawaited(_ensureGmStatus(uid));
+      } else {
+        _isTerminalGm = false;
+        _checkedGmUid = uid;
+      }
     } else {
       _entityStatsSub?.cancel();
       _entityStatsSub = null;
@@ -511,14 +542,14 @@ class _TerminalSingleWorldWorkstationState
             room: room,
             onlinePlayers: _activeOnlinePlayers(),
             viewerId: _resolveActorId(),
-            entities: _worldState.entities,
+            entities: _entitiesWithLiveNpcs(),
           ),
         );
       });
     }
 
     _presenceHeartbeatTimer?.cancel();
-    if (isSignedIn) {
+    if (isSignedIn && uid != null && uid.isNotEmpty) {
       await _sendPresenceHeartbeat(targetRoomId, uid);
       _presenceHeartbeatTimer = Timer.periodic(
         const Duration(seconds: 30),
@@ -856,6 +887,11 @@ class _TerminalSingleWorldWorkstationState
         verb == '@destroy') {
       if (!isSignedIn) {
         return const ['Sign in to create or edit MOO objects.'];
+      }
+      if (kIsWeb && isCurrentUserAnonymous()) {
+        return const [
+          'Disposable clones cannot build permanent objects — sign in with a bqopd account to build.',
+        ];
       }
       final isGm = await _ensureGmStatus(uid!);
 
@@ -2062,7 +2098,7 @@ class _TerminalSingleWorldWorkstationState
                       },
                     },
                   ),
-                if (uid == null)
+                if (uid == null || (kIsWeb && isCurrentUserAnonymous()))
                   button(
                     [Component.text('SIGN IN')],
                     attributes: const {

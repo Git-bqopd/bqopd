@@ -1295,6 +1295,22 @@ String? getCurrentUserId() => _getCurrentUserId()?.toDart;
 external JSString? _getCurrentUserEmail();
 String? getCurrentUserEmail() => _getCurrentUserEmail()?.toDart;
 
+@JS('isCurrentUserAnonymous')
+external JSBoolean _isCurrentUserAnonymous();
+bool isCurrentUserAnonymous() => _isCurrentUserAnonymous().toDart;
+
+@JS('signInAsGuestClone')
+external JSPromise _signInAsGuestClone();
+Future<String> signInAsGuestClone() async {
+  try {
+    final res = await _signInAsGuestClone().toDart;
+    return (res as JSString?)?.toDart ?? '';
+  } catch (e) {
+    print('[signInAsGuestClone] $e');
+    return '';
+  }
+}
+
 @JS('isCurrentUserEmailVerified')
 external JSBoolean _isCurrentUserEmailVerified();
 bool isCurrentUserEmailVerified() => _isCurrentUserEmailVerified().toDart;
