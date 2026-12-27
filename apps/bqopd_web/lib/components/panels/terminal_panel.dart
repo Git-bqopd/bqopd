@@ -68,6 +68,7 @@ class _TerminalSingleWorldWorkstationState
   late final String _webarContainerId;
   late final String _consoleLogId;
   late final String _consoleInputId;
+  late final String _consoleFxId;
 
   StreamSubscription<WorldStateSnapshot>? _worldSub;
   StreamSubscription<List<RoomChatEvent>>? _roomEventsSub;
@@ -129,6 +130,7 @@ class _TerminalSingleWorldWorkstationState
     _webarContainerId = 'terminal-webar-$hash';
     _consoleLogId = 'terminal-console-log-$hash';
     _consoleInputId = 'terminal-console-input-$hash';
+    _consoleFxId = 'terminal-console-fx-$hash';
     if (kIsWeb) {
       _subscribeCanonicalWorld();
     }
@@ -165,6 +167,7 @@ class _TerminalSingleWorldWorkstationState
     }
     if (kIsWeb) {
       disposeTerminalWebAr(_webarContainerId);
+      stopTerminalAsciiFx(_consoleFxId);
       if (_isMixtapeAudioPlaying) {
         playTerminalMixtapeSynth(false);
       }
@@ -792,6 +795,8 @@ class _TerminalSingleWorldWorkstationState
 
     // Mutating MOO builder commands require authentication
     if (verb == '@clone' ||
+        verb == '@note' ||
+        verb == '@rename' ||
         verb == '@setmsg' ||
         verb == '@clearmsg' ||
         verb == '@describe' ||
@@ -961,6 +966,95 @@ class _TerminalSingleWorldWorkstationState
         return ['Updated description for "${obj.name}".'];
       }
 
+      if (verb == '@rename') {
+        final eqIdx = arg.indexOf('=');
+        if (eqIdx <= 0) {
+          return const ['Usage: @rename <object> = <new name>'];
+        }
+        final targetQuery = arg.substring(0, eqIdx).trim();
+        final newName = arg.substring(eqIdx + 1).trim();
+        if (newName.isEmpty ||
+            newName.length > MooObjectSystem.maxObjectNameLength) {
+          return [
+            'DENIED: Name must be 1-${MooObjectSystem.maxObjectNameLength} characters.',
+          ];
+        }
+        final obj = _findMooObject(targetQuery, room: room);
+        if (obj == null) {
+          return ['No object matching "$targetQuery" found here.'];
+        }
+        if (!isGm && (obj.isPrototype || obj.ownerId != uid)) {
+          return ['DENIED: You do not own "${obj.name}".'];
+        }
+        final newAliases = <String>{
+          ...obj.aliases,
+          ...newName
+              .toLowerCase()
+              .split(RegExp(r'\s+'))
+              .where((w) => w.length >= 3),
+        }.toList();
+        await _gameService.upsertMooObject(
+          obj.copyWith(
+            name: newName,
+            aliases: newAliases,
+            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        return ['Renamed "${obj.name}" -> "$newName".'];
+      }
+
+      if (verb == '@note') {
+        final eqIdx = arg.indexOf('=');
+        if (eqIdx <= 0) {
+          return const [
+            'Usage: @note <title> = <message>',
+            'Example: @note Red Flyer = Meet at Pier 4 after midnight.',
+          ];
+        }
+        final title = arg.substring(0, eqIdx).trim();
+        final noteText = arg.substring(eqIdx + 1).trim();
+        if (title.isEmpty ||
+            title.length > MooObjectSystem.maxObjectNameLength) {
+          return [
+            'DENIED: Note title must be 1-${MooObjectSystem.maxObjectNameLength} characters.',
+          ];
+        }
+        final valErr = MooObjectSystem.validateMessageText(noteText);
+        if (valErr != null) {
+          return ['DENIED: $valErr'];
+        }
+        final proto = catalog[MooObjectSystem.protoNoteId]!;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final newId = MooObjectSystem.buildChildId(proto.id, title, nowMs);
+        final child = MooObjectSystem.cloneFromPrototype(
+          prototype: proto,
+          newId: newId,
+          name: title,
+          ownerId: uid,
+          roomId: _currentRoomId,
+          nowMs: nowMs,
+        ).copyWith(
+          messages: {'read_msg': noteText},
+        );
+        await _gameService.upsertMooObject(child);
+        final handle = await _ensurePlayerHandle(uid);
+        unawaited(
+          _gameService.publishRoomChatEvent(
+            RoomChatEvent(
+              roomId: _currentRoomId,
+              actorId: uid,
+              actorHandle: handle,
+              verb: 'action',
+              text: '$handle leaves a note: "$title".',
+              timestampMs: nowMs,
+            ),
+          ),
+        );
+        return [
+          'Posted note "$title" ($newId). Others can type: read $title',
+        ];
+      }
+
       if (verb == '@destroy') {
         if (arg.isEmpty) return const ['Usage: @destroy <object>'];
         final obj = _findMooObject(arg, room: room, includePrototypes: isGm);
@@ -973,6 +1067,18 @@ class _TerminalSingleWorldWorkstationState
         await _gameService.deleteMooObject(obj.id);
         return ['Destroyed "${obj.name}" (${obj.id}).'];
       }
+    }
+
+    if (verb == 'exits' && room != null) {
+      if (room.exits.isEmpty) {
+        return const ['Exits: none'];
+      }
+      final lines = <String>['EXITS FROM ${room.title.toUpperCase()}:'];
+      room.exits.forEach((dir, destId) {
+        final destTitle = _worldState.rooms[destId]?.title ?? destId;
+        lines.add('  $dir -> $destTitle');
+      });
+      return lines;
     }
 
     return null;
@@ -1096,8 +1202,9 @@ class _TerminalSingleWorldWorkstationState
       ...?room?.occupantIds,
       ...?session?.unitPositions.keys,
     };
+    final liveEnts = _entitiesWithLiveNpcs();
     for (final entId in seenEntityIds) {
-      final ent = _worldState.entities[entId];
+      final ent = liveEnts[entId];
       if (ent == null) continue;
       final coord = session?.unitPositions[entId] ?? ent.gridPos;
       if (coord == null) continue;
@@ -1495,6 +1602,26 @@ class _TerminalSingleWorldWorkstationState
         if (sharedAction == 'listen' && kIsWeb) {
           playTerminalMixtapeSynth(true);
           _isMixtapeAudioPlaying = true;
+          playTerminalAsciiFx(_consoleFxId, 'listen', 'CHROME RUST VOL. 4');
+        } else if (kIsWeb) {
+          final joined = lines.join(' ');
+          if (sharedAction == 'unlock' && joined.contains('CLACK-HISS')) {
+            playTerminalAsciiFx(
+              _consoleFxId,
+              'unlock',
+              '╔══ CLACK-HISS // ACCESS GRANTED ══╗',
+            );
+          } else if (sharedAction == 'unlock' && joined.contains('DENIED')) {
+            playTerminalAsciiFx(_consoleFxId, 'denied', '!! ACCESS DENIED !!');
+          } else if (sharedAction == 'kill' &&
+              joined.contains('TARGET DOWN')) {
+            playTerminalAsciiFx(_consoleFxId, 'kill', '▓▓▓ TARGET DOWN ▓▓▓');
+          } else if (sharedAction == 'buy' &&
+              !joined.contains('SOLD OUT') &&
+              !joined.contains('Insufficient') &&
+              !joined.contains('dead')) {
+            playTerminalAsciiFx(_consoleFxId, 'buy', '── [ DISPENSED ] ──');
+          }
         }
         if (mounted) {
           setState(() {
@@ -1569,6 +1696,15 @@ class _TerminalSingleWorldWorkstationState
     if (nextTab == _TerminalTab.subnetConsole && kIsWeb) {
       unawaited(_ensureLiveConsoleConnected());
       _scheduleConsoleScrollBottom();
+      Future<void>.delayed(const Duration(milliseconds: 80), () {
+        if (mounted && _activeTab == _TerminalTab.subnetConsole) {
+          playTerminalAsciiFx(
+            _consoleFxId,
+            'boot',
+            'SECTOR 7G // LINK ESTABLISHED',
+          );
+        }
+      });
     }
   }
 
@@ -1701,6 +1837,7 @@ class _TerminalSingleWorldWorkstationState
                     events: {
                       'click': (_) {
                         playTerminalMixtapeSynth(false);
+                        stopTerminalAsciiFx(_consoleFxId);
                         setState(() => _isMixtapeAudioPlaying = false);
                       },
                     },
@@ -1966,8 +2103,9 @@ class _TerminalSingleWorldWorkstationState
   Component _buildKenneyRoomCards(PageEncounter encounter, WorldRoom room) {
     final cards = <Component>[];
 
+    final liveEnts = _entitiesWithLiveNpcs();
     for (final entId in encounter.featuredEntityIds) {
-      final ent = _worldState.entities[entId];
+      final ent = liveEnts[entId];
       if (ent == null) continue;
       final asset = KenneyAssetCatalog.getOrFallback(ent.kenneyCharacterId);
       final alive = ent.isAlive;
@@ -2552,6 +2690,16 @@ class _TerminalSingleWorldWorkstationState
                 : 'position:relative;display:flex;flex-direction:column;',
           },
           [
+            // Zero-setState Bubble Tea-style ASCII / Braille FX banner
+            pre(
+              id: _consoleFxId,
+              attributes: const {
+                'aria-live': 'polite',
+                'style':
+                    'display:none;margin:0 0 4px 0;padding:4px 8px;background:rgba(2,6,14,0.94);border:1px solid rgba(0,255,65,0.35);border-radius:4px;font-family:"Courier New",Courier,monospace;font-size:11px;font-weight:bold;letter-spacing:0.6px;white-space:pre;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;',
+              },
+              const [],
+            ),
             div(
               id: _consoleLogId,
               attributes: {'style': logBoxStyle},

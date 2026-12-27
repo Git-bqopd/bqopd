@@ -1345,4 +1345,191 @@ void Function()? listenVisualViewportChange(
   }
 }
 
+final Map<String, int> _activeAsciiFxTokens = <String, int>{};
+final Map<String, int> _activeAsciiFxRafs = <String, int>{};
+final Map<String, int> _activeAsciiFxTimers = <String, int>{};
+
+/// Stops any active Bubble Tea-style ASCII FX loop running on [elementId].
+void stopTerminalAsciiFx(String elementId) {
+  final raf = _activeAsciiFxRafs.remove(elementId);
+  if (raf != null) {
+    try {
+      web.window.cancelAnimationFrame(raf);
+    } catch (_) {}
+  }
+  final timer = _activeAsciiFxTimers.remove(elementId);
+  if (timer != null) {
+    try {
+      web.window.clearTimeout(timer);
+    } catch (_) {}
+  }
+  _activeAsciiFxTokens[elementId] = (_activeAsciiFxTokens[elementId] ?? 0) + 1;
+  try {
+    final el = web.document.getElementById(elementId) as web.HTMLElement?;
+    if (el != null) {
+      el.textContent = '';
+      el.style.display = 'none';
+    }
+  } catch (_) {}
+}
+
+/// Plays a 60fps, zero-`setState()` Bubble Tea-style ASCII / Braille animation
+/// directly inside the `<pre>` node with [elementId], respecting
+/// `prefers-reduced-motion`.
+///
+/// Supported [fxKind] values: `'boot'`, `'unlock'`, `'kill'`, `'buy'`, `'listen'`, `'denied'`.
+void playTerminalAsciiFx(String elementId, String fxKind, String label) {
+  try {
+    final el = web.document.getElementById(elementId) as web.HTMLElement?;
+    if (el == null) return;
+
+    stopTerminalAsciiFx(elementId);
+    final token = (_activeAsciiFxTokens[elementId] ?? 0) + 1;
+    _activeAsciiFxTokens[elementId] = token;
+
+    final reducedMotion =
+        web.window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const braille = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    const scramble = '▓▒░#*%+=/\\<>0123456789ABCDEF';
+    const bars = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+    String color = '#00FF41';
+    String finalText = label;
+    int durationMs = 1100;
+    int holdMs = 1400;
+
+    switch (fxKind) {
+      case 'boot':
+        color = '#00FF41';
+        finalText = label.isEmpty ? 'SECTOR 7G // LINK ESTABLISHED' : label;
+        durationMs = 900;
+        holdMs = 1100;
+      case 'unlock':
+        color = '#00FF41';
+        finalText =
+            label.isEmpty ? '╔══ CLACK-HISS // ACCESS GRANTED ══╗' : label;
+        durationMs = 950;
+        holdMs = 1800;
+      case 'kill':
+        color = '#f87171';
+        finalText = label.isEmpty ? '▓▓▓ TARGET DOWN ▓▓▓' : label;
+        durationMs = 750;
+        holdMs = 1800;
+      case 'denied':
+        color = '#f87171';
+        finalText = label.isEmpty ? '!! ACCESS DENIED !!' : label;
+        durationMs = 520;
+        holdMs = 1200;
+      case 'buy':
+        color = '#38bdf8';
+        finalText = label.isEmpty ? '── [ DISPENSED ] ──' : label;
+        durationMs = 620;
+        holdMs = 1200;
+      case 'listen':
+        color = '#f472b6';
+        finalText = label.isEmpty ? 'CHROME RUST VOL. 4' : label;
+        durationMs = 0; // looping equalizer until muted/stopped
+        holdMs = 0;
+      default:
+        break;
+    }
+
+    el.style.display = 'block';
+    el.style.color = color;
+
+    if (reducedMotion && fxKind != 'listen') {
+      el.textContent = finalText;
+      _activeAsciiFxTimers[elementId] = web.window.setTimeout(
+        (() {
+          if (_activeAsciiFxTokens[elementId] != token) return;
+          el.textContent = '';
+          el.style.display = 'none';
+        }).toJS,
+        holdMs.toJS,
+      );
+      return;
+    }
+
+    final startMs = DateTime.now().millisecondsSinceEpoch;
+    var seed = startMs & 0xFFFF;
+    int nextRand(int max) {
+      seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+      return seed % max;
+    }
+
+    late void Function(num) frame;
+    frame = (num _) {
+      if (_activeAsciiFxTokens[elementId] != token) return;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final elapsed = nowMs - startMs;
+
+      if (fxKind == 'listen') {
+        final tick = elapsed ~/ 90;
+        final eqBuf = StringBuffer();
+        for (int i = 0; i < 12; i++) {
+          final wave = ((tick + i * 2) % bars.length);
+          final idx = (wave + nextRand(2)) % bars.length;
+          eqBuf.write(bars[idx]);
+        }
+        el.textContent = '${braille[tick % braille.length]} $eqBuf  $finalText';
+        _activeAsciiFxRafs[elementId] =
+            web.window.requestAnimationFrame(frame.toJS);
+        return;
+      }
+
+      final progress = durationMs <= 0
+          ? 1.0
+          : (elapsed / durationMs).clamp(0.0, 1.0);
+
+      if (fxKind == 'kill' && progress < 0.55) {
+        final burstLen = finalText.length.clamp(12, 32);
+        final buf = StringBuffer();
+        for (int i = 0; i < burstLen; i++) {
+          buf.write(scramble[nextRand(scramble.length)]);
+        }
+        el.textContent = buf.toString();
+      } else if (fxKind == 'denied' && progress < 1.0) {
+        final shift = ((elapsed ~/ 45) % 2 == 0) ? '  ' : '';
+        el.textContent = '$shift$finalText';
+      } else {
+        // Decrypt left-to-right with Braille spinner prefix
+        final revealed = (finalText.length * progress).floor();
+        final buf = StringBuffer();
+        if (progress < 1.0) {
+          buf.write('${braille[(elapsed ~/ 65) % braille.length]} ');
+        }
+        for (int i = 0; i < finalText.length; i++) {
+          final ch = finalText[i];
+          if (i < revealed || ch == ' ') {
+            buf.write(ch);
+          } else {
+            buf.write(scramble[nextRand(scramble.length)]);
+          }
+        }
+        el.textContent = buf.toString();
+      }
+
+      if (progress < 1.0) {
+        _activeAsciiFxRafs[elementId] =
+            web.window.requestAnimationFrame(frame.toJS);
+      } else {
+        el.textContent = finalText;
+        _activeAsciiFxRafs.remove(elementId);
+        _activeAsciiFxTimers[elementId] = web.window.setTimeout(
+          (() {
+            if (_activeAsciiFxTokens[elementId] != token) return;
+            el.textContent = '';
+            el.style.display = 'none';
+          }).toJS,
+          holdMs.toJS,
+        );
+      }
+    };
+
+    _activeAsciiFxRafs[elementId] =
+        web.window.requestAnimationFrame(frame.toJS);
+  } catch (_) {}
+}
+
 

@@ -215,4 +215,10 @@ void Function()? listenVisualViewportChange(
 ) =>
     null;
 
+/// Server VM stub for event-driven Bubble Tea-style ASCII animations.
+void playTerminalAsciiFx(String elementId, String fxKind, String label) {}
+
+/// Server VM stub for stopping an active ASCII animation loop.
+void stopTerminalAsciiFx(String elementId) {}
+
 

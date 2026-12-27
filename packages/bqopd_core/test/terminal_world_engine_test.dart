@@ -796,6 +796,18 @@ void main() {
         TerminalWorldEngine.parseConsoleCommand('read flyer'),
         equals((verb: 'read', arg: 'flyer')),
       );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('@note Red Flyer = Meet at Pier 4'),
+        equals((verb: '@note', arg: 'Red Flyer = Meet at Pier 4')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('@rename flyer = Stained Flyer'),
+        equals((verb: '@rename', arg: 'flyer = Stained Flyer')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('exits'),
+        equals((verb: 'exits', arg: '')),
+      );
     });
   });
 }

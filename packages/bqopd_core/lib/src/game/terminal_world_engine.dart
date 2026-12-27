@@ -1112,7 +1112,10 @@ class TerminalWorldEngine {
             '  @setmsg <obj> <key>=<text> - Customize an allowed message slot',
             '  @clearmsg <obj> <key>      - Revert a slot back to its parent',
             '  @describe <obj>=<text>     - Set an owned object description',
+            '  @rename <obj>=<new name>   - Rename an owned child object',
+            '  @note <title>=<text>       - Quick-create a readable note in this room',
             '  @destroy <obj>             - Remove an owned child object',
+            '  exits                      - List exits from this room',
             '  read <note>                - Read a note/dead-drop in the room',
           ],
         );
@@ -1205,9 +1208,16 @@ class TerminalWorldEngine {
       case '@describe':
       case '@desc':
         return (verb: '@describe', arg: rest);
+      case '@rename':
+        return (verb: '@rename', arg: rest);
+      case '@note':
+      case '@graffiti':
+        return (verb: '@note', arg: rest);
       case '@destroy':
       case '@recycle':
         return (verb: '@destroy', arg: rest);
+      case 'exits':
+        return (verb: 'exits', arg: '');
       case 'help':
       case '?':
         return (verb: 'help', arg: '');
