@@ -4081,6 +4081,7 @@ def change_my_handle(req: https_fn.CallableRequest) -> Dict[str, Any]:
 _TERMINAL_LIVE_ROOT = "artifacts/bqopd/public/data/terminal_world/live"
 _TERMINAL_DEFAULT_ROOM = "room_warehouse_7g_east"
 _TERMINAL_CUBE_LOBBY_ROOM = "room_cube_lobby"
+_TERMINAL_VAT_EXIT_ROOM = "room_alley_7g_south"
 _TERMINAL_CUBE_RENT_CREDITS = 25
 _TERMINAL_SAFE_ZONE_ROOMS = {
     "room_cube_lobby",
@@ -4828,9 +4829,105 @@ def _execute_terminal_action_tx(
     res["nextRoomId"] = cube_room_id
     return res
 
+  def _spawn_clone_vat(gen: int) -> str:
+    vat_room_id = f"vat_{caller_uid}_{gen}"
+    short_tag = caller_uid[:4].upper()
+    vat_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/rooms/{vat_room_id}")
+    vat_doc = {
+        "sectorId": "sector_7g",
+        "title": f"Clone Vat #{short_tag}-{gen} (Decanting Bay)",
+        "description": (
+            "You wake inside warm saline gel beneath a hissing fiber-optic canopy. "
+            "A single green hatch leads 'out' to the Dockside Alley. Once you step "
+            "through, this vat drains and seals permanently — there is no way back inside."
+        ),
+        "exits": {
+            "out": _TERMINAL_VAT_EXIT_ROOM,
+            "exit": _TERMINAL_VAT_EXIT_ROOM,
+            "alley": _TERMINAL_VAT_EXIT_ROOM,
+        },
+        "linkedPageIds": [],
+        "objects": [],
+        "occupantIds": [],
+        "accessMode": "one_way_spawn",
+        "safeZone": True,
+        "reentryBlocked": False,
+        "ownerId": caller_uid,
+        "cloneGen": gen,
+        "updatedAtMs": now_ms,
+    }
+    tx.set(vat_ref, vat_doc)
+    entity["currentRoomId"] = vat_room_id
+    entity["vatRoomId"] = vat_room_id
+    entity["cloneGen"] = gen
+    return vat_room_id
+
+  # --- CLONE VAT: enter_vat (initial spawn) / seal_vat (one-way exit) ---
+  if action == "enter_vat":
+    existing_vat = str(entity.get("vatRoomId") or "")
+    gen = int(entity.get("cloneGen") or 1)
+    if existing_vat and existing_vat.startswith(f"vat_{caller_uid}_"):
+      v_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/rooms/{existing_vat}")
+      v_snap = v_ref.get(transaction=tx)
+      if v_snap.exists and not (v_snap.to_dict() or {}).get("reentryBlocked", False):
+        entity["currentRoomId"] = existing_vat
+        _save_entity()
+        res = _response([
+            "Nutrient pumps hum around you. Type 'out' or 'exit' to step into the Dockside Alley.",
+        ])
+        res["nextRoomId"] = existing_vat
+        return res
+      gen = max(gen + 1, 2)
+
+    vat_room_id = _spawn_clone_vat(gen)
+    _save_entity()
+    res = _response([
+        f"Decanting complete — Clone #{gen} online.",
+        "Type 'out' or 'exit' to step into the Dockside Alley. This vat seals behind you forever.",
+    ])
+    res["nextRoomId"] = vat_room_id
+    return res
+
+  if action == "seal_vat":
+    if not room_id.startswith(f"vat_{caller_uid}_"):
+      return _response(["You are not inside your Clone Vat."])
+    v_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/rooms/{room_id}")
+    v_snap = v_ref.get(transaction=tx)
+    if v_snap.exists:
+      v_doc = dict(v_snap.to_dict() or {})
+      v_doc["reentryBlocked"] = True
+      v_doc["exits"] = {}
+      v_doc["updatedAtMs"] = now_ms
+      tx.set(v_ref, v_doc, merge=True)
+    entity["currentRoomId"] = _TERMINAL_VAT_EXIT_ROOM
+    entity["vatRoomId"] = ""
+    _save_entity()
+    exit_evt = db.collection(
+        f"{_TERMINAL_LIVE_ROOT}/rooms/{_TERMINAL_VAT_EXIT_ROOM}/events"
+    ).document()
+    tx.set(
+        exit_evt,
+        _default_room_event(
+            _TERMINAL_VAT_EXIT_ROOM,
+            caller_uid,
+            actor_handle,
+            f"{actor_handle} stumbles out of a steaming clone hatch.",
+            now_ms,
+        ),
+    )
+    res = _response([
+        "The hatch hisses shut and drains behind you. That Clone Vat is permanently sealed.",
+    ])
+    res["nextRoomId"] = _TERMINAL_VAT_EXIT_ROOM
+    return res
+
   # --- KILL / ATTACK ---
   if action == "kill":
-    if room_id in _TERMINAL_SAFE_ZONE_ROOMS or room_id.startswith("cube_"):
+    if (
+        room_id in _TERMINAL_SAFE_ZONE_ROOMS
+        or room_id.startswith("cube_")
+        or room_id.startswith("vat_")
+    ):
       return _response(["SAFE ZONE — weapons are locked out inside this room."])
     npc_id = target_id or "thug_razor_7g"
     npc, npc_ref = _load_npc(npc_id)
@@ -4859,8 +4956,26 @@ def _execute_terminal_action_tx(
       return _response(out)
 
     npc_dmg = rand.randint(3, 7)
-    hp = max(1, hp - npc_dmg)
+    hp = hp - npc_dmg
     tx.set(npc_ref, npc, merge=True)
+
+    if hp <= 0:
+      next_gen = int(entity.get("cloneGen") or 1) + 1
+      hp = max_hp
+      vat_room_id = _spawn_clone_vat(next_gen)
+      _save_entity()
+      _emit_event(
+          f"FLATLINED: {actor_handle} goes down to {npc_name} — consciousness snapped to a fresh Clone Vat!"
+      )
+      out.append(f"{npc_name} fires back for {npc_dmg} dmg!")
+      out.append(
+          f"FLATLINED — you wake gasping inside CLONE VAT #{next_gen} ({hp}/{max_hp} HP). Type 'out' to return to the Alley."
+      )
+      res = _response(out)
+      res["respawned"] = True
+      res["nextRoomId"] = vat_room_id
+      return res
+
     _save_entity()
     _emit_event(f"{actor_handle} trades shots with {npc_name} ({npc_hp} HP left)!")
     out.append(f"{npc_name} fires back for {npc_dmg} dmg! (Your HP: {hp}/{max_hp})")
@@ -4899,6 +5014,8 @@ def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "rent_cube",
       "enter_cube",
       "checkout_cube",
+      "enter_vat",
+      "seal_vat",
       "kill",
       "status",
       "inventory",

@@ -443,21 +443,37 @@ class _TerminalSingleWorldWorkstationState
     if (isSignedIn) {
       final handle = await _ensurePlayerHandle(uid);
       final savedSession = await _gameService.getTerminalPlayerSession(uid);
-      final rooms = _allRooms();
       if (savedSession != null && savedSession.currentRoomId.isNotEmpty) {
         targetRoomId = savedSession.currentRoomId;
-      } else if (!rooms.containsKey(targetRoomId)) {
-        targetRoomId = TerminalWorldEngine.warehouseRoomId;
+        if (!mounted) return;
+        await _gameService.upsertTerminalPlayerSession(
+          TerminalPlayerSession(
+            uid: uid,
+            handle: handle,
+            currentRoomId: targetRoomId,
+            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+      } else {
+        // Brand-new player: spawn inside a one-way private Clone Vat!
+        try {
+          final vatLines = await _gameService.executeSharedTerminalAction(
+            action: 'enter_vat',
+            roomId: TerminalWorldEngine.alleyRoomId,
+            handle: handle,
+          );
+          final refreshed = await _gameService.getTerminalPlayerSession(uid);
+          if (refreshed != null && refreshed.currentRoomId.isNotEmpty) {
+            targetRoomId = refreshed.currentRoomId;
+          }
+          if (mounted && vatLines.isNotEmpty) {
+            setState(() => _appendLogs(vatLines));
+          }
+        } catch (_) {
+          // Graceful fallback if offline or function unavailable
+          targetRoomId = TerminalWorldEngine.alleyRoomId;
+        }
       }
-      if (!mounted) return;
-      await _gameService.upsertTerminalPlayerSession(
-        TerminalPlayerSession(
-          uid: uid,
-          handle: handle,
-          currentRoomId: targetRoomId,
-          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
     } else {
       _liveSessionUid = null;
       _resolvedHandle = null;
@@ -480,7 +496,12 @@ class _TerminalSingleWorldWorkstationState
       _isTerminalGm = false;
       _checkedGmUid = null;
     }
-    _subscribeToLiveRoom(targetRoomId, announceArrival: isSignedIn);
+    final isPrivateRoom =
+        targetRoomId.startsWith('cube_') || targetRoomId.startsWith('vat_');
+    _subscribeToLiveRoom(
+      targetRoomId,
+      announceArrival: isSignedIn && !isPrivateRoom,
+    );
 
     final room = _allRooms()[targetRoomId];
     if (room != null && mounted) {
@@ -1553,18 +1574,63 @@ class _TerminalSingleWorldWorkstationState
 
         final oldRoomId = _currentRoomId;
         final handle = await _ensurePlayerHandle(uid);
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        await _gameService.publishRoomChatEvent(
-          RoomChatEvent(
+
+        // Exiting a Clone Vat permanently seals it server-side (one-way hatch).
+        if (oldRoomId.startsWith('vat_')) {
+          final sealLines = await _gameService.executeSharedTerminalAction(
+            action: 'seal_vat',
             roomId: oldRoomId,
-            actorId: uid,
-            actorHandle: handle,
-            verb: 'leave',
-            text: '',
-            direction: direction,
-            timestampMs: nowMs,
-          ),
-        );
+            handle: handle,
+          );
+          await _gameService.removeRoomPresence(oldRoomId, uid);
+          const alleyId = TerminalWorldEngine.alleyRoomId;
+          _subscribeToLiveRoom(alleyId, announceArrival: false);
+          await _sendPresenceHeartbeat(alleyId, uid);
+          final alleyRoom = _allRooms()[alleyId];
+          if (kIsWeb) {
+            playTerminalAsciiFx(
+              _consoleFxId,
+              'unlock',
+              '╔══ VAT DRAINED // SEALED FOREVER ══╗',
+            );
+          }
+          if (mounted) {
+            setState(() {
+              _appendLogs(
+                [
+                  '> $cmd',
+                  ...sealLines,
+                  if (alleyRoom != null)
+                    ...TerminalWorldEngine.describeLiveRoom(
+                      room: alleyRoom,
+                      onlinePlayers: const [],
+                      viewerId: uid,
+                      entities: _entitiesWithLiveNpcs(),
+                      liveObjects: _liveObjectsInRoom(alleyId),
+                    ),
+                ],
+                forceScroll: true,
+              );
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (!oldRoomId.startsWith('cube_')) {
+          await _gameService.publishRoomChatEvent(
+            RoomChatEvent(
+              roomId: oldRoomId,
+              actorId: uid,
+              actorHandle: handle,
+              verb: 'leave',
+              text: '',
+              direction: direction,
+              timestampMs: nowMs,
+            ),
+          );
+        }
         await _gameService.removeRoomPresence(oldRoomId, uid);
         await _gameService.upsertTerminalPlayerSession(
           TerminalPlayerSession(
@@ -1576,7 +1642,8 @@ class _TerminalSingleWorldWorkstationState
         );
         _subscribeToLiveRoom(
           nextRoomId,
-          announceArrival: true,
+          announceArrival:
+              !nextRoomId.startsWith('cube_') && !nextRoomId.startsWith('vat_'),
           arrivalDirection: TerminalWorldEngine.oppositeDirection(direction),
         );
         await _sendPresenceHeartbeat(nextRoomId, uid);
@@ -1753,6 +1820,19 @@ class _TerminalSingleWorldWorkstationState
             );
           } else if (sharedAction == 'unlock' && joined.contains('DENIED')) {
             playTerminalAsciiFx(_consoleFxId, 'denied', '!! ACCESS DENIED !!');
+          } else if (sharedAction == 'kill' && joined.contains('FLATLINED')) {
+            if (kIsWeb) {
+              playTerminalAsciiFx(_consoleFxId, 'kill', '▓▓▓ FLATLINED ▓▓▓');
+            }
+            final refreshed = await _gameService.getTerminalPlayerSession(uid);
+            final newVatId = refreshed?.currentRoomId;
+            if (newVatId != null &&
+                newVatId.startsWith('vat_') &&
+                newVatId != _currentRoomId) {
+              await _gameService.removeRoomPresence(_currentRoomId, uid);
+              _subscribeToLiveRoom(newVatId, announceArrival: false);
+              await _sendPresenceHeartbeat(newVatId, uid);
+            }
           } else if (sharedAction == 'kill' &&
               joined.contains('TARGET DOWN')) {
             playTerminalAsciiFx(_consoleFxId, 'kill', '▓▓▓ TARGET DOWN ▓▓▓');

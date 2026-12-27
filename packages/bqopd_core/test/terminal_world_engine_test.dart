@@ -1021,6 +1021,10 @@ void main() {
         TerminalWorldEngine.parseConsoleCommand('check out'),
         equals((verb: 'checkout_cube', arg: '')),
       );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('exit'),
+        equals((verb: 'go', arg: 'out')),
+      );
     });
   });
 }

@@ -1330,6 +1330,8 @@ class TerminalWorldEngine {
       case 'in':
       case 'out':
         return (verb: 'go', arg: first);
+      case 'exit':
+        return (verb: 'go', arg: 'out');
       case 'go':
       case 'move':
       case 'walk':
