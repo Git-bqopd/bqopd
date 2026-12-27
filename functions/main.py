@@ -4080,6 +4080,13 @@ def change_my_handle(req: https_fn.CallableRequest) -> Dict[str, Any]:
 
 _TERMINAL_LIVE_ROOT = "artifacts/bqopd/public/data/terminal_world/live"
 _TERMINAL_DEFAULT_ROOM = "room_warehouse_7g_east"
+_TERMINAL_CUBE_LOBBY_ROOM = "room_cube_lobby"
+_TERMINAL_CUBE_RENT_CREDITS = 25
+_TERMINAL_SAFE_ZONE_ROOMS = {
+    "room_cube_lobby",
+    "room_apt_201",
+    "room_apt_202",
+}
 _TERMINAL_DEFAULT_CREDITS = 200
 _TERMINAL_DEFAULT_HP = 30
 _TERMINAL_MAX_INVENTORY = 50
@@ -4730,8 +4737,101 @@ def _execute_terminal_action_tx(
       _emit_event(omsg)
       return _response([msg])
 
+  # --- CUBE HOTEL: rent_cube / enter_cube / checkout_cube ---
+  if action in ("rent_cube", "enter_cube", "checkout_cube"):
+    cube_room_id = f"cube_{caller_uid}"
+    cube_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/rooms/{cube_room_id}")
+    cube_snap = cube_ref.get(transaction=tx)
+
+    if action == "checkout_cube":
+      if not cube_snap.exists and room_id != cube_room_id:
+        return _response(["You do not currently have a rented sleeper cube."])
+      if cube_snap.exists:
+        tx.delete(cube_ref)
+      entity["cubeRoomId"] = ""
+      entity["currentRoomId"] = _TERMINAL_CUBE_LOBBY_ROOM
+      _save_entity()
+      res = _response([
+          "Checked out of your sleeper cube. The hatch resets for the next tenant.",
+          "Returned to Sector 7G · Neon Cube Hotel Lobby.",
+      ])
+      res["nextRoomId"] = _TERMINAL_CUBE_LOBBY_ROOM
+      return res
+
+    if room_id != _TERMINAL_CUBE_LOBBY_ROOM and room_id != cube_room_id:
+      return _response([
+          "Head to the Neon Cube Hotel Lobby (east from the Dockside Alley) to rent or enter your cube."
+      ])
+
+    if action == "enter_cube":
+      if not cube_snap.exists:
+        return _response([
+            f'You do not have an active cube yet. Type "rent cube" ({_TERMINAL_CUBE_RENT_CREDITS}c).'
+        ])
+      entity["currentRoomId"] = cube_room_id
+      entity["cubeRoomId"] = cube_room_id
+      _save_entity()
+      res = _response([
+          "Your wrist token flashes green. The sleeper cube hatch glides open.",
+      ])
+      res["nextRoomId"] = cube_room_id
+      return res
+
+    # rent_cube
+    if cube_snap.exists:
+      entity["currentRoomId"] = cube_room_id
+      entity["cubeRoomId"] = cube_room_id
+      _save_entity()
+      res = _response([
+          "You already have an active sleeper cube — stepping back inside (no extra charge).",
+      ])
+      res["nextRoomId"] = cube_room_id
+      return res
+
+    if credits < _TERMINAL_CUBE_RENT_CREDITS:
+      return _response([
+          f"Insufficient credits ({credits}c < {_TERMINAL_CUBE_RENT_CREDITS}c)."
+      ])
+
+    credits -= _TERMINAL_CUBE_RENT_CREDITS
+    short_tag = caller_uid[:4].upper()
+    cube_doc = {
+        "sectorId": "sector_7g",
+        "title": f"Cube #{short_tag} (@{actor_handle}'s Sleeper Pod)",
+        "description": (
+            "Soundproof fiberglass sleeper cube with warm amber strip lighting, "
+            "a folded thermal blanket, and a sealed hatch back to the lobby. "
+            "Safe logout zone — nobody else can enter."
+        ),
+        "exits": {
+            "out": _TERMINAL_CUBE_LOBBY_ROOM,
+            "lobby": _TERMINAL_CUBE_LOBBY_ROOM,
+        },
+        "linkedPageIds": [],
+        "objects": [],
+        "occupantIds": [],
+        "accessMode": "private_owner",
+        "safeZone": True,
+        "reentryBlocked": False,
+        "ownerId": caller_uid,
+        "updatedAtMs": now_ms,
+    }
+    tx.set(cube_ref, cube_doc)
+    entity["currentRoomId"] = cube_room_id
+    entity["cubeRoomId"] = cube_room_id
+    _save_entity()
+    _emit_event(f"{actor_handle} slides into a private sleeper cube.")
+    res = _response([
+        f"Cube #{short_tag} assigned for {_TERMINAL_CUBE_RENT_CREDITS}c (Credits: {credits}c).",
+        "Safe logout zone — type 'out' to return to the lobby, or 'checkout' to release the cube.",
+    ])
+    res["nextRoomId"] = cube_room_id
+    return res
+
   # --- KILL / ATTACK ---
   if action == "kill":
+    if room_id in _TERMINAL_SAFE_ZONE_ROOMS or room_id.startswith("cube_"):
+      return _response(["SAFE ZONE — weapons are locked out inside this room."])
     npc_id = target_id or "thug_razor_7g"
     npc, npc_ref = _load_npc(npc_id)
     if not npc:
@@ -4796,6 +4896,9 @@ def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
       "knock",
       "open",
       "close",
+      "rent_cube",
+      "enter_cube",
+      "checkout_cube",
       "kill",
       "status",
       "inventory",

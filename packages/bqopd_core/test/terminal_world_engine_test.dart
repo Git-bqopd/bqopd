@@ -1005,6 +1005,22 @@ void main() {
         ).allowed,
         isTrue,
       );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('rent cube'),
+        equals((verb: 'rent_cube', arg: 'cube')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('enter cube'),
+        equals((verb: 'enter_cube', arg: '')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('checkout'),
+        equals((verb: 'checkout_cube', arg: '')),
+      );
+      expect(
+        TerminalWorldEngine.parseConsoleCommand('check out'),
+        equals((verb: 'checkout_cube', arg: '')),
+      );
     });
   });
 }

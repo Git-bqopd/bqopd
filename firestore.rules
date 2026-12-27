@@ -645,9 +645,13 @@ match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId} {
 }
 
 // Live multiplayer rooms, append-only chat/action events, presence, and player location.
+// Private Cube Hotel pods (`cube_<uid>`) restrict event & presence reads/writes to their owner.
 match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/events/{eventId} {
-  allow read: if true;
+  allow read: if !roomId.matches('^cube_.*') ||
+                 isTerminalGM() || isAdmin() ||
+                 (isSignedIn() && roomId == 'cube_' + request.auth.uid);
   allow create: if isSignedIn() &&
+                   (!roomId.matches('^cube_.*') || roomId == 'cube_' + request.auth.uid) &&
                    request.resource.data.get('actorId', '') == request.auth.uid &&
                    request.resource.data.get('roomId', '') == roomId &&
                    roomId.size() > 0 && roomId.size() <= 80 &&
@@ -665,8 +669,11 @@ match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/events/{
 }
 
 match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/presence/{uid} {
-  allow read: if true;
+  allow read: if !roomId.matches('^cube_.*') ||
+                 isTerminalGM() || isAdmin() ||
+                 (isSignedIn() && roomId == 'cube_' + request.auth.uid);
   allow create, update: if isSignedIn() &&
+                           (!roomId.matches('^cube_.*') || roomId == 'cube_' + request.auth.uid) &&
                            request.auth.uid == uid &&
                            request.resource.data.get('uid', '') == uid &&
                            request.resource.data.get('roomId', '') == roomId &&

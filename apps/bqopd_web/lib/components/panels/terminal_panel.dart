@@ -1612,6 +1612,9 @@ class _TerminalSingleWorldWorkstationState
         'knock': 'knock',
         'open': 'open',
         'close': 'close',
+        'rent_cube': 'rent_cube',
+        'enter_cube': 'enter_cube',
+        'checkout_cube': 'checkout_cube',
         'kill': 'kill',
         'attack': 'kill',
         'k': 'kill',
@@ -1703,12 +1706,45 @@ class _TerminalSingleWorldWorkstationState
           code: unlockCode,
           handle: handle,
         );
-        if (sharedAction == 'listen' && kIsWeb) {
+        final joined = lines.join(' ');
+
+        // Handle Cube Hotel room transitions when server approves them
+        if (sharedAction == 'rent_cube' || sharedAction == 'enter_cube') {
+          final failed = joined.startsWith('Head to') ||
+              joined.startsWith('You do not') ||
+              joined.startsWith('Insufficient') ||
+              joined.startsWith('DENIED');
+          if (!failed) {
+            final cubeRoomId = 'cube_$uid';
+            if (_currentRoomId != cubeRoomId) {
+              await _gameService.removeRoomPresence(_currentRoomId, uid);
+              _subscribeToLiveRoom(cubeRoomId, announceArrival: false);
+              await _sendPresenceHeartbeat(cubeRoomId, uid);
+            }
+            if (kIsWeb) {
+              playTerminalAsciiFx(
+                _consoleFxId,
+                'unlock',
+                '╔══ SLEEPER CUBE SEALED // SAFE ZONE ══╗',
+              );
+            }
+          } else if (kIsWeb) {
+            playTerminalAsciiFx(_consoleFxId, 'denied', '!! CUBE DENIED !!');
+          }
+        } else if (sharedAction == 'checkout_cube') {
+          if (!joined.startsWith('You do not')) {
+            const lobbyId = TerminalWorldEngine.cubeLobbyRoomId;
+            if (_currentRoomId != lobbyId) {
+              await _gameService.removeRoomPresence(_currentRoomId, uid);
+              _subscribeToLiveRoom(lobbyId, announceArrival: true);
+              await _sendPresenceHeartbeat(lobbyId, uid);
+            }
+          }
+        } else if (sharedAction == 'listen' && kIsWeb) {
           playTerminalMixtapeSynth(true);
           _isMixtapeAudioPlaying = true;
           playTerminalAsciiFx(_consoleFxId, 'listen', 'CHROME RUST VOL. 4');
         } else if (kIsWeb) {
-          final joined = lines.join(' ');
           if (sharedAction == 'unlock' && joined.contains('CLACK-HISS')) {
             playTerminalAsciiFx(
               _consoleFxId,

@@ -273,7 +273,7 @@ class TerminalWorldEngine {
           name: 'Automated Cube Check-In Kiosk',
           aliases: ['kiosk', 'desk', 'terminal', 'checkin'],
           description:
-              'Blinking CRT terminal behind scuffed plexiglass: "PRIVATE SLEEPER CUBES — SAFE LOGOUT. Type rent cube (coming online shortly)."',
+              'Blinking CRT terminal behind scuffed plexiglass: "PRIVATE SLEEPER CUBES — 25c, SAFE LOGOUT. Commands: rent cube · enter cube · checkout."',
           kenneyAssetId: 'prop_cargo_pallet',
           parentId: 'proto_prop',
           ownerId: 'gm_world',
@@ -1272,6 +1272,8 @@ class TerminalWorldEngine {
             '  lock <door>                - Bolt a door you own or hold a key for',
             '  knock <door>               - Knock on a door (heard on both sides)',
             '  open / close <door>        - Open or shut an unlocked door',
+            '  rent cube / enter cube     - Rent or enter your private solo Cube Hotel pod (25c)',
+            '  checkout                   - Release your sleeper cube & return to lobby',
             '  read <note>                - Read a note/dead-drop in the room',
           ],
         );
@@ -1379,6 +1381,22 @@ class TerminalWorldEngine {
       case 'knock':
       case 'open':
       case 'close':
+        return (verb: first, arg: rest);
+      case 'rent':
+        return (verb: 'rent_cube', arg: rest);
+      case 'cube':
+        return (verb: 'enter_cube', arg: '');
+      case 'enter':
+        if (rest.toLowerCase().contains('cube')) {
+          return (verb: 'enter_cube', arg: '');
+        }
+        return (verb: 'go', arg: rest.toLowerCase());
+      case 'checkout':
+        return (verb: 'checkout_cube', arg: '');
+      case 'check':
+        if (rest.toLowerCase() == 'out') {
+          return (verb: 'checkout_cube', arg: '');
+        }
         return (verb: first, arg: rest);
       case 'help':
       case '?':
