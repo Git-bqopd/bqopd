@@ -626,6 +626,120 @@ class WebGameService implements IGameService {
     await fsDeleteDoc('$_liveObjectsPath/$objectId');
   }
 
+  // --- Phase 4 Shared Authoritative World Actions (Cloud Function Tx) ---
+
+  static const String _liveNpcsPath = '$_liveRootPath/npcs';
+
+  @override
+  Stream<Map<String, dynamic>?> watchLiveEntityStats(String uid) {
+    if (uid.isEmpty) return Stream.value(null);
+    final controller = StreamController<Map<String, dynamic>?>.broadcast();
+    FirebaseSubscription? sub;
+
+    controller.onListen = () {
+      try {
+        sub = fsListenDoc(_playerSessionPath(uid), (String jsonStr) {
+          try {
+            final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
+            if (decoded['exists'] == true && decoded['data'] is Map) {
+              if (!controller.isClosed) {
+                controller.add(
+                  Map<String, dynamic>.from(decoded['data'] as Map),
+                );
+              }
+            } else if (!controller.isClosed) {
+              controller.add(null);
+            }
+          } catch (e) {
+            print('[WebGameService watchLiveEntityStats parse error] $e');
+          }
+        });
+      } catch (e) {
+        print('[WebGameService watchLiveEntityStats init error] $e');
+      }
+    };
+
+    controller.onCancel = () {
+      sub?.callAsFunction();
+      sub = null;
+    };
+
+    return controller.stream;
+  }
+
+  @override
+  Stream<Map<String, Map<String, dynamic>>> watchLiveNpcs() {
+    final controller =
+        StreamController<Map<String, Map<String, dynamic>>>.broadcast();
+    FirebaseSubscription? sub;
+
+    controller.onListen = () {
+      try {
+        sub = fsListenQuery(
+          _liveNpcsPath,
+          null,
+          null,
+          null,
+          null,
+          null,
+          (String jsonStr) {
+            try {
+              final decoded = jsonDecode(jsonStr) as List;
+              final out = <String, Map<String, dynamic>>{};
+              for (final d in decoded) {
+                final id = d['id']?.toString() ?? '';
+                if (id.isNotEmpty && d['data'] is Map) {
+                  out[id] = Map<String, dynamic>.from(d['data'] as Map);
+                }
+              }
+              if (!controller.isClosed) {
+                controller.add(out);
+              }
+            } catch (e) {
+              print('[WebGameService watchLiveNpcs parse error] $e');
+            }
+          },
+          onError: (err) {
+            print('[WebGameService watchLiveNpcs error] $err');
+          },
+        );
+      } catch (e) {
+        print('[WebGameService watchLiveNpcs init error] $e');
+      }
+    };
+
+    controller.onCancel = () {
+      sub?.callAsFunction();
+      sub = null;
+    };
+
+    return controller.stream;
+  }
+
+  @override
+  Future<List<String>> executeSharedTerminalAction({
+    required String action,
+    required String roomId,
+    String? targetId,
+    String? code,
+    String? handle,
+  }) async {
+    final payload = jsonEncode({
+      'action': action,
+      'roomId': roomId,
+      if (targetId != null && targetId.isNotEmpty) 'targetId': targetId,
+      if (code != null && code.isNotEmpty) 'code': code,
+      if (handle != null && handle.isNotEmpty) 'handle': handle,
+    });
+    final raw = await fnCall('terminal_action', payload);
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    final rawLines = decoded['outputLines'];
+    if (rawLines is List) {
+      return rawLines.map((e) => e.toString()).toList();
+    }
+    return const [];
+  }
+
   /// Disposes static listener if ever needed during teardown.
   static void disposeStaticSync() {
     _firestoreWorldSub?.callAsFunction();

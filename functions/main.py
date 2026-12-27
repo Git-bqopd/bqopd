@@ -4072,3 +4072,578 @@ def change_my_handle(req: https_fn.CallableRequest) -> Dict[str, Any]:
     )
 
   return _run_in_tx(transaction)
+
+
+# ===========================================================================
+# Phase 4: Shared Authoritative `terminal` World Actions (Transactional)
+# ===========================================================================
+
+_TERMINAL_LIVE_ROOT = "artifacts/bqopd/public/data/terminal_world/live"
+_TERMINAL_DEFAULT_ROOM = "room_warehouse_7g_east"
+_TERMINAL_DEFAULT_CREDITS = 200
+_TERMINAL_DEFAULT_HP = 30
+_TERMINAL_MAX_INVENTORY = 50
+
+_TERMINAL_PROTO_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "proto_root": {
+        "id": "proto_root",
+        "name": "Root Object",
+        "parentId": None,
+        "messages": {
+            "look_msg": "%object% sits here.",
+            "examine_msg": "You see nothing special about %object%.",
+        },
+    },
+    "proto_vendor": {
+        "id": "proto_vendor",
+        "name": "Vendor Crate / Dispenser",
+        "parentId": "proto_root",
+        "messages": {
+            "look_msg": "%object% hums beside the wall.",
+            "examine_msg": "Stocked with %item% (%price%c).",
+            "buy_msg": "You buy %item% from %object% for %price%c.",
+            "obuy_msg": "%actor% buys %item% from %object%.",
+            "sold_out_msg": "%object% blinks red: SOLD OUT.",
+        },
+    },
+    "proto_audio_deck": {
+        "id": "proto_audio_deck",
+        "name": "Audio Deck / Boombox",
+        "parentId": "proto_root",
+        "messages": {
+            "look_msg": "%object% loops static-laced synth.",
+            "examine_msg": "A scuffed cassette deck labeled \"%item%\".",
+            "play_msg": "You press PLAY on %object%. %item% fills the room.",
+            "oplay_msg": "%actor% hits PLAY on %object%.",
+        },
+    },
+    "proto_lockable": {
+        "id": "proto_lockable",
+        "name": "Locked Container / Door",
+        "parentId": "proto_root",
+        "messages": {
+            "look_msg": "%object% is bolted shut.",
+            "examine_msg": "Heavy steel housing with a 4-digit keypad.",
+            "locked_msg": "ACCESS DENIED on %object%.",
+            "unlock_msg": "CLACK-HISS! %object% pops open.",
+            "ounlock_msg": "%actor% unlocks %object%.",
+        },
+    },
+    "proto_note": {
+        "id": "proto_note",
+        "name": "Note / Dead Drop",
+        "parentId": "proto_root",
+        "messages": {
+            "look_msg": "A creased note (%object%) is taped nearby.",
+            "examine_msg": "Try \"read %object%\" to see what is written on it.",
+            "read_msg": "(blank page)",
+            "oread_msg": "%actor% reads %object%.",
+        },
+    },
+}
+
+_TERMINAL_SEED_OBJECTS: Dict[str, Dict[str, Any]] = {
+    "crate_frag_01": {
+        "id": "crate_frag_01",
+        "name": "Surplus Frag Grenade Crate",
+        "aliases": ["crate", "grenades", "grenade", "ammo"],
+        "description": (
+            "Olive-drab military crate stamped SECTOR 7G SURPLUS. "
+            "Packed with live M99 frag grenades."
+        ),
+        "kenneyAssetId": "prop_crate_grenades",
+        "verbs": ["look", "buy"],
+        "parentId": "proto_vendor",
+        "ownerId": "gm_world",
+        "roomId": _TERMINAL_DEFAULT_ROOM,
+        "isPrototype": False,
+        "messages": {},
+        "editableMessages": [],
+        "state": {
+            "stock": 6,
+            "priceCredits": 50,
+            "itemName": "M99 Street Frag Grenade",
+            "itemId": "item_m99_frag",
+            "kenneyItemAssetId": "weapon_frag_grenade",
+            "vendorNpcId": "thug_razor_7g",
+        },
+    },
+    "boombox_7g_01": {
+        "id": "boombox_7g_01",
+        "name": "Chrome-Plated Street Boombox",
+        "aliases": ["boombox", "mixtape", "radio", "tape", "deck"],
+        "description": (
+            "Battered dual-cassette deck looping Razor's underground synth-punk tape."
+        ),
+        "kenneyAssetId": "prop_boombox_mixtape",
+        "verbs": ["look", "listen"],
+        "parentId": "proto_audio_deck",
+        "ownerId": "gm_world",
+        "roomId": _TERMINAL_DEFAULT_ROOM,
+        "isPrototype": False,
+        "messages": {},
+        "editableMessages": [],
+        "state": {
+            "mixtapeTitle": "CHROME RUST VOL. 4 — EAST DOCK SESSIONS",
+            "plays": 14,
+            "secretHint": "Track B3 whispers dead-drop locker code: 7742",
+        },
+    },
+    "locker_dead_drop_42": {
+        "id": "locker_dead_drop_42",
+        "name": "Encrypted Dead-Drop Locker #42",
+        "aliases": ["locker", "dead_drop", "cabinet", "42"],
+        "description": (
+            "Heavy steel locker bolted to the north wall with a 4-digit keypad."
+        ),
+        "kenneyAssetId": "prop_dead_drop_locker",
+        "verbs": ["look", "unlock"],
+        "parentId": "proto_lockable",
+        "ownerId": "gm_world",
+        "roomId": _TERMINAL_DEFAULT_ROOM,
+        "isPrototype": False,
+        "messages": {},
+        "editableMessages": [],
+        "state": {
+            "locked": True,
+            "passcode": "7742",
+            "creditsStash": 150,
+        },
+    },
+}
+
+_TERMINAL_SEED_NPCS: Dict[str, Dict[str, Any]] = {
+    "thug_razor_7g": {
+        "id": "thug_razor_7g",
+        "handle": "Razor (Dock Gang Enforcer)",
+        "aliases": ["razor", "thug", "guard", "enforcer", "gang"],
+        "roomId": _TERMINAL_DEFAULT_ROOM,
+        "alive": True,
+        "hp": 28,
+        "maxHp": 28,
+        "lootCredits": 50,
+        "defeatedBy": "",
+    },
+}
+
+
+def _interpolate_moo_tokens(template: str, tokens: Dict[str, str]) -> str:
+  """Safe plain-string token substitution matching Dart `MooObjectSystem`."""
+  out = template
+  for key, val in tokens.items():
+    out = out.replace(f"%{key}%", str(val))
+  return out
+
+
+def _resolve_moo_message_server(
+    obj: Dict[str, Any],
+    key: str,
+    live_parents: Dict[str, Dict[str, Any]],
+    tokens: Dict[str, str],
+    fallback: str = "",
+) -> str:
+  """Walks child -> parent -> root (max depth 8, cycle-guarded) for `key`."""
+  current: Optional[Dict[str, Any]] = obj
+  visited = set()
+  depth = 0
+  k = key.strip().lower()
+  merged_tokens = {"object": str(obj.get("name") or obj.get("id") or "object"), **tokens}
+  while current is not None and depth < 8:
+    cid = str(current.get("id") or "")
+    if cid and cid in visited:
+      break
+    if cid:
+      visited.add(cid)
+    msgs = current.get("messages") or {}
+    raw = msgs.get(k)
+    if isinstance(raw, str) and raw.strip():
+      return _interpolate_moo_tokens(raw, merged_tokens)
+    parent_id = current.get("parentId")
+    if not isinstance(parent_id, str) or not parent_id:
+      break
+    current = live_parents.get(parent_id) or _TERMINAL_PROTO_DEFAULTS.get(parent_id)
+    depth += 1
+  return _interpolate_moo_tokens(fallback, merged_tokens) if fallback else ""
+
+
+def _default_player_entity(uid: str, handle: str, room_id: str, now_ms: int) -> Dict[str, Any]:
+  return {
+      "uid": uid,
+      "handle": handle[:60] if handle else "runner",
+      "currentRoomId": room_id,
+      "credits": _TERMINAL_DEFAULT_CREDITS,
+      "hp": _TERMINAL_DEFAULT_HP,
+      "maxHp": _TERMINAL_DEFAULT_HP,
+      "inventory": [],
+      "updatedAtMs": now_ms,
+  }
+
+
+def _default_room_event(
+    room_id: str,
+    actor_id: str,
+    actor_handle: str,
+    text: str,
+    now_ms: int,
+    verb: str = "action",
+) -> Dict[str, Any]:
+  return {
+      "roomId": room_id,
+      "actorId": actor_id,
+      "actorHandle": actor_handle[:60] if actor_handle else "runner",
+      "verb": verb,
+      "text": text[:500],
+      "timestampMs": now_ms,
+  }
+
+
+def _execute_terminal_action_tx(
+    tx: Any,
+    db: Any,
+    *,
+    caller_uid: str,
+    caller_handle: str,
+    action: str,
+    room_id: str,
+    target_id: str,
+    code: str,
+    now_ms: int,
+    rng: Optional[random.Random] = None,
+) -> Dict[str, Any]:
+  """Atomically resolves shared multiplayer verbs (`buy`, `listen`, `unlock`, `kill`, `status`, `inventory`)."""
+  rand = rng if rng is not None else random.Random()
+  entities_col = f"{_TERMINAL_LIVE_ROOT}/entities"
+  objects_col = f"{_TERMINAL_LIVE_ROOT}/objects"
+  npcs_col = f"{_TERMINAL_LIVE_ROOT}/npcs"
+  events_col = f"{_TERMINAL_LIVE_ROOT}/rooms/{room_id}/events"
+
+  ent_ref = db.document(f"{entities_col}/{caller_uid}")
+  ent_snap = ent_ref.get(transaction=tx)
+  raw_ent = ent_snap.to_dict() if ent_snap.exists else None
+  entity = _default_player_entity(caller_uid, caller_handle, room_id, now_ms)
+  if isinstance(raw_ent, dict):
+    entity.update(raw_ent)
+    # Backfill authoritative defaults for pre-Phase-4 session docs
+    if not isinstance(entity.get("credits"), (int, float)):
+      entity["credits"] = _TERMINAL_DEFAULT_CREDITS
+    if not isinstance(entity.get("hp"), (int, float)):
+      entity["hp"] = _TERMINAL_DEFAULT_HP
+    if not isinstance(entity.get("maxHp"), (int, float)):
+      entity["maxHp"] = _TERMINAL_DEFAULT_HP
+    if not isinstance(entity.get("inventory"), list):
+      entity["inventory"] = []
+    if caller_handle:
+      entity["handle"] = caller_handle[:60]
+
+  actor_handle = str(entity["handle"])
+  credits = int(entity["credits"])
+  hp = int(entity["hp"])
+  max_hp = int(entity["maxHp"])
+  inventory = list(entity["inventory"])
+
+  def _save_entity() -> None:
+    entity["credits"] = credits
+    entity["hp"] = hp
+    entity["maxHp"] = max_hp
+    entity["inventory"] = inventory[:_TERMINAL_MAX_INVENTORY]
+    entity["updatedAtMs"] = now_ms
+    tx.set(ent_ref, entity, merge=True)
+
+  def _emit_event(text: str) -> None:
+    evt_ref = db.collection(events_col).document()
+    tx.set(evt_ref, _default_room_event(room_id, caller_uid, actor_handle, text, now_ms))
+
+  def _load_object_and_parents(obj_id: str) -> Tuple[Dict[str, Any], Any, Dict[str, Dict[str, Any]]]:
+    obj_ref = db.document(f"{objects_col}/{obj_id}")
+    snap = obj_ref.get(transaction=tx)
+    if snap.exists:
+      obj = dict(snap.to_dict() or {})
+      obj.setdefault("id", obj_id)
+    elif obj_id in _TERMINAL_SEED_OBJECTS:
+      obj = json.loads(json.dumps(_TERMINAL_SEED_OBJECTS[obj_id]))
+    else:
+      return {}, obj_ref, {}
+
+    live_parents: Dict[str, Dict[str, Any]] = {}
+    parent_id = obj.get("parentId")
+    visited = {obj_id}
+    depth = 0
+    while isinstance(parent_id, str) and parent_id and parent_id not in visited and depth < 4:
+      visited.add(parent_id)
+      p_ref = db.document(f"{objects_col}/{parent_id}")
+      p_snap = p_ref.get(transaction=tx)
+      if p_snap.exists:
+        p_data = dict(p_snap.to_dict() or {})
+        p_data.setdefault("id", parent_id)
+        live_parents[parent_id] = p_data
+        parent_id = p_data.get("parentId")
+      else:
+        p_seed = _TERMINAL_PROTO_DEFAULTS.get(parent_id)
+        parent_id = p_seed.get("parentId") if p_seed else None
+      depth += 1
+    return obj, obj_ref, live_parents
+
+  def _load_npc(npc_id: str) -> Tuple[Dict[str, Any], Any]:
+    npc_ref = db.document(f"{npcs_col}/{npc_id}")
+    snap = npc_ref.get(transaction=tx)
+    if snap.exists:
+      npc = dict(snap.to_dict() or {})
+      npc.setdefault("id", npc_id)
+      return npc, npc_ref
+    if npc_id in _TERMINAL_SEED_NPCS:
+      return json.loads(json.dumps(_TERMINAL_SEED_NPCS[npc_id])), npc_ref
+    return {}, npc_ref
+
+  def _response(lines: List[str]) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "action": action,
+        "outputLines": lines,
+        "entity": {
+            "credits": credits,
+            "hp": hp,
+            "maxHp": max_hp,
+            "inventory": inventory,
+            "handle": actor_handle,
+        },
+    }
+
+  # --- READ-ONLY / BOOTSTRAP: status & inventory ---
+  if action in ("status", "inventory"):
+    _save_entity()
+    if action == "status":
+      return _response([
+          f"PERSONA: {actor_handle} [{'ALIVE' if hp > 0 else 'DOWN'}]",
+          f"HP: {hp}/{max_hp} | CREDITS: {credits}c | ITEMS: {sum(int(i.get('quantity', 1)) for i in inventory if isinstance(i, dict))}",
+      ])
+    if not inventory:
+      return _response([f"INVENTORY // {actor_handle} ({credits}c):", "  (empty)"])
+    item_lines = [
+        f"  • {i.get('name', 'item')} x{int(i.get('quantity', 1))}"
+        for i in inventory
+        if isinstance(i, dict)
+    ]
+    return _response([f"INVENTORY // {actor_handle} ({credits}c):", *item_lines])
+
+  # --- BUY ---
+  if action == "buy":
+    obj_id = target_id or "crate_frag_01"
+    obj, obj_ref, parents = _load_object_and_parents(obj_id)
+    if not obj:
+      return _response([f'Nothing matching "{obj_id}" is for sale here.'])
+    state = dict(obj.get("state") or {})
+    price = int(state.get("priceCredits", 50))
+    stock = int(state.get("stock", 0))
+    item_name = str(state.get("itemName") or "Surplus Item")
+    item_id = str(state.get("itemId") or f"item_{obj_id}")
+
+    vendor_npc_id = str(state.get("vendorNpcId") or "")
+    if vendor_npc_id:
+      npc, _ = _load_npc(vendor_npc_id)
+      if npc and not npc.get("alive", True):
+        return _response([
+            f"{npc.get('handle', 'The vendor')} is dead on the floor — nobody is selling from {obj.get('name', obj_id)}."
+        ])
+
+    tokens = {"actor": actor_handle, "item": item_name, "price": str(price)}
+    if stock <= 0:
+      msg = _resolve_moo_message_server(
+          obj, "sold_out_msg", parents, tokens,
+          fallback="%object% blinks red: SOLD OUT.",
+      )
+      return _response([msg])
+    if credits < price:
+      return _response([f"Insufficient credits ({credits}c < {price}c)."])
+
+    credits -= price
+    state["stock"] = stock - 1
+    obj["state"] = state
+    obj["updatedAtMs"] = now_ms
+
+    found = False
+    for entry in inventory:
+      if isinstance(entry, dict) and entry.get("id") == item_id:
+        entry["quantity"] = int(entry.get("quantity", 1)) + 1
+        found = True
+        break
+    if not found:
+      inventory.append({"id": item_id, "name": item_name, "quantity": 1})
+
+    tx.set(obj_ref, obj, merge=True)
+    _save_entity()
+    caller_msg = _resolve_moo_message_server(
+        obj, "buy_msg", parents, tokens,
+        fallback="You buy %item% from %object% for %price%c.",
+    )
+    room_msg = _resolve_moo_message_server(
+        obj, "obuy_msg", parents, tokens,
+        fallback="%actor% buys %item% from %object%.",
+    )
+    _emit_event(room_msg)
+    return _response([
+        caller_msg,
+        f"Stock remaining: {state['stock']} | Credits: {credits}c",
+    ])
+
+  # --- LISTEN ---
+  if action == "listen":
+    obj_id = target_id or "boombox_7g_01"
+    obj, obj_ref, parents = _load_object_and_parents(obj_id)
+    if not obj:
+      return _response(["No audio deck or mixtape playing here."])
+    state = dict(obj.get("state") or {})
+    plays = int(state.get("plays", 0)) + 1
+    title = str(state.get("mixtapeTitle") or obj.get("name") or "Mixtape")
+    hint = str(state.get("secretHint") or "")
+    state["plays"] = plays
+    obj["state"] = state
+    obj["updatedAtMs"] = now_ms
+    tx.set(obj_ref, obj, merge=True)
+    _save_entity()
+
+    tokens = {"actor": actor_handle, "item": title}
+    caller_msg = _resolve_moo_message_server(
+        obj, "play_msg", parents, tokens,
+        fallback="You press PLAY on %object%. %item% fills the room.",
+    )
+    room_msg = _resolve_moo_message_server(
+        obj, "oplay_msg", parents, tokens,
+        fallback="%actor% hits PLAY on %object%.",
+    )
+    _emit_event(room_msg)
+    out = [f"NOW PLAYING: {caller_msg} (play #{plays})"]
+    if hint:
+      out.append(hint)
+    return _response(out)
+
+  # --- UNLOCK ---
+  if action == "unlock":
+    obj_id = target_id or "locker_dead_drop_42"
+    obj, obj_ref, parents = _load_object_and_parents(obj_id)
+    if not obj:
+      return _response(["Nothing locked here requires a keypad code."])
+    state = dict(obj.get("state") or {})
+    if not state.get("locked", True):
+      return _response([f"{obj.get('name', obj_id)} is already unlocked."])
+    expected = str(state.get("passcode") or "")
+    tokens = {"actor": actor_handle}
+    if not code or code.strip() != expected:
+      denied = _resolve_moo_message_server(
+          obj, "locked_msg", parents, tokens,
+          fallback="ACCESS DENIED on %object%.",
+      )
+      return _response([denied])
+
+    stash = int(state.get("creditsStash", 0))
+    state["locked"] = False
+    state["creditsStash"] = 0
+    obj["state"] = state
+    obj["updatedAtMs"] = now_ms
+    credits += stash
+    tx.set(obj_ref, obj, merge=True)
+    _save_entity()
+
+    unlock_msg = _resolve_moo_message_server(
+        obj, "unlock_msg", parents, tokens,
+        fallback="CLACK-HISS! %object% pops open.",
+    )
+    room_msg = _resolve_moo_message_server(
+        obj, "ounlock_msg", parents, tokens,
+        fallback="%actor% unlocks %object%.",
+    )
+    _emit_event(room_msg)
+    lines = [unlock_msg]
+    if stash > 0:
+      lines.append(f"You loot {stash}c! Credits: {credits}c")
+    return _response(lines)
+
+  # --- KILL / ATTACK ---
+  if action == "kill":
+    npc_id = target_id or "thug_razor_7g"
+    npc, npc_ref = _load_npc(npc_id)
+    if not npc:
+      return _response([f'No target matching "{npc_id}" in this room.'])
+    npc_name = str(npc.get("handle") or npc_id)
+    if not npc.get("alive", True):
+      by = str(npc.get("defeatedBy") or "someone")
+      return _response([f"{npc_name} is already DEAD (dropped by {by})."])
+
+    player_dmg = rand.randint(10, 18)
+    npc_hp = max(0, int(npc.get("hp", 28)) - player_dmg)
+    npc["hp"] = npc_hp
+    npc["updatedAtMs"] = now_ms
+    out = [f"You strike {npc_name} for {player_dmg} dmg! ({npc_hp}/{npc.get('maxHp', 28)} HP)"]
+
+    if npc_hp <= 0:
+      loot = int(npc.get("lootCredits", 50))
+      npc["alive"] = False
+      npc["defeatedBy"] = actor_handle
+      credits += loot
+      tx.set(npc_ref, npc, merge=True)
+      _save_entity()
+      _emit_event(f"TARGET DOWN: {actor_handle} takes out {npc_name}!")
+      out.append(f"TARGET DOWN! {npc_name} collapses. You loot {loot}c (Credits: {credits}c).")
+      return _response(out)
+
+    npc_dmg = rand.randint(3, 7)
+    hp = max(1, hp - npc_dmg)
+    tx.set(npc_ref, npc, merge=True)
+    _save_entity()
+    _emit_event(f"{actor_handle} trades shots with {npc_name} ({npc_hp} HP left)!")
+    out.append(f"{npc_name} fires back for {npc_dmg} dmg! (Your HP: {hp}/{max_hp})")
+    return _response(out)
+
+  raise https_fn.HttpsError(
+      code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+      message=f"Unsupported terminal action: {action}",
+  )
+
+
+@https_fn.on_call(memory=256, timeout_sec=30)
+def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
+  """Transactional multiplayer verb endpoint for `3. TERMINAL CONSOLE` (Phase 4)."""
+  caller_uid, caller_token = _require_auth(req, require_verified=False)
+  db = firestore.client()
+  _enforce_rate_limit(
+      caller_uid,
+      caller_token,
+      "terminal_action",
+      max_requests=30,
+      window_seconds=60,
+      db=db,
+  )
+
+  data = req.data or {}
+  action = str(data.get("action") or "").strip().lower()
+  if action not in ("buy", "listen", "unlock", "kill", "status", "inventory"):
+    raise https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+        message="Invalid action.",
+    )
+
+  room_id = str(data.get("roomId") or _TERMINAL_DEFAULT_ROOM).strip()[:80]
+  target_id = str(data.get("targetId") or "").strip()[:80]
+  code = str(data.get("code") or "").strip()[:16]
+  raw_handle = str(data.get("handle") or "").strip()[:60]
+  if not raw_handle:
+    email = str(caller_token.get("email") or "")
+    raw_handle = email.split("@")[0][:60] if "@" in email else f"Runner_{caller_uid[:6]}"
+
+  now_ms = int(time.time() * 1000)
+  transaction = db.transaction()
+
+  @firestore.transactional
+  def _run(tx: Any) -> Dict[str, Any]:
+    return _execute_terminal_action_tx(
+        tx,
+        db,
+        caller_uid=caller_uid,
+        caller_handle=raw_handle,
+        action=action,
+        room_id=room_id,
+        target_id=target_id,
+        code=code,
+        now_ms=now_ms,
+    )
+
+  return _run(transaction)

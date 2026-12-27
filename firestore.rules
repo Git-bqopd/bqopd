@@ -675,17 +675,36 @@ match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/presence
 
 match /artifacts/{appId}/public/data/terminal_world/live/entities/{uid} {
   allow read: if true;
-  allow create, update: if isSignedIn() &&
-                           request.auth.uid == uid &&
-                           request.resource.data.get('uid', '') == uid &&
-                           request.resource.data.get('handle', '') is string &&
-                           request.resource.data.handle.size() > 0 &&
-                           request.resource.data.handle.size() <= 60 &&
-                           request.resource.data.get('currentRoomId', '') is string &&
-                           request.resource.data.currentRoomId.size() > 0 &&
-                           request.resource.data.currentRoomId.size() <= 80 &&
-                           request.resource.data.get('updatedAtMs', 0) is int;
+  allow create: if isSignedIn() &&
+                   request.auth.uid == uid &&
+                   request.resource.data.get('uid', '') == uid &&
+                   request.resource.data.get('handle', '') is string &&
+                   request.resource.data.handle.size() > 0 &&
+                   request.resource.data.handle.size() <= 60 &&
+                   request.resource.data.get('currentRoomId', '') is string &&
+                   request.resource.data.currentRoomId.size() > 0 &&
+                   request.resource.data.currentRoomId.size() <= 80 &&
+                   request.resource.data.get('updatedAtMs', 0) is int &&
+                   !request.resource.data.keys().hasAny(['credits', 'hp', 'maxHp', 'inventory']);
+  allow update: if isSignedIn() &&
+                   request.auth.uid == uid &&
+                   request.resource.data.diff(resource.data).affectedKeys()
+                     .hasOnly(['uid', 'handle', 'currentRoomId', 'updatedAtMs']) &&
+                   request.resource.data.get('uid', '') == uid &&
+                   request.resource.data.get('handle', '') is string &&
+                   request.resource.data.handle.size() > 0 &&
+                   request.resource.data.handle.size() <= 60 &&
+                   request.resource.data.get('currentRoomId', '') is string &&
+                   request.resource.data.currentRoomId.size() > 0 &&
+                   request.resource.data.currentRoomId.size() <= 80 &&
+                   request.resource.data.get('updatedAtMs', 0) is int;
   allow delete: if isTerminalGM() || isAdmin();
+}
+
+// Phase 4 shared authoritative NPCs (mutated exclusively by Cloud Function / GM).
+match /artifacts/{appId}/public/data/terminal_world/live/npcs/{npcId} {
+  allow read: if true;
+  allow write: if isTerminalGM() || isAdmin();
 }
 
 // Phase 3 Parent / Child MOO Objects:

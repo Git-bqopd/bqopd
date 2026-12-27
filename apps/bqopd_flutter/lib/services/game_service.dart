@@ -236,4 +236,22 @@ class GameService implements IGameService {
 
   @override
   Future<void> deleteMooObject(String objectId) async {}
+
+  @override
+  Stream<Map<String, dynamic>?> watchLiveEntityStats(String uid) =>
+      Stream.value(null);
+
+  @override
+  Stream<Map<String, Map<String, dynamic>>> watchLiveNpcs() =>
+      Stream.value(const {});
+
+  @override
+  Future<List<String>> executeSharedTerminalAction({
+    required String action,
+    required String roomId,
+    String? targetId,
+    String? code,
+    String? handle,
+  }) async =>
+      const [];
 }

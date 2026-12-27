@@ -119,4 +119,25 @@ abstract class IGameService {
 
   /// Deletes a live MOO object (owner or GM/Admin).
   Future<void> deleteMooObject(String objectId) async {}
+
+  // --- Phase 4 Shared Authoritative World Actions (Cloud Function Tx) ---
+
+  /// Streams a player's server-authoritative entity map (`credits`, `hp`, `maxHp`, `inventory`).
+  Stream<Map<String, dynamic>?> watchLiveEntityStats(String uid) =>
+      Stream.value(null);
+
+  /// Streams live authoritative NPC docs (e.g. `npc_razor_7g`) keyed by ID.
+  Stream<Map<String, Map<String, dynamic>>> watchLiveNpcs() =>
+      Stream.value(const {});
+
+  /// Calls the transactional `terminal_action` Cloud Function for shared verbs
+  /// (`buy`, `listen`, `unlock`, `kill`, `status`, `inventory`).
+  Future<List<String>> executeSharedTerminalAction({
+    required String action,
+    required String roomId,
+    String? targetId,
+    String? code,
+    String? handle,
+  }) async =>
+      const [];
 }

@@ -110,6 +110,12 @@ class _TerminalSingleWorldWorkstationState
   bool _isTerminalGm = false;
   String? _checkedGmUid;
 
+  // Phase 4 server-authoritative player stats & shared NPC state
+  StreamSubscription<Map<String, dynamic>?>? _entityStatsSub;
+  StreamSubscription<Map<String, Map<String, dynamic>>>? _liveNpcsSub;
+  Map<String, dynamic>? _liveEntityStats;
+  Map<String, Map<String, dynamic>> _liveNpcs = const {};
+
   final List<String> _consoleLogs = [
     'TERMINAL // SINGLE CANONICAL WORLD [SECTOR 7G]',
     'Type "help" for commands · "hi to speak · :waves to emote · who to list players.',
@@ -150,6 +156,8 @@ class _TerminalSingleWorldWorkstationState
     _roomEventsSub?.cancel();
     _roomPresenceSub?.cancel();
     _liveObjectsSub?.cancel();
+    _entityStatsSub?.cancel();
+    _liveNpcsSub?.cancel();
     _teardownFullscreenChrome();
     final uid = getCurrentUserId();
     if (kIsWeb && uid != null && uid.isNotEmpty && _liveRoomInitialized) {
@@ -446,9 +454,14 @@ class _TerminalSingleWorldWorkstationState
 
     if (!mounted) return;
     _ensureLiveObjectsSubscribed();
+    _ensureLiveNpcsSubscribed();
     if (isSignedIn) {
+      _ensureEntityStatsSubscribed(uid);
       unawaited(_ensureGmStatus(uid));
     } else {
+      _entityStatsSub?.cancel();
+      _entityStatsSub = null;
+      _liveEntityStats = null;
       _isTerminalGm = false;
       _checkedGmUid = null;
     }
@@ -568,6 +581,45 @@ class _TerminalSingleWorldWorkstationState
         _liveObjects = list;
       });
     });
+  }
+
+  void _ensureLiveNpcsSubscribed() {
+    if (_liveNpcsSub != null) return;
+    _liveNpcsSub = _gameService.watchLiveNpcs().listen((npcs) {
+      if (!mounted) return;
+      setState(() {
+        _liveNpcs = npcs;
+      });
+    });
+  }
+
+  void _ensureEntityStatsSubscribed(String uid) {
+    _entityStatsSub?.cancel();
+    _entityStatsSub = _gameService.watchLiveEntityStats(uid).listen((stats) {
+      if (!mounted) return;
+      setState(() {
+        _liveEntityStats = stats;
+      });
+    });
+  }
+
+  /// Overlays authoritative Phase 4 live NPC state (HP / DEAD) onto seeded entities.
+  Map<String, WorldEntity> _entitiesWithLiveNpcs() {
+    if (_liveNpcs.isEmpty) return _worldState.entities;
+    final merged = Map<String, WorldEntity>.from(_worldState.entities);
+    _liveNpcs.forEach((npcId, data) {
+      final base = merged[npcId];
+      if (base == null) return;
+      final alive = data['alive'] != false;
+      final hp = (data['hp'] as num?)?.toInt() ?? base.currentHp;
+      final maxHp = (data['maxHp'] as num?)?.toInt() ?? base.maxHp;
+      merged[npcId] = base.copyWith(
+        currentHp: hp,
+        maxHp: maxHp,
+        condition: alive ? EntityCondition.alive : EntityCondition.dead,
+      );
+    });
+    return merged;
   }
 
   Future<bool> _ensureGmStatus(String uid) async {
@@ -779,7 +831,7 @@ class _TerminalSingleWorldWorkstationState
           prototype: proto,
           newId: newId,
           name: name,
-          ownerId: uid!,
+          ownerId: uid,
           roomId: _currentRoomId,
           nowMs: nowMs,
         );
@@ -826,7 +878,7 @@ class _TerminalSingleWorldWorkstationState
         final check = MooObjectSystem.canEditMessage(
           obj: obj,
           key: key,
-          actorId: uid!,
+          actorId: uid,
           isGm: isGm,
           catalog: catalog,
         );
@@ -864,7 +916,7 @@ class _TerminalSingleWorldWorkstationState
         final check = MooObjectSystem.canEditMessage(
           obj: obj,
           key: key,
-          actorId: uid!,
+          actorId: uid,
           isGm: isGm,
           catalog: catalog,
         );
@@ -1269,7 +1321,7 @@ class _TerminalSingleWorldWorkstationState
                 room: room,
                 onlinePlayers: _activeOnlinePlayers(),
                 viewerId: _resolveActorId(),
-                entities: _worldState.entities,
+                entities: _entitiesWithLiveNpcs(),
                 liveObjects: _liveObjectsInRoom(_currentRoomId),
               ),
             ]);
@@ -1377,7 +1429,7 @@ class _TerminalSingleWorldWorkstationState
                     room: nextRoom,
                     onlinePlayers: const [],
                     viewerId: uid,
-                    entities: _worldState.entities,
+                    entities: _entitiesWithLiveNpcs(),
                     liveObjects: _liveObjectsInRoom(nextRoomId),
                   ),
               ],
@@ -1389,7 +1441,85 @@ class _TerminalSingleWorldWorkstationState
         return;
       }
 
-      // 5. Fallback to canonical engine commands (`examine`, `buy`, `listen`, `unlock`, `kill`, `inventory`, `status`, `help`)
+      // 4B. Phase 4 server-authoritative shared world verbs (Firestore transactions)
+      const sharedActionAliases = <String, String>{
+        'buy': 'buy',
+        'purchase': 'buy',
+        'listen': 'listen',
+        'play': 'listen',
+        'unlock': 'unlock',
+        'kill': 'kill',
+        'attack': 'kill',
+        'k': 'kill',
+        'fight': 'kill',
+        'status': 'status',
+        'stat': 'status',
+        'inventory': 'inventory',
+        'inv': 'inventory',
+        'i': 'inventory',
+      };
+      final sharedAction = sharedActionAliases[parsed.verb];
+      if (sharedAction != null && isSignedIn) {
+        final handle = await _ensurePlayerHandle(uid);
+        String? targetId;
+        String? unlockCode;
+        if (sharedAction == 'unlock') {
+          final tokens = parsed.arg
+              .split(RegExp(r'\s+'))
+              .where((s) => s.isNotEmpty)
+              .toList();
+          if (tokens.isNotEmpty) unlockCode = tokens.last;
+          targetId = _findMooObject('locker', room: room, includePrototypes: false)?.id ??
+              TerminalWorldEngine.lockerPropId;
+        } else if (sharedAction == 'buy') {
+          targetId = (parsed.arg.isNotEmpty
+                  ? _findMooObject(parsed.arg, room: room, includePrototypes: false)?.id
+                  : null) ??
+              TerminalWorldEngine.grenadeCrateId;
+        } else if (sharedAction == 'listen') {
+          targetId = (parsed.arg.isNotEmpty
+                  ? _findMooObject(parsed.arg, room: room, includePrototypes: false)?.id
+                  : null) ??
+              TerminalWorldEngine.boomboxPropId;
+        } else if (sharedAction == 'kill') {
+          targetId = TerminalWorldEngine.hiredThugId;
+        }
+
+        final lines = await _gameService.executeSharedTerminalAction(
+          action: sharedAction,
+          roomId: _currentRoomId,
+          targetId: targetId,
+          code: unlockCode,
+          handle: handle,
+        );
+        if (sharedAction == 'listen' && kIsWeb) {
+          playTerminalMixtapeSynth(true);
+          _isMixtapeAudioPlaying = true;
+        }
+        if (mounted) {
+          setState(() {
+            _appendLogs(['> $cmd', ...lines]);
+            _isBusy = false;
+          });
+        }
+        return;
+      } else if (sharedAction != null &&
+          sharedAction != 'status' &&
+          sharedAction != 'inventory' &&
+          !isSignedIn) {
+        if (mounted) {
+          setState(() {
+            _appendLogs([
+              '> $cmd',
+              'Sign in to interact with shared world gear, credits, and NPCs.',
+            ]);
+            _isBusy = false;
+          });
+        }
+        return;
+      }
+
+      // 5. Fallback to canonical engine commands (`help`, guest `status`/`inventory`, etc.)
       final lines = await _gameService.executeTerminalCommand(
         actorEntityId: _resolveActorId(),
         rawCommand: parsed.verb == 'help' ? 'help' : cmd,
@@ -1528,7 +1658,20 @@ class _TerminalSingleWorldWorkstationState
                 'style': 'display:flex;align-items:center;gap:8px;',
               },
               [
-                if (actor != null)
+                if (_liveEntityStats != null &&
+                    _liveEntityStats!['credits'] != null)
+                  span(
+                    [
+                      Component.text(
+                        '${_liveEntityStats!['handle'] ?? _resolvedHandle ?? "runner"} · HP ${_liveEntityStats!['hp'] ?? 30}/${_liveEntityStats!['maxHp'] ?? 30} · ${_liveEntityStats!['credits']}c',
+                      ),
+                    ],
+                    attributes: const {
+                      'style':
+                          'font-size:11px;font-weight:bold;color:#38bdf8;background:rgba(56,189,248,0.1);padding:2px 7px;border-radius:4px;border:1px solid rgba(56,189,248,0.35);',
+                    },
+                  )
+                else if (actor != null)
                   span(
                     [
                       Component.text(
