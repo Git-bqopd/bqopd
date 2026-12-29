@@ -1026,5 +1026,50 @@ void main() {
         equals((verb: 'go', arg: 'out')),
       );
     });
+
+    test('mergeMissingSeedRooms adds missing rooms and exits without overwriting custom edits',
+        () {
+      final seed = TerminalWorldEngine.seedSector7G();
+      final oldWarehouse = seed.rooms[TerminalWorldEngine.warehouseRoomId]!
+          .copyWith(title: 'Custom Warehouse Title');
+      final oldAlley = seed.rooms[TerminalWorldEngine.alleyRoomId]!.copyWith(
+        exits: const {
+          'warehouse': TerminalWorldEngine.warehouseRoomId,
+          'in': TerminalWorldEngine.warehouseRoomId,
+          'north': TerminalWorldEngine.warehouseRoomId,
+        },
+      );
+      final stale = seed.copyWith(
+        tick: 7,
+        rooms: {
+          TerminalWorldEngine.warehouseRoomId: oldWarehouse,
+          TerminalWorldEngine.alleyRoomId: oldAlley,
+        },
+      );
+
+      final res = TerminalAdminEngine.mergeMissingSeedRooms(stale);
+      expect(res.addedRooms, equals(4));
+      expect(res.addedExits, equals(4));
+      expect(res.state.tick, equals(8));
+      expect(res.state.rooms.length, equals(6));
+      expect(
+        res.state.rooms[TerminalWorldEngine.warehouseRoomId]!.title,
+        equals('Custom Warehouse Title'),
+      );
+      expect(
+        res.state.rooms[TerminalWorldEngine.alleyRoomId]!.exits['hotel'],
+        equals(TerminalWorldEngine.cubeLobbyRoomId),
+      );
+      expect(
+        res.state.rooms.containsKey(TerminalWorldEngine.cubeLobbyRoomId),
+        isTrue,
+      );
+
+      // Re-running is a no-op.
+      final second = TerminalAdminEngine.mergeMissingSeedRooms(res.state);
+      expect(second.addedRooms, equals(0));
+      expect(second.addedExits, equals(0));
+      expect(second.state.tick, equals(8));
+    });
   });
 }

@@ -282,6 +282,72 @@ class TerminalAdminEngine {
     );
   }
 
+  /// Non-destructively merges missing seeded Sector 7G rooms (and any missing
+  /// default `exits` / `exitDoors` entries on existing seeded rooms) into [state]
+  /// without overwriting custom edits, entities, props, encounters, or events.
+  static ({WorldStateSnapshot state, int addedRooms, int addedExits})
+      mergeMissingSeedRooms(WorldStateSnapshot state) {
+    final seed = TerminalWorldEngine.seedSector7G();
+    final updatedRooms = Map<String, WorldRoom>.from(state.rooms);
+    int addedRooms = 0;
+    int addedExits = 0;
+
+    seed.rooms.forEach((roomId, seedRoom) {
+      final existing = updatedRooms[roomId];
+      if (existing == null) {
+        updatedRooms[roomId] = seedRoom;
+        addedRooms++;
+        return;
+      }
+
+      final mergedExits = Map<String, String>.from(existing.exits);
+      bool roomChanged = false;
+      seedRoom.exits.forEach((dir, target) {
+        if (!mergedExits.containsKey(dir)) {
+          mergedExits[dir] = target;
+          addedExits++;
+          roomChanged = true;
+        }
+      });
+
+      final mergedDoors = Map<String, String>.from(existing.exitDoors);
+      seedRoom.exitDoors.forEach((dir, doorId) {
+        if (!mergedDoors.containsKey(dir)) {
+          mergedDoors[dir] = doorId;
+          roomChanged = true;
+        }
+      });
+
+      final needsPlacement = !existing.isOnStreetGrid && seedRoom.isOnStreetGrid;
+      if (roomChanged || needsPlacement) {
+        if (needsPlacement) addedExits++;
+        updatedRooms[roomId] = existing.copyWith(
+          exits: mergedExits,
+          exitDoors: mergedDoors,
+          cityX: existing.isOnStreetGrid ? existing.cityX : seedRoom.cityX,
+          cityY: existing.isOnStreetGrid ? existing.cityY : seedRoom.cityY,
+          streetFacing:
+              existing.isOnStreetGrid ? existing.streetFacing : seedRoom.streetFacing,
+          mapLabel:
+              existing.isOnStreetGrid ? existing.mapLabel : seedRoom.mapLabel,
+        );
+      }
+    });
+
+    if (addedRooms == 0 && addedExits == 0) {
+      return (state: state, addedRooms: 0, addedExits: 0);
+    }
+
+    return (
+      state: state.copyWith(
+        tick: state.tick + 1,
+        rooms: updatedRooms,
+      ),
+      addedRooms: addedRooms,
+      addedExits: addedExits,
+    );
+  }
+
   /// Paints or clears a [GridTileNode] at [coord] on [roomId]'s [OverheadGridSpec].
   /// Passing `kenneyAssetId == 'tile_floor_concrete'` or `null` clears any obstacle tile at [coord].
   static WorldStateSnapshot setRoomGridTile(

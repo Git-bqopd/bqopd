@@ -205,6 +205,10 @@ class TerminalWorldEngine {
       objects: warehouseProps,
       occupantIds: const [ownerEntityId, hiredThugId],
       ownerCrewId: ownerUserId,
+      cityX: 7,
+      cityY: 2,
+      streetFacing: 'north',
+      mapLabel: 'East Dock Warehouse',
     );
 
     const alleyRoom = WorldRoom(
@@ -254,6 +258,10 @@ class TerminalWorldEngine {
         ),
       ],
       occupantIds: [],
+      cityX: 3,
+      cityY: 4,
+      streetFacing: 'south',
+      mapLabel: 'Rain-Slick Alley',
     );
 
     const cubeLobbyRoom = WorldRoom(
@@ -283,6 +291,10 @@ class TerminalWorldEngine {
         ),
       ],
       occupantIds: [],
+      cityX: 4,
+      cityY: 4,
+      streetFacing: 'south',
+      mapLabel: 'Neon Cube Hotel',
     );
 
     const doorApt201 = MooObject(
@@ -346,6 +358,10 @@ class TerminalWorldEngine {
       },
       objects: [doorApt201, doorApt202],
       occupantIds: [],
+      cityX: 2,
+      cityY: 4,
+      streetFacing: 'south',
+      mapLabel: 'Dockside Apts',
     );
 
     const apt201Room = WorldRoom(

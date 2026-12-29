@@ -241,6 +241,10 @@ class StubGameService implements IGameService {
       const [];
   @override
   Stream<Map<String, WorldRoom>> watchLiveRooms() => Stream.value(const {});
+  @override
+  Future<void> upsertLiveRoom(WorldRoom room) async {}
+  @override
+  Future<void> deleteLiveRoom(String roomId) async {}
 }
 
 class StubViewService implements IViewService {

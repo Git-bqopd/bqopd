@@ -635,7 +635,7 @@ match /app_settings/{docId} {
 match /artifacts/{appId}/public/data/terminal_world/{docId} {
   allow get: if true;
   allow list: if false;
-  allow write: if isTerminalGM();
+  allow write: if isTerminalGM() || isAdmin();
 }
 
 // Step 1 World Expansion: live room definitions (public read; GM/Admin/Cloud Function write).

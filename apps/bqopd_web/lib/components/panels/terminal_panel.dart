@@ -392,10 +392,21 @@ class _TerminalSingleWorldWorkstationState
     return _roomPresence.where((p) => p.isOnlineAt(nowMs)).toList();
   }
 
-  Map<String, WorldRoom> _allRooms() => {
+  Map<String, WorldRoom> _realRooms() => {
         ..._worldState.rooms,
         ..._liveRooms,
       };
+
+  Map<String, WorldRoom> _allRooms() {
+    final real = _realRooms();
+    final cityMap = CityGridMap.createSector7GSeed();
+    final streets = cityMap.buildStreetRooms(real.values);
+    return {
+      ...streets,
+      for (final entry in real.entries)
+        entry.key: cityMap.attachStreetExit(entry.value),
+    };
+  }
 
   WorldRoom? _resolveConsoleRoom() {
     final rooms = _allRooms();
@@ -592,14 +603,29 @@ class _TerminalSingleWorldWorkstationState
     _seenLiveEventIds.clear();
     _roomPresence = const [];
 
+    bool initialSnapshotConsumed = false;
     _roomEventsSub = _gameService
         .watchLiveRoomEvents(roomId, limit: 50)
         .listen((events) {
       if (!mounted || _currentRoomId != roomId) return;
+      // Consume the initial historical snapshot without printing past actions,
+      // keeping all room events logged in Firestore and showing only live events
+      // that occur after entering the room.
+      if (!initialSnapshotConsumed) {
+        for (final evt in events) {
+          if (evt.id.isNotEmpty) {
+            _seenLiveEventIds.add(evt.id);
+          }
+        }
+        initialSnapshotConsumed = true;
+        return;
+      }
       final newLines = <String>[];
       final viewerId = _resolveActorId();
       for (final evt in events) {
         if (evt.id.isNotEmpty && !_seenLiveEventIds.add(evt.id)) continue;
+        // Skip echoing our own arrival so entering a room displays only `look`.
+        if (evt.verb == 'arrive' && evt.actorId == viewerId) continue;
         newLines.add(
           TerminalWorldEngine.formatRoomChatEvent(evt, viewerId: viewerId),
         );
@@ -1749,8 +1775,13 @@ class _TerminalSingleWorldWorkstationState
       // 2B. Live ASCII City Grid Map (`map` or `help map`)
       if (parsed.verb == 'map' ||
           (parsed.verb == 'help' && parsed.arg == 'map')) {
-        final cityMap = CityGridMap.createSector7GSeed();
-        final rendered = cityMap.renderAscii();
+        final cityMap = CityGridMap.createSector7GSeed()
+            .withRoomPlacements(_realRooms().values);
+        final playerCoord = cityMap.roomMapCoord(room);
+        final rendered = cityMap.renderAscii(
+          playerX: playerCoord?.x,
+          playerY: playerCoord?.y,
+        );
         if (mounted) {
           setState(() {
             _appendLogs(['> $cmd', rendered]);

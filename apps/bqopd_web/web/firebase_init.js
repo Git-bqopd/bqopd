@@ -1193,17 +1193,32 @@ window.fsGetDoc = function(path) {
 };
 
 window.fsListenDoc = function(path, dartCallback) {
-  var unsub = db.doc(path).onSnapshot(
-    function(d) {
-      dartCallback(JSON.stringify({
-        id: d.id,
-        path: d.ref.path,
-        exists: d.exists,
-        data: d.exists ? serializeFirebaseData(d.data()) : null
-      }));
-    },
-    function(err) { console.error("fsListenDoc error on path " + path + ":", err); }
-  );
+  var disposed = false;
+  var realUnsub = null;
+  function attach() {
+    if (disposed) return;
+    realUnsub = db.doc(path).onSnapshot(
+      function(d) {
+        if (disposed) return;
+        dartCallback(JSON.stringify({
+          id: d.id,
+          path: d.ref.path,
+          exists: d.exists,
+          data: d.exists ? serializeFirebaseData(d.data()) : null
+        }));
+      },
+      function(err) { console.error("fsListenDoc error on path " + path + ":", err); }
+    );
+  }
+  if (typeof window.ensureAppCheckReady === 'function') {
+    window.ensureAppCheckReady().then(attach);
+  } else {
+    attach();
+  }
+  var unsub = function() {
+    disposed = true;
+    if (typeof realUnsub === 'function') realUnsub();
+  };
   unsub.callAsFunction = unsub;
   return unsub;
 };

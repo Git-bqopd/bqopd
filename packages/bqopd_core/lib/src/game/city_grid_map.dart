@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import '../models/game_models.dart';
 
 /// A business, landmark, or room occupying a coordinate on a [CityGridMap].
 class CityLotOccupant extends Equatable {
@@ -226,6 +227,272 @@ class CityGridMap {
       horizontalSide: isHStreet ? (yLocal == 0 ? 'north' : 'south') : null,
       occupant: match,
     );
+  }
+
+  /// Human-readable street/block address for coordinate ([x], [y]).
+  String addressSummary(int x, int y) {
+    final info = describeCell(x, y);
+    switch (info.kind) {
+      case CityCellKind.intersection:
+        return '${info.horizontalStreet ?? "Cross St"} (${info.horizontalSide}) & '
+            '${info.verticalStreet ?? "Cross Ave"} (${info.verticalSide})';
+      case CityCellKind.verticalStreet:
+        return '${info.verticalStreet ?? "Street"} (${info.verticalSide} side)';
+      case CityCellKind.horizontalStreet:
+        return '${info.horizontalStreet ?? "Street"} (${info.horizontalSide} side)';
+      case CityCellKind.blockLot:
+        final bx = info.blockX ?? 0;
+        final by = info.blockY ?? 0;
+        final lx = info.lotX ?? 0;
+        final ly = info.lotY ?? 0;
+        final nSt = by < horizontalStreets.length ? horizontalStreets[by] : '';
+        final wSt = bx < verticalStreets.length ? verticalStreets[bx] : '';
+        final context = [
+          if (nSt.isNotEmpty) nSt,
+          if (wSt.isNotEmpty) wSt,
+        ].join(' / ');
+        return 'Block ($bx,$by) · Lot ($lx,$ly)'
+            '${context.isNotEmpty ? " [$context]" : ""}';
+    }
+  }
+
+  /// Returns a copy of this map with building rooms that have [WorldRoom.cityX]
+  /// and [WorldRoom.cityY] overlaid onto the legend & grid.
+  ///
+  /// Placing a room on a block lot only links that building's street entrance;
+  /// adjacent lots on the same block remain completely independent (no implicit
+  /// exits are created between neighboring buildings).
+  CityGridMap withRoomPlacements(Iterable<WorldRoom> rooms) {
+    final placed = rooms.where((r) => r.isOnStreetGrid).toList();
+    if (placed.isEmpty) return this;
+
+    final placedIds = placed.map((r) => r.id).toSet();
+    final placedCoords = placed.map((r) => (r.cityX!, r.cityY!)).toSet();
+
+    final kept = occupants.where((o) {
+      if (o.roomId != null && placedIds.contains(o.roomId)) return false;
+      if (placedCoords.contains((o.x, o.y))) return false;
+      return true;
+    }).toList();
+
+    for (final room in placed) {
+      final rawLabel = (room.mapLabel ?? '').trim();
+      final label = rawLabel.isNotEmpty ? rawLabel : room.title;
+      kept.add(
+        CityLotOccupant(
+          x: room.cityX!,
+          y: room.cityY!,
+          name: label,
+          roomId: room.id,
+          category: 'room',
+        ),
+      );
+    }
+
+    return CityGridMap(
+      title: title,
+      blockCols: blockCols,
+      blockRows: blockRows,
+      verticalStreets: verticalStreets,
+      horizontalStreets: horizontalStreets,
+      occupants: kept,
+    );
+  }
+
+  /// Deterministic room ID for a synthesized street/intersection coordinate.
+  static String streetRoomId(int x, int y) => 'street_${x}_$y';
+
+  /// Parses coordinates from a synthesized street room ID (`street_<x>_<y>`).
+  static ({int x, int y})? parseStreetRoomId(String roomId) {
+    if (!roomId.startsWith('street_')) return null;
+    final parts = roomId.split('_');
+    if (parts.length != 3) return null;
+    final x = int.tryParse(parts[1]);
+    final y = int.tryParse(parts[2]);
+    if (x == null || y == null) return null;
+    return (x: x, y: y);
+  }
+
+  /// Returns true when ([x], [y]) is within the map bounds and is a walkable
+  /// street lane or intersection (not a building lot).
+  bool isWalkableStreetCell(int x, int y) {
+    if (x < 0 || x >= gridWidth || y < 0 || y >= gridHeight) return false;
+    return describeCell(x, y).kind != CityCellKind.blockLot;
+  }
+
+  /// Returns the grid coordinate to show `@` for [room] — works for both
+  /// synthesized `street_x_y` rooms and placed building rooms.
+  ({int x, int y})? roomMapCoord(WorldRoom? room) {
+    if (room == null) return null;
+    final parsed = parseStreetRoomId(room.id);
+    if (parsed != null) return parsed;
+    if (room.isOnStreetGrid) return (x: room.cityX!, y: room.cityY!);
+    return null;
+  }
+
+  /// Computes the street cell immediately outside a placed building's
+  /// `streetFacing` front door (falling back to the nearest adjacent street
+  /// cell if `streetFacing` is unset or points into the block interior).
+  ({int x, int y})? frontDoorStreetCoord(WorldRoom room) {
+    if (!room.isOnStreetGrid) return null;
+    final bx = room.cityX!;
+    final by = room.cityY!;
+
+    ({int x, int y})? offsetFor(String dir) {
+      switch (dir.toLowerCase()) {
+        case 'north':
+          return (x: bx, y: by - 1);
+        case 'south':
+          return (x: bx, y: by + 1);
+        case 'east':
+          return (x: bx + 1, y: by);
+        case 'west':
+          return (x: bx - 1, y: by);
+        default:
+          return null;
+      }
+    }
+
+    final preferred = room.streetFacing;
+    if (preferred != null && preferred.isNotEmpty) {
+      final candidate = offsetFor(preferred);
+      if (candidate != null && isWalkableStreetCell(candidate.x, candidate.y)) {
+        return candidate;
+      }
+    }
+
+    // Fallback: pick the first adjacent street cell (never another building lot).
+    for (final dir in const ['north', 'south', 'east', 'west']) {
+      final candidate = offsetFor(dir)!;
+      if (isWalkableStreetCell(candidate.x, candidate.y)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Returns a copy of [room] with a non-destructive `'street'` exit (plus
+  /// its facing direction / `'out'` if unassigned) linking to the street cell
+  /// outside its front door. Existing explicit exits are never overwritten.
+  WorldRoom attachStreetExit(WorldRoom room) {
+    final doorStreet = frontDoorStreetCoord(room);
+    if (doorStreet == null) return room;
+    final targetId = streetRoomId(doorStreet.x, doorStreet.y);
+    final updatedExits = Map<String, String>.from(room.exits);
+    bool changed = false;
+
+    if (!updatedExits.containsKey('street')) {
+      updatedExits['street'] = targetId;
+      changed = true;
+    }
+    final facing = (room.streetFacing ?? '').toLowerCase();
+    if (facing.isNotEmpty && !updatedExits.containsKey(facing)) {
+      updatedExits[facing] = targetId;
+      changed = true;
+    }
+    if (!updatedExits.containsKey('out')) {
+      updatedExits['out'] = targetId;
+      changed = true;
+    }
+
+    return changed ? room.copyWith(exits: updatedExits) : room;
+  }
+
+  /// Deterministically synthesizes a walkable [WorldRoom] for street/intersection
+  /// coordinate ([x], [y]), connecting adjacent street cells (`north`/`south`/
+  /// `east`/`west`) and any placed building whose entrance opens onto ([x], [y]).
+  ///
+  /// Adjacent building lots on the same block are never linked to each other.
+  WorldRoom? buildStreetRoom(
+    int x,
+    int y,
+    Iterable<WorldRoom> placedRooms,
+  ) {
+    if (!isWalkableStreetCell(x, y)) return null;
+    final info = describeCell(x, y);
+    final exits = <String, String>{};
+    final entrances = <String>[];
+
+    void linkCardinal(String dir, int nx, int ny) {
+      if (isWalkableStreetCell(nx, ny)) {
+        exits[dir] = streetRoomId(nx, ny);
+      }
+    }
+
+    linkCardinal('north', x, y - 1);
+    linkCardinal('south', x, y + 1);
+    linkCardinal('east', x + 1, y);
+    linkCardinal('west', x - 1, y);
+
+    final doorRooms = <({String dir, WorldRoom room})>[];
+    for (final room in placedRooms) {
+      final doorCoord = frontDoorStreetCoord(room);
+      if (doorCoord == null || doorCoord.x != x || doorCoord.y != y) continue;
+      final dx = room.cityX! - x;
+      final dy = room.cityY! - y;
+      final dir = dy == -1
+          ? 'north'
+          : dy == 1
+              ? 'south'
+              : dx == 1
+                  ? 'east'
+                  : 'west';
+      exits[dir] = room.id;
+      final shortLabel = (room.mapLabel ?? '').trim().isNotEmpty
+          ? room.mapLabel!.trim()
+          : room.title;
+      entrances.add('$shortLabel ($dir)');
+      doorRooms.add((dir: dir, room: room));
+    }
+
+    if (doorRooms.length == 1) {
+      exits.putIfAbsent('in', () => doorRooms.first.room.id);
+      exits.putIfAbsent('enter', () => doorRooms.first.room.id);
+    }
+
+    final address = addressSummary(x, y);
+    final String descBase;
+    switch (info.kind) {
+      case CityCellKind.intersection:
+        descBase =
+            'Open rain-slicked street intersection at $address. Sodium streetlights pool across painted crosswalks.';
+      case CityCellKind.verticalStreet:
+        descBase =
+            'The ${info.verticalSide} sidewalk along ${info.verticalStreet}. Across the dashed centerline lies the ${info.verticalSide == "west" ? "east" : "west"} side of the street.';
+      case CityCellKind.horizontalStreet:
+        descBase =
+            'The ${info.horizontalSide} sidewalk along ${info.horizontalStreet}. Across the dashed centerline lies the ${info.horizontalSide == "north" ? "south" : "north"} side of the street.';
+      case CityCellKind.blockLot:
+        descBase = '';
+    }
+
+    final description = entrances.isEmpty
+        ? '$descBase Empty block walls rise beside the curb. Use "map" to see the street grid.'
+        : '$descBase Building entrance${entrances.length > 1 ? "s" : ""}: ${entrances.join(', ')}.';
+
+    return WorldRoom(
+      id: streetRoomId(x, y),
+      sectorId: 'sector_7g',
+      title: address,
+      description: description,
+      exits: exits,
+      accessMode: 'public',
+    );
+  }
+
+  /// Builds all synthesized street & intersection rooms for the current grid.
+  Map<String, WorldRoom> buildStreetRooms(Iterable<WorldRoom> placedRooms) {
+    final placed = placedRooms.where((r) => r.isOnStreetGrid).toList();
+    final out = <String, WorldRoom>{};
+    for (var y = 0; y < gridHeight; y++) {
+      for (var x = 0; x < gridWidth; x++) {
+        final room = buildStreetRoom(x, y, placed);
+        if (room != null) {
+          out[room.id] = room;
+        }
+      }
+    }
+    return out;
   }
 
   /// Renders the city grid (or a scrollable sub-window of blocks) as fixed-width
@@ -457,199 +724,28 @@ class CityGridMap {
     return lines.join('\n');
   }
 
-  /// Seed Sector 7G city grid (4 × 3 blocks = 22 × 17 walkable cells) so the
-  /// player can inspect the 5×5 repeating street/block geometry right away.
+  /// Clean Sector 7G city street grid skeleton (4 × 3 blocks = 22 × 17 walkable
+  /// coordinates) with zero placeholder buildings. Real connected [WorldRoom]s
+  /// are overlaid via [withRoomPlacements].
   static CityGridMap createSector7GSeed() {
-    return CityGridMap(
+    return const CityGridMap(
       title: 'TERMINAL // SECTOR 7G CITY GRID',
       blockCols: 4,
       blockRows: 3,
-      verticalStreets: const [
+      verticalStreets: [
         'HARBOR AVE',
         'DOCK ST',
         'CANAL BLVD',
         'CHROME AVE',
         'PIER WAY',
       ],
-      horizontalStreets: const [
+      horizontalStreets: [
         'SEAWALL RD',
         'DOCKSIDE',
         'MARKET ST',
         'FOUNDRY RD',
       ],
-      occupants: [
-        // Block (0, 0) — West Dockside
-        CityLotOccupant(
-          x: lotCoord(0, 0),
-          y: lotCoord(0, 0),
-          name: 'Harbor Pawn',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(0, 2),
-          y: lotCoord(0, 0),
-          name: 'Noodle Stall 9',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(0, 0),
-          y: lotCoord(0, 2),
-          name: 'Dockside Apts',
-          roomId: 'room_apt_hallway',
-          category: 'residential',
-        ),
-        CityLotOccupant(
-          x: lotCoord(0, 1),
-          y: lotCoord(0, 2),
-          name: 'Rain-Slick Alley',
-          roomId: 'room_alley_7g_south',
-          category: 'alley',
-        ),
-        CityLotOccupant(
-          x: lotCoord(0, 2),
-          y: lotCoord(0, 2),
-          name: 'Neon Cube Hotel',
-          roomId: 'room_cube_lobby',
-          category: 'hotel',
-        ),
-
-        // Block (1, 0) — East Dock
-        CityLotOccupant(
-          x: lotCoord(1, 0),
-          y: lotCoord(0, 0),
-          name: 'East Dock Warehouse',
-          roomId: 'room_warehouse_7g_east',
-          category: 'warehouse',
-        ),
-        CityLotOccupant(
-          x: lotCoord(1, 2),
-          y: lotCoord(0, 1),
-          name: 'Razor Surplus',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(1, 1),
-          y: lotCoord(0, 2),
-          name: 'Sub-Net Relay',
-          category: 'infra',
-        ),
-
-        // Block (2, 0) — Canal Strip
-        CityLotOccupant(
-          x: lotCoord(2, 0),
-          y: lotCoord(0, 1),
-          name: 'Chrome Tattoo',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(2, 2),
-          y: lotCoord(0, 2),
-          name: 'Canal Bar',
-          category: 'business',
-        ),
-
-        // Block (3, 0) — Pier Edge
-        CityLotOccupant(
-          x: lotCoord(3, 1),
-          y: lotCoord(0, 0),
-          name: 'Drydock 4',
-          category: 'industrial',
-        ),
-
-        // Block (0, 1) — South of Dockside
-        CityLotOccupant(
-          x: lotCoord(0, 0),
-          y: lotCoord(1, 0),
-          name: 'Ripperdoc Clinic',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(0, 2),
-          y: lotCoord(1, 2),
-          name: 'Synth Laundry',
-          category: 'business',
-        ),
-
-        // Block (1, 1) — Central Market
-        CityLotOccupant(
-          x: lotCoord(1, 0),
-          y: lotCoord(1, 1),
-          name: 'Optic Repair',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(1, 1),
-          y: lotCoord(1, 1),
-          name: 'Market Plaza',
-          category: 'landmark',
-        ),
-        CityLotOccupant(
-          x: lotCoord(1, 2),
-          y: lotCoord(1, 2),
-          name: 'Kiosk 7G',
-          category: 'business',
-        ),
-
-        // Block (2, 1) — Chrome Row
-        CityLotOccupant(
-          x: lotCoord(2, 1),
-          y: lotCoord(1, 0),
-          name: 'Cyberdeck Shop',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(2, 0),
-          y: lotCoord(1, 2),
-          name: 'Static Records',
-          category: 'business',
-        ),
-
-        // Block (3, 1)
-        CityLotOccupant(
-          x: lotCoord(3, 0),
-          y: lotCoord(1, 1),
-          name: 'Cargo Depot',
-          category: 'industrial',
-        ),
-
-        // Block (0, 2) — Foundry Row
-        CityLotOccupant(
-          x: lotCoord(0, 1),
-          y: lotCoord(2, 1),
-          name: 'Auto Salvage',
-          category: 'business',
-        ),
-
-        // Block (1, 2)
-        CityLotOccupant(
-          x: lotCoord(1, 0),
-          y: lotCoord(2, 0),
-          name: 'Bail Bonds',
-          category: 'business',
-        ),
-        CityLotOccupant(
-          x: lotCoord(1, 2),
-          y: lotCoord(2, 2),
-          name: 'Late Night Diner',
-          category: 'business',
-        ),
-
-        // Block (2, 2)
-        CityLotOccupant(
-          x: lotCoord(2, 1),
-          y: lotCoord(2, 2),
-          name: 'Arcadia Arcade',
-          category: 'business',
-        ),
-
-        // Block (3, 2)
-        CityLotOccupant(
-          x: lotCoord(3, 2),
-          y: lotCoord(2, 0),
-          name: 'Transit Hub',
-          category: 'infra',
-        ),
-      ],
+      occupants: [],
     );
   }
 }

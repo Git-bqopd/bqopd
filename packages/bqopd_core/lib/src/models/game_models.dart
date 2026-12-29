@@ -646,6 +646,22 @@ class WorldRoom extends Equatable {
   /// Optional mapping of exit direction (e.g. `'east'`, `'apt201'`) -> `proto_door` object ID.
   final Map<String, String> exitDoors;
 
+  // Street Grid Map Placement (building entrance link only; neighboring lots stay independent)
+  /// Optional X coordinate on the sector's 5x5 repeating [CityGridMap].
+  final int? cityX;
+
+  /// Optional Y coordinate on the sector's 5x5 repeating [CityGridMap].
+  final int? cityY;
+
+  /// Optional direction the building's street entrance faces (`'north'`, `'south'`, `'east'`, `'west'`).
+  final String? streetFacing;
+
+  /// Optional short label used in the ASCII map legend (defaults to [title]).
+  final String? mapLabel;
+
+  /// True when this room is placed as a building entrance on the city street grid.
+  bool get isOnStreetGrid => cityX != null && cityY != null;
+
   const WorldRoom({
     required this.id,
     required this.sectorId,
@@ -663,6 +679,10 @@ class WorldRoom extends Equatable {
     this.ownerId,
     this.doorObjectId,
     this.exitDoors = const {},
+    this.cityX,
+    this.cityY,
+    this.streetFacing,
+    this.mapLabel,
   });
 
   WorldRoom copyWith({
@@ -682,6 +702,11 @@ class WorldRoom extends Equatable {
     String? ownerId,
     String? doorObjectId,
     Map<String, String>? exitDoors,
+    int? cityX,
+    int? cityY,
+    String? streetFacing,
+    String? mapLabel,
+    bool clearCityPlacement = false,
   }) {
     return WorldRoom(
       id: id ?? this.id,
@@ -700,6 +725,12 @@ class WorldRoom extends Equatable {
       ownerId: ownerId ?? this.ownerId,
       doorObjectId: doorObjectId ?? this.doorObjectId,
       exitDoors: exitDoors ?? this.exitDoors,
+      cityX: clearCityPlacement ? null : (cityX ?? this.cityX),
+      cityY: clearCityPlacement ? null : (cityY ?? this.cityY),
+      streetFacing: clearCityPlacement
+          ? null
+          : (streetFacing ?? this.streetFacing),
+      mapLabel: clearCityPlacement ? null : (mapLabel ?? this.mapLabel),
     );
   }
 
@@ -733,6 +764,10 @@ class WorldRoom extends Equatable {
       exitDoors: Map<String, String>.from(
         (map['exitDoors'] as Map?) ?? const {},
       ),
+      cityX: (map['cityX'] as num?)?.toInt(),
+      cityY: (map['cityY'] as num?)?.toInt(),
+      streetFacing: map['streetFacing']?.toString(),
+      mapLabel: map['mapLabel']?.toString(),
     );
   }
 
@@ -753,6 +788,11 @@ class WorldRoom extends Equatable {
     if (doorObjectId != null && doorObjectId!.isNotEmpty)
       'doorObjectId': doorObjectId,
     if (exitDoors.isNotEmpty) 'exitDoors': exitDoors,
+    if (cityX != null) 'cityX': cityX,
+    if (cityY != null) 'cityY': cityY,
+    if (streetFacing != null && streetFacing!.isNotEmpty)
+      'streetFacing': streetFacing,
+    if (mapLabel != null && mapLabel!.isNotEmpty) 'mapLabel': mapLabel,
   };
 
   @override
@@ -773,6 +813,10 @@ class WorldRoom extends Equatable {
     ownerId,
     doorObjectId,
     exitDoors,
+    cityX,
+    cityY,
+    streetFacing,
+    mapLabel,
   ];
 }
 

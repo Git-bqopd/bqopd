@@ -157,4 +157,10 @@ abstract class IGameService {
   /// Streams live room definitions from `terminal_world/live/rooms/{roomId}`
   /// (cubes, apartments, Clone Vats, and GM-created live rooms).
   Stream<Map<String, WorldRoom>> watchLiveRooms() => Stream.value(const {});
+
+  /// Creates or updates a live room definition at `terminal_world/live/rooms/{roomId}`.
+  Future<void> upsertLiveRoom(WorldRoom room) async {}
+
+  /// Deletes a live room definition at `terminal_world/live/rooms/{roomId}`.
+  Future<void> deleteLiveRoom(String roomId) async {}
 }

@@ -50,7 +50,12 @@ class WebGameService implements IGameService {
     }
   }
 
-  static Future<void> _persistCanonicalState(WorldStateSnapshot next) async {
+  static Future<void> _persistCanonicalState(
+    WorldStateSnapshot next, {
+    bool merge = true,
+    bool rethrowErrors = false,
+  }) async {
+    final prev = _canonicalState;
     _canonicalState = next;
     if (!_worldController.isClosed) {
       _worldController.add(_canonicalState);
@@ -59,9 +64,16 @@ class WebGameService implements IGameService {
       await fsSetDoc(
         _canonicalWorldDocPath,
         jsonEncode(next.toMap()),
-        true,
+        merge,
       );
     } catch (e) {
+      if (rethrowErrors) {
+        _canonicalState = prev;
+        if (!_worldController.isClosed) {
+          _worldController.add(_canonicalState);
+        }
+        rethrow;
+      }
       // Allow local/guest interaction to proceed smoothly even if Firestore rules block writes
       print('[WebGameService persist info] $e');
     }
@@ -377,14 +389,22 @@ class WebGameService implements IGameService {
   @override
   Future<void> saveCanonicalWorld(WorldStateSnapshot snapshot) async {
     _ensureCanonicalSync();
-    await _persistCanonicalState(snapshot);
+    await _persistCanonicalState(
+      snapshot,
+      merge: false,
+      rethrowErrors: true,
+    );
   }
 
   @override
   Future<WorldStateSnapshot> resetCanonicalWorldToSeed() async {
     _ensureCanonicalSync();
     final seed = TerminalWorldEngine.seedSector7G();
-    await _persistCanonicalState(seed);
+    await _persistCanonicalState(
+      seed,
+      merge: false,
+      rethrowErrors: true,
+    );
     return seed;
   }
 
@@ -879,6 +899,22 @@ class WebGameService implements IGameService {
     };
 
     return controller.stream;
+  }
+
+  @override
+  Future<void> upsertLiveRoom(WorldRoom room) async {
+    if (room.id.isEmpty) return;
+    await fsSetDoc(
+      '$_liveRoomsPath/${room.id}',
+      jsonEncode(room.toMap()),
+      true,
+    );
+  }
+
+  @override
+  Future<void> deleteLiveRoom(String roomId) async {
+    if (roomId.isEmpty) return;
+    await fsDeleteDoc('$_liveRoomsPath/$roomId');
   }
 
   /// Disposes static listener if ever needed during teardown.

@@ -40,15 +40,17 @@ class TerminalAdminColumnPanel extends StatefulComponent {
 class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
   late final IGameService _gameService;
   StreamSubscription<WorldStateSnapshot>? _worldSub;
+  StreamSubscription<Map<String, WorldRoom>>? _liveRoomsSub;
 
   WorldStateSnapshot _worldState = TerminalWorldEngine.seedSector7G();
+  Map<String, WorldRoom> _liveRooms = const {};
   _AdminTab _activeTab = _AdminTab.characterbook;
   bool _previewCharacterbook = true;
   late CharacterbookDraft _characterbookDraft;
-  bool _confirmResetSeed = false;
   bool _editingWeekId = false;
   String _weekDraft = '2026-W44';
   String? _statusToast;
+  bool _statusIsError = false;
 
   @override
   void initState() {
@@ -68,6 +70,13 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
             if (!_editingWeekId) {
               _weekDraft = snap.currentWeekId;
             }
+          });
+        }
+      });
+      _liveRoomsSub = _gameService.watchLiveRooms().listen((rooms) {
+        if (mounted) {
+          setState(() {
+            _liveRooms = rooms;
           });
         }
       });
@@ -120,31 +129,102 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
   @override
   void dispose() {
     _worldSub?.cancel();
+    _liveRoomsSub?.cancel();
     super.dispose();
   }
 
-  Future<void> _commitWorld(WorldStateSnapshot next, String summary) async {
+  Future<void> _upsertLiveRoom(WorldRoom room, String summary) async {
+    final prev = _liveRooms;
     setState(() {
-      _worldState = next;
-      _statusToast = '✓ $summary (Tick #${next.tick})';
+      _liveRooms = {..._liveRooms, room.id: room};
+      _statusIsError = false;
+      _statusToast = 'Saving $summary...';
     });
-    await _gameService.saveCanonicalWorld(next);
-  }
-
-  Future<void> _resetToSeed() async {
-    final seeded = await _gameService.resetCanonicalWorldToSeed();
-    if (mounted) {
-      final refreshedDraft = _buildDefaultDraft(seeded);
-      setState(() {
-        _worldState = seeded;
-        _characterbookDraft = refreshedDraft;
-        _confirmResetSeed = false;
-        _statusToast = '✓ Reset canonical world to Sector 7G baseline seed.';
-      });
-      if (_previewCharacterbook) {
-        UnsavedFanzineRegistry.setActiveTerminalCharacterbook(refreshedDraft);
+    try {
+      await _gameService.upsertLiveRoom(room);
+      if (mounted) {
+        setState(() {
+          _statusIsError = false;
+          _statusToast = '✓ $summary (live)';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _liveRooms = prev;
+          _statusIsError = true;
+          _statusToast = '✕ Save failed (not written to Firestore): $e';
+        });
       }
     }
+  }
+
+  Future<void> _deleteLiveRoom(String roomId, String title) async {
+    final prev = _liveRooms;
+    final next = Map<String, WorldRoom>.from(_liveRooms)..remove(roomId);
+    setState(() {
+      _liveRooms = next;
+      _statusIsError = false;
+      _statusToast = 'Deleting "$title"...';
+    });
+    try {
+      await _gameService.deleteLiveRoom(roomId);
+      if (mounted) {
+        setState(() {
+          _statusIsError = false;
+          _statusToast = '✓ Deleted live room "$title"';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _liveRooms = prev;
+          _statusIsError = true;
+          _statusToast = '✕ Delete failed: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _commitWorld(WorldStateSnapshot next, String summary) async {
+    final prev = _worldState;
+    setState(() {
+      _worldState = next;
+      _statusIsError = false;
+      _statusToast = 'Saving $summary...';
+    });
+    try {
+      await _gameService.saveCanonicalWorld(next);
+      if (mounted) {
+        setState(() {
+          _statusIsError = false;
+          _statusToast = '✓ $summary (Tick #${next.tick})';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _worldState = prev;
+          _statusIsError = true;
+          _statusToast = '✕ Save failed (not written to Firestore): $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _syncSeedRooms() async {
+    final result = TerminalAdminEngine.mergeMissingSeedRooms(_worldState);
+    if (result.addedRooms == 0 && result.addedExits == 0) {
+      setState(() {
+        _statusIsError = false;
+        _statusToast = '✓ Already up to date with Sector 7G seed rooms.';
+      });
+      return;
+    }
+    await _commitWorld(
+      result.state,
+      'Synced seed (+${result.addedRooms} rooms, +${result.addedExits} exits)',
+    );
   }
 
   @override
@@ -159,6 +239,11 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
       0,
       (sum, r) => sum + r.objects.length,
     );
+
+    final mergedRoomCount = {
+      ..._worldState.rooms,
+      ..._liveRooms,
+    }.length;
 
     return div(
       attributes: const {
@@ -215,31 +300,18 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
                       },
                       [Component.text('publisher ↗')],
                     ),
-                    if (_confirmResetSeed)
-                      button(
-                        attributes: const {
-                          'type': 'button',
-                          'style':
-                              'padding: 4px 8px; font-size: 10px; font-weight: bold; background: #dc2626; '
-                              'color: white; border: none; border-radius: 4px; cursor: pointer;',
-                        },
-                        events: {'click': (e) => _resetToSeed()},
-                        [Component.text('confirm reset')],
-                      )
-                    else
-                      button(
-                        attributes: const {
-                          'type': 'button',
-                          'style':
-                              'padding: 4px 8px; font-size: 10px; font-weight: bold; background: #1e293b; '
-                              'color: #fca5a5; border: 1px solid #7f1d1d; border-radius: 4px; cursor: pointer;',
-                        },
-                        events: {
-                          'click': (e) =>
-                              setState(() => _confirmResetSeed = true),
-                        },
-                        [Component.text('reset seed')],
-                      ),
+                    button(
+                      attributes: const {
+                        'type': 'button',
+                        'title':
+                            'Add missing seeded rooms and default exits without overwriting custom edits',
+                        'style':
+                            'padding: 4px 8px; font-size: 10px; font-weight: bold; background: #1e293b; '
+                            'color: #00FF41; border: 1px solid #005522; border-radius: 4px; cursor: pointer;',
+                      },
+                      events: {'click': (e) => _syncSeedRooms()},
+                      [Component.text('sync seed')],
+                    ),
                   ],
                 ),
               ],
@@ -366,18 +438,21 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
 
         if (_statusToast != null)
           div(
-            attributes: const {
+            attributes: {
               'style':
-                  'background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; border-radius: 6px; '
-                  'padding: 6px 10px; font-size: 11px; font-weight: bold; display: flex; justify-content: space-between; align-items: center;',
+                  'background: ${_statusIsError ? "#fef2f2" : "#ecfdf5"}; '
+                  'color: ${_statusIsError ? "#991b1b" : "#065f46"}; '
+                  'border: 1px solid ${_statusIsError ? "#fecaca" : "#a7f3d0"}; '
+                  'border-radius: 6px; padding: 6px 10px; font-size: 11px; font-weight: bold; '
+                  'display: flex; justify-content: space-between; align-items: center;',
             },
             [
               span([Component.text(_statusToast!)]),
               button(
-                attributes: const {
+                attributes: {
                   'type': 'button',
                   'style':
-                      'border: none; background: transparent; color: #065f46; cursor: pointer; font-weight: bold;',
+                      'border: none; background: transparent; color: ${_statusIsError ? "#991b1b" : "#065f46"}; cursor: pointer; font-weight: bold;',
                 },
                 events: {'click': (e) => setState(() => _statusToast = null)},
                 [Component.text('×')],
@@ -400,7 +475,7 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
             ),
             _buildNavTab(_AdminTab.players, 'players ($playerCount)'),
             _buildNavTab(_AdminTab.npcs, 'npcs ($npcCount)'),
-            _buildNavTab(_AdminTab.rooms, 'rooms (${_worldState.rooms.length})'),
+            _buildNavTab(_AdminTab.rooms, 'rooms ($mergedRoomCount)'),
             _buildNavTab(_AdminTab.props, 'props ($propCount)'),
             _buildNavTab(
               _AdminTab.encounters,
@@ -434,7 +509,10 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
             ),
           _AdminTab.rooms => TerminalAdminRoomsView(
               worldState: _worldState,
+              liveRooms: _liveRooms,
               onCommitWorld: _commitWorld,
+              onUpsertLiveRoom: _upsertLiveRoom,
+              onDeleteLiveRoom: _deleteLiveRoom,
             ),
           _AdminTab.props => TerminalAdminPropsView(
               worldState: _worldState,
