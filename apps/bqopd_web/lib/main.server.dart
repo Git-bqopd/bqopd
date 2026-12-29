@@ -32,10 +32,10 @@ void main() {
       link(href: 'apple-touch-icon.png', rel: 'apple-touch-icon', attributes: {'sizes': '180x180'}),
       link(href: 'styles.css', rel: 'stylesheet'),
       link(href: 'https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200', rel: 'stylesheet'),
-      // Google Fonts Preconnect and Stylesheet for Anton and Arimo
+      // Google Fonts Preconnect and Stylesheet for Anton, Arimo, and JetBrains Mono
       link(href: 'https://fonts.googleapis.com', rel: 'preconnect'),
       link(href: 'https://fonts.gstatic.com', rel: 'preconnect', attributes: {'crossorigin': ''}),
-      link(href: 'https://fonts.googleapis.com/css2?family=Anton&family=Arimo:ital,wght@0,400..700;1,400..700&display=swap', rel: 'stylesheet'),
+      link(href: 'https://fonts.googleapis.com/css2?family=Anton&family=Arimo:ital,wght@0,400..700;1,400..700&family=JetBrains+Mono:ital,wght@0,400..700;1,400..700&display=swap', rel: 'stylesheet'),
       // Force Google Autocomplete dropdown layer on top of premium manila modals
       RawText('''
         <style>

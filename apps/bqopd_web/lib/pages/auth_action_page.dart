@@ -1,9 +1,7 @@
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr/dom.dart';
-import 'package:jaspr_router/jaspr_router.dart';
 import '../components/legal_footer_links.dart';
 import '../utils/server_response.dart';
-import '../utils/web_firebase_interop.dart';
 import '../utils/web_utils.dart';
 
 enum _AuthActionStatus {

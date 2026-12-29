@@ -203,6 +203,16 @@ class StubGameService implements IGameService {
     TerminalPlayerSession session,
   ) async {}
   @override
+  Stream<List<TerminalPlayerSession>> watchTerminalPlayerSessions() =>
+      Stream.value(const []);
+  @override
+  Future<void> updatePlayerTag(String uid, String tag) async {}
+  @override
+  Future<void> updatePlayerActivityHours(
+    String uid,
+    List<int> seenHoursUtc,
+  ) async {}
+  @override
   Future<void> publishRoomChatEvent(RoomChatEvent event) async {}
   @override
   Future<void> heartbeatRoomPresence(RoomPresence presence) async {}

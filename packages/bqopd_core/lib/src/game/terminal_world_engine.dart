@@ -5,6 +5,7 @@ import '../config/kenney_2d_tile_data_uris.dart';
 import '../layout/fanzine_blueprint_engine.dart';
 import '../models/game_models.dart';
 import '../models/publisher_models.dart';
+import 'city_grid_map.dart';
 
 /// Deterministic result returned by every operation on [TerminalWorldEngine].
 ///
@@ -1240,15 +1241,29 @@ class TerminalWorldEngine {
           ],
         );
 
+      case 'map':
+        return TerminalEngineResult(
+          state: state,
+          outputLines: [CityGridMap.createSector7GSeed().renderAscii()],
+        );
+
       case 'help':
       case '?':
+        if (rest.trim().toLowerCase() == 'map') {
+          return TerminalEngineResult(
+            state: state,
+            outputLines: [CityGridMap.createSector7GSeed().renderAscii()],
+          );
+        }
         return TerminalEngineResult(
           state: state,
           outputLines: const [
             'TERMINAL // CONSOLE COMMAND REFERENCE:',
             '  say <msg> ("<msg>)    - Speak live to everyone in the room',
             '  emote <msg> (:<msg>)  - Perform an action emote for the room',
-            '  who                   - List players currently online in this room',
+            '  who [day|week|tags]   - Activity timeline (default: day) or @tags',
+            '  @tag <text>           - Set your public tag shown in "who tags"',
+            '  map (help map)        - View the Sector 7G 5x5 city grid & legend',
             '  look (l)              - Inspect current room, exits, props & people',
             '  go <exit> (n/s/e/w)   - Move through an exit (south, north, out, in)',
             '  examine <target> (x)  - Inspect a prop (crate, boombox, locker) or actor',
@@ -1344,7 +1359,9 @@ class TerminalWorldEngine {
       case 'who':
       case 'users':
       case 'players':
-        return (verb: 'who', arg: '');
+        return (verb: 'who', arg: rest.toLowerCase());
+      case '@tag':
+        return (verb: '@tag', arg: rest);
       case 'x':
       case 'examine':
       case 'inspect':
@@ -1400,9 +1417,11 @@ class TerminalWorldEngine {
           return (verb: 'checkout_cube', arg: '');
         }
         return (verb: first, arg: rest);
+      case 'map':
+        return (verb: 'map', arg: rest.toLowerCase());
       case 'help':
       case '?':
-        return (verb: 'help', arg: '');
+        return (verb: 'help', arg: rest.toLowerCase());
       default:
         return (verb: first, arg: rest);
     }

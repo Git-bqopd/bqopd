@@ -1254,28 +1254,48 @@ class RoomPresence extends Equatable {
   List<Object?> get props => [uid, handle, roomId, lastSeenMs];
 }
 
-/// Lightweight per-user console location & handle stored at
-/// `terminal_world/live/entities/{uid}`.
+/// Lightweight per-user console location, handle, `@tag`, and recent activity
+/// hours stored at `terminal_world/live/entities/{uid}`.
 class TerminalPlayerSession extends Equatable {
   final String uid;
   final String handle;
   final String currentRoomId;
   final int updatedAtMs;
 
+  /// Optional custom status line set via `@tag <text>` and shown in `who tags`.
+  final String tag;
+
+  /// Deduplicated UTC epoch hours (`ms ~/ 3600000`) when this player was online,
+  /// capped to the most recent 168 hours (7 days) for `who day` / `who week`.
+  final List<int> seenHoursUtc;
+
   const TerminalPlayerSession({
     required this.uid,
     required this.handle,
     required this.currentRoomId,
     required this.updatedAtMs,
+    this.tag = '',
+    this.seenHoursUtc = const [],
   });
 
   factory TerminalPlayerSession.fromMap(String docId, Map<String, dynamic> map) {
+    final rawHours = map['seenHoursUtc'];
+    final parsedHours = <int>[];
+    if (rawHours is List) {
+      for (final item in rawHours) {
+        if (item is num) {
+          parsedHours.add(item.toInt());
+        }
+      }
+    }
     return TerminalPlayerSession(
       uid: map['uid']?.toString() ?? docId,
       handle: map['handle']?.toString() ?? 'unknown',
       currentRoomId:
           map['currentRoomId']?.toString() ?? 'room_warehouse_7g_east',
       updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
+      tag: map['tag']?.toString() ?? '',
+      seenHoursUtc: parsedHours,
     );
   }
 
@@ -1284,10 +1304,19 @@ class TerminalPlayerSession extends Equatable {
     'handle': handle,
     'currentRoomId': currentRoomId,
     'updatedAtMs': updatedAtMs,
+    if (tag.isNotEmpty) 'tag': tag,
+    if (seenHoursUtc.isNotEmpty) 'seenHoursUtc': seenHoursUtc,
   };
 
   @override
-  List<Object?> get props => [uid, handle, currentRoomId, updatedAtMs];
+  List<Object?> get props => [
+    uid,
+    handle,
+    currentRoomId,
+    updatedAtMs,
+    tag,
+    seenHoursUtc,
+  ];
 }
 
 /// Complete deterministic snapshot of the single canonical `terminal` world.

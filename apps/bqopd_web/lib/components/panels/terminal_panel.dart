@@ -121,13 +121,18 @@ class _TerminalSingleWorldWorkstationState
   StreamSubscription<Map<String, WorldRoom>>? _liveRoomsSub;
   Map<String, WorldRoom> _liveRooms = const {};
 
+  // `who day` / `who week` / `who tags` session stream & hour tracking
+  StreamSubscription<List<TerminalPlayerSession>>? _playerSessionsSub;
+  List<TerminalPlayerSession> _allPlayerSessions = const [];
+  int? _lastRecordedActivityHour;
+
   // World Expansion Step 6: abandon-to-NPC cleanup on tab close / dispose
   void Function()? _disposePageHideListener;
   bool _guestAbandonSent = false;
 
   final List<String> _consoleLogs = [
     'TERMINAL // SINGLE CANONICAL WORLD [SECTOR 7G]',
-    'Type "help" for commands · "hi to speak · :waves to emote · who to list players.',
+    'Type "help" for commands · "hi to speak · :waves to emote · who [day|week|tags] · @tag <text>.',
   ];
 
   @override
@@ -169,6 +174,7 @@ class _TerminalSingleWorldWorkstationState
     _entityStatsSub?.cancel();
     _liveNpcsSub?.cancel();
     _liveRoomsSub?.cancel();
+    _playerSessionsSub?.cancel();
     _disposePageHideListener?.call();
     _disposePageHideListener = null;
     _triggerAbandonGuestClone();
@@ -537,6 +543,7 @@ class _TerminalSingleWorldWorkstationState
       _isTerminalGm = false;
       _checkedGmUid = null;
     }
+    _ensurePlayerSessionsSubscribed();
     final isPrivateRoom =
         targetRoomId.startsWith('cube_') || targetRoomId.startsWith('vat_');
     _subscribeToLiveRoom(
@@ -632,17 +639,78 @@ class _TerminalSingleWorldWorkstationState
     }
   }
 
+  void _ensurePlayerSessionsSubscribed() {
+    if (_playerSessionsSub != null) return;
+    _playerSessionsSub =
+        _gameService.watchTerminalPlayerSessions().listen((sessions) {
+      if (!mounted) return;
+      setState(() {
+        _allPlayerSessions = sessions;
+      });
+    });
+  }
+
+  List<TerminalPlayerSession> _mergedWhoSessions() {
+    final byUid = <String, TerminalPlayerSession>{
+      for (final s in _allPlayerSessions) s.uid: s,
+    };
+    final currentHour = WhoFormatter.epochHourUtc(DateTime.now());
+    for (final p in _activeOnlinePlayers()) {
+      final existing = byUid[p.uid];
+      if (existing == null) {
+        byUid[p.uid] = TerminalPlayerSession(
+          uid: p.uid,
+          handle: p.handle,
+          currentRoomId: p.roomId,
+          updatedAtMs: p.lastSeenMs,
+          seenHoursUtc: [currentHour],
+        );
+      } else if (!existing.seenHoursUtc.contains(currentHour)) {
+        byUid[p.uid] = TerminalPlayerSession(
+          uid: existing.uid,
+          handle: existing.handle,
+          currentRoomId: existing.currentRoomId,
+          updatedAtMs: existing.updatedAtMs,
+          tag: existing.tag,
+          seenHoursUtc: WhoFormatter.mergeActivityHour(
+            existing.seenHoursUtc,
+            currentHour,
+          ),
+        );
+      }
+    }
+    return byUid.values.toList();
+  }
+
   Future<void> _sendPresenceHeartbeat(String roomId, String uid) async {
     try {
       final handle = await _ensurePlayerHandle(uid);
+      final now = DateTime.now();
       await _gameService.heartbeatRoomPresence(
         RoomPresence(
           uid: uid,
           handle: handle,
           roomId: roomId,
-          lastSeenMs: DateTime.now().millisecondsSinceEpoch,
+          lastSeenMs: now.millisecondsSinceEpoch,
         ),
       );
+
+      final hourUtc = WhoFormatter.epochHourUtc(now);
+      if (_lastRecordedActivityHour != hourUtc) {
+        TerminalPlayerSession? existing;
+        for (final s in _allPlayerSessions) {
+          if (s.uid == uid) {
+            existing = s;
+            break;
+          }
+        }
+        final nextHours = WhoFormatter.mergeActivityHour(
+          existing?.seenHoursUtc ?? const [],
+          hourUtc,
+        );
+        await _gameService.updatePlayerActivityHours(uid, nextHours);
+        _lastRecordedActivityHour = hourUtc;
+      }
     } catch (_) {
       // Ignore transient offline/App Check hiccups during background heartbeat
     }
@@ -1591,22 +1659,101 @@ class _TerminalSingleWorldWorkstationState
         return;
       }
 
-      // 2. Live room `who`
+      // 2. Live `who` (`who day` default, `who week` / `who week 28`, `who tags`)
       if (parsed.verb == 'who') {
-        final online = _activeOnlinePlayers();
-        final lines = online.isEmpty
-            ? <String>['Nobody else is currently registered in this room.']
-            : <String>[
-                'ONLINE IN ${room?.title ?? _currentRoomId} (${online.length}):',
-                ...online.map(
-                  (p) => p.uid == _resolveActorId()
-                      ? '  • ${p.handle} (you)'
-                      : '  • ${p.handle}',
-                ),
-              ];
+        _ensurePlayerSessionsSubscribed();
+        final rendered = WhoFormatter.format(
+          _mergedWhoSessions(),
+          rawArg: parsed.arg,
+          viewerUid: _resolveActorId(),
+        );
         if (mounted) {
           setState(() {
-            _appendLogs(['> $cmd', ...lines]);
+            _appendLogs(['> $cmd', rendered]);
+            _isBusy = false;
+          });
+        }
+        return;
+      }
+
+      // 2A. Player `@tag` verb (`@tag <text>`, `@tag clear`, `@tag`)
+      if (parsed.verb == '@tag') {
+        if (!isSignedIn) {
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                '> $cmd',
+                'Sign in to set your public @tag for "who tags".',
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+        final rawTag = parsed.arg.trim();
+        TerminalPlayerSession? existing;
+        for (final s in _allPlayerSessions) {
+          if (s.uid == uid) {
+            existing = s;
+            break;
+          }
+        }
+        if (rawTag.isEmpty) {
+          final current = existing?.tag.trim() ?? '';
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                '> $cmd',
+                current.isEmpty
+                    ? 'You have no @tag set. Usage: @tag <text> (or @tag clear)'
+                    : 'Current @tag: $current',
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+        final nextTag = rawTag.toLowerCase() == 'clear'
+            ? ''
+            : (rawTag.length > 120 ? rawTag.substring(0, 120) : rawTag);
+        await _ensurePlayerHandle(uid);
+        await _gameService.updatePlayerTag(uid, nextTag);
+        if (mounted) {
+          setState(() {
+            final updated = List<TerminalPlayerSession>.from(_allPlayerSessions);
+            final idx = updated.indexWhere((s) => s.uid == uid);
+            if (idx >= 0) {
+              final s = updated[idx];
+              updated[idx] = TerminalPlayerSession(
+                uid: s.uid,
+                handle: s.handle,
+                currentRoomId: s.currentRoomId,
+                updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+                tag: nextTag,
+                seenHoursUtc: s.seenHoursUtc,
+              );
+              _allPlayerSessions = updated;
+            }
+            _appendLogs([
+              '> $cmd',
+              nextTag.isEmpty
+                  ? 'Your @tag has been cleared.'
+                  : '@tag set to: $nextTag',
+            ]);
+            _isBusy = false;
+          });
+        }
+        return;
+      }
+
+      // 2B. Live ASCII City Grid Map (`map` or `help map`)
+      if (parsed.verb == 'map' ||
+          (parsed.verb == 'help' && parsed.arg == 'map')) {
+        final cityMap = CityGridMap.createSector7GSeed();
+        final rendered = cityMap.renderAscii();
+        if (mounted) {
+          setState(() {
+            _appendLogs(['> $cmd', rendered]);
             _isBusy = false;
           });
         }
@@ -2099,7 +2246,7 @@ class _TerminalSingleWorldWorkstationState
             classes: 'terminal-canonical-panel terminal-fullscreen-console',
             attributes: {
               'style':
-                  'position:fixed;left:0;right:0;$overlayBounds z-index:9999;display:flex;flex-direction:column;gap:6px;padding:6px 6px env(safe-area-inset-bottom,0px);background:#03060c;color:#00FF41;font-family:"Courier New",Courier,monospace;box-sizing:border-box;overflow:hidden;',
+                  'position:fixed;left:0;right:0;$overlayBounds z-index:9999;display:flex;flex-direction:column;gap:6px;padding:6px 6px env(safe-area-inset-bottom,0px);background:#03060c;color:#00FF41;font-family:"JetBrains Mono","Courier New",Courier,monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;box-sizing:border-box;overflow:hidden;',
             },
             [
               _buildSubnetConsoleView(
@@ -2116,7 +2263,7 @@ class _TerminalSingleWorldWorkstationState
       classes: 'terminal-canonical-panel',
       attributes: {
         'style':
-            'display:flex;flex-direction:column;gap:${component.isCompactDrawer ? "10px" : "12px"};padding:${component.isCompactDrawer ? "12px" : "16px"};background:#080c14;color:#00FF41;border:1px solid #005522;border-radius:8px;font-family:"Courier New",Courier,monospace;width:100%;box-sizing:border-box;',
+            'display:flex;flex-direction:column;gap:${component.isCompactDrawer ? "10px" : "12px"};padding:${component.isCompactDrawer ? "12px" : "16px"};background:#080c14;color:#00FF41;border:1px solid #005522;border-radius:8px;font-family:"JetBrains Mono","Courier New",Courier,monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;width:100%;box-sizing:border-box;',
       },
       [
         // 1. Top Canonical World Bar + Sign-In / Persona Credits Badge
@@ -2965,6 +3112,7 @@ class _TerminalSingleWorldWorkstationState
     final macroCmds = <String>[
       'look',
       'who',
+      'map',
       'inventory',
       'status',
       'examine crate',
@@ -3058,7 +3206,7 @@ class _TerminalSingleWorldWorkstationState
               attributes: const {
                 'aria-live': 'polite',
                 'style':
-                    'display:none;margin:0 0 4px 0;padding:4px 8px;background:rgba(2,6,14,0.94);border:1px solid rgba(0,255,65,0.35);border-radius:4px;font-family:"Courier New",Courier,monospace;font-size:11px;font-weight:bold;letter-spacing:0.6px;white-space:pre;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;',
+                    'display:none;margin:0 0 4px 0;padding:4px 8px;background:rgba(2,6,14,0.94);border:1px solid rgba(0,255,65,0.35);border-radius:4px;font-family:"JetBrains Mono","Courier New",Courier,monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;font-size:11px;font-weight:bold;letter-spacing:0.6px;white-space:pre;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;',
               },
               const [],
             ),
@@ -3075,13 +3223,22 @@ class _TerminalSingleWorldWorkstationState
               },
               [
                 for (final line in _consoleLogs)
-                  div(
-                    [Component.text(line)],
-                    attributes: {
-                      'style':
-                          'color:${_logColor(line)};white-space:pre-wrap;word-break:break-word;',
-                    },
-                  ),
+                  if (line.contains('\n'))
+                    pre(
+                      [Component.text(line)],
+                      classes: 'terminal-ascii-block',
+                      attributes: {
+                        'style': 'color:${_logColor(line)};',
+                      },
+                    )
+                  else
+                    div(
+                      [Component.text(line)],
+                      attributes: {
+                        'style':
+                            'color:${_logColor(line)};white-space:pre-wrap;word-break:break-word;',
+                      },
+                    ),
               ],
             ),
             if (isFullscreen)
@@ -3184,7 +3341,7 @@ class _TerminalSingleWorldWorkstationState
                     : 'Sign in to chat/move (look, who, help)...',
                 'value': _consoleInput,
                 'style':
-                    'flex:1;min-width:0;height:${isFullscreen ? "44px" : "34px"};margin:0;padding:0 11px;box-sizing:border-box;background:#03060c;border:1px solid #00FF41;color:#00FF41;font-family:monospace;font-size:${(isFullscreen || component.isCompactDrawer) ? "16px" : "12px"};line-height:1;border-radius:5px;outline:none;-webkit-appearance:none;appearance:none;',
+                    'flex:1;min-width:0;height:${isFullscreen ? "44px" : "34px"};margin:0;padding:0 11px;box-sizing:border-box;background:#03060c;border:1px solid #00FF41;color:#00FF41;font-family:"JetBrains Mono","Courier New",Courier,monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;font-size:${(isFullscreen || component.isCompactDrawer) ? "16px" : "12px"};line-height:1;border-radius:5px;outline:none;-webkit-appearance:none;appearance:none;',
               },
               events: {
                 'input': (e) {
@@ -3199,7 +3356,7 @@ class _TerminalSingleWorldWorkstationState
               attributes: {
                 'type': 'submit',
                 'style':
-                    'height:${isFullscreen ? "44px" : "34px"};margin:0;padding:0 ${isFullscreen ? "14px" : "12px"};box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#00FF41;color:#050811;border:1px solid #00FF41;border-radius:5px;font-family:monospace;font-size:12px;font-weight:bold;line-height:1;cursor:pointer;flex-shrink:0;',
+                    'height:${isFullscreen ? "44px" : "34px"};margin:0;padding:0 ${isFullscreen ? "14px" : "12px"};box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#00FF41;color:#050811;border:1px solid #00FF41;border-radius:5px;font-family:"JetBrains Mono","Courier New",Courier,monospace;font-size:12px;font-weight:bold;line-height:1;cursor:pointer;flex-shrink:0;',
                 if (_isBusy) 'disabled': 'true',
               },
             ),

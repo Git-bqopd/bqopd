@@ -220,6 +220,19 @@ class GameService implements IGameService {
   ) async {}
 
   @override
+  Stream<List<TerminalPlayerSession>> watchTerminalPlayerSessions() =>
+      Stream.value(const []);
+
+  @override
+  Future<void> updatePlayerTag(String uid, String tag) async {}
+
+  @override
+  Future<void> updatePlayerActivityHours(
+    String uid,
+    List<int> seenHoursUtc,
+  ) async {}
+
+  @override
   Future<void> publishRoomChatEvent(RoomChatEvent event) async {}
 
   @override

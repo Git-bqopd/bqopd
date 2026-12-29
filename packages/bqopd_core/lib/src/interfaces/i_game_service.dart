@@ -98,6 +98,19 @@ abstract class IGameService {
     TerminalPlayerSession session,
   ) async {}
 
+  /// Streams all known player session records for `who day`, `who week`, and `who tags`.
+  Stream<List<TerminalPlayerSession>> watchTerminalPlayerSessions() =>
+      Stream.value(const []);
+
+  /// Updates only the player's `@tag` field on `terminal_world/live/entities/{uid}`.
+  Future<void> updatePlayerTag(String uid, String tag) async {}
+
+  /// Updates only the player's rolling `seenHoursUtc` list on `terminal_world/live/entities/{uid}`.
+  Future<void> updatePlayerActivityHours(
+    String uid,
+    List<int> seenHoursUtc,
+  ) async {}
+
   /// Appends a live room event (`say`, `emote`, `arrive`, `leave`) to [RoomChatEvent.roomId].
   Future<void> publishRoomChatEvent(RoomChatEvent event) async {}
 

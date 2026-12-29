@@ -28,6 +28,8 @@ export 'src/models/publisher_models.dart';
 
 // Game & Single-World Engine
 export 'src/game/moo_object_system.dart';
+export 'src/game/city_grid_map.dart';
+export 'src/game/who_formatter.dart';
 export 'src/game/terminal_world_engine.dart';
 export 'src/game/terminal_admin_engine.dart';
 export 'src/game/characterbook_builder.dart';

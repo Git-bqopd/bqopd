@@ -709,11 +709,17 @@ match /artifacts/{appId}/public/data/terminal_world/live/entities/{uid} {
                    request.resource.data.currentRoomId.size() > 0 &&
                    request.resource.data.currentRoomId.size() <= 80 &&
                    request.resource.data.get('updatedAtMs', 0) is int &&
+                   (!('tag' in request.resource.data) ||
+                     (request.resource.data.tag is string &&
+                      request.resource.data.tag.size() <= 120)) &&
+                   (!('seenHoursUtc' in request.resource.data) ||
+                     (request.resource.data.seenHoursUtc is list &&
+                      request.resource.data.seenHoursUtc.size() <= 168)) &&
                    !request.resource.data.keys().hasAny(['credits', 'hp', 'maxHp', 'inventory']);
   allow update: if isSignedIn() &&
                    request.auth.uid == uid &&
                    request.resource.data.diff(resource.data).affectedKeys()
-                     .hasOnly(['uid', 'handle', 'currentRoomId', 'updatedAtMs']) &&
+                     .hasOnly(['uid', 'handle', 'currentRoomId', 'updatedAtMs', 'tag', 'seenHoursUtc']) &&
                    request.resource.data.get('uid', '') == uid &&
                    request.resource.data.get('handle', '') is string &&
                    request.resource.data.handle.size() > 0 &&
@@ -721,7 +727,13 @@ match /artifacts/{appId}/public/data/terminal_world/live/entities/{uid} {
                    request.resource.data.get('currentRoomId', '') is string &&
                    request.resource.data.currentRoomId.size() > 0 &&
                    request.resource.data.currentRoomId.size() <= 80 &&
-                   request.resource.data.get('updatedAtMs', 0) is int;
+                   request.resource.data.get('updatedAtMs', 0) is int &&
+                   (!('tag' in request.resource.data) ||
+                     (request.resource.data.tag is string &&
+                      request.resource.data.tag.size() <= 120)) &&
+                   (!('seenHoursUtc' in request.resource.data) ||
+                     (request.resource.data.seenHoursUtc is list &&
+                      request.resource.data.seenHoursUtc.size() <= 168));
   allow delete: if isTerminalGM() || isAdmin();
 }
 

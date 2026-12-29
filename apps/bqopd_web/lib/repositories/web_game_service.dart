@@ -532,6 +532,94 @@ class WebGameService implements IGameService {
   }
 
   @override
+  Stream<List<TerminalPlayerSession>> watchTerminalPlayerSessions() {
+    final controller = StreamController<List<TerminalPlayerSession>>.broadcast();
+    FirebaseSubscription? sub;
+
+    controller.onListen = () {
+      try {
+        sub = fsListenQuery(
+          '$_liveRootPath/entities',
+          null,
+          null,
+          null,
+          null,
+          null,
+          (String jsonStr) {
+            try {
+              final decoded = jsonDecode(jsonStr) as List;
+              final list = <TerminalPlayerSession>[];
+              for (final d in decoded) {
+                final id = d['id']?.toString() ?? '';
+                if (id.isNotEmpty && d['data'] is Map) {
+                  list.add(
+                    TerminalPlayerSession.fromMap(
+                      id,
+                      Map<String, dynamic>.from(d['data'] as Map),
+                    ),
+                  );
+                }
+              }
+              list.sort(
+                (a, b) => a.handle
+                    .toLowerCase()
+                    .compareTo(b.handle.toLowerCase()),
+              );
+              if (!controller.isClosed) {
+                controller.add(list);
+              }
+            } catch (e) {
+              print('[WebGameService watchTerminalPlayerSessions parse error] $e');
+            }
+          },
+          onError: (err) {
+            print('[WebGameService watchTerminalPlayerSessions error] $err');
+          },
+        );
+      } catch (e) {
+        print('[WebGameService watchTerminalPlayerSessions init error] $e');
+      }
+    };
+
+    controller.onCancel = () {
+      sub?.callAsFunction();
+      sub = null;
+    };
+
+    return controller.stream;
+  }
+
+  @override
+  Future<void> updatePlayerTag(String uid, String tag) async {
+    if (uid.isEmpty) return;
+    final clean = tag.length > 120 ? tag.substring(0, 120) : tag;
+    await fsSetDoc(
+      _playerSessionPath(uid),
+      jsonEncode({
+        'tag': clean,
+        'updatedAtMs': DateTime.now().millisecondsSinceEpoch,
+      }),
+      true,
+    );
+  }
+
+  @override
+  Future<void> updatePlayerActivityHours(
+    String uid,
+    List<int> seenHoursUtc,
+  ) async {
+    if (uid.isEmpty) return;
+    await fsSetDoc(
+      _playerSessionPath(uid),
+      jsonEncode({
+        'seenHoursUtc': seenHoursUtc,
+        'updatedAtMs': DateTime.now().millisecondsSinceEpoch,
+      }),
+      true,
+    );
+  }
+
+  @override
   Future<void> publishRoomChatEvent(RoomChatEvent event) async {
     if (event.roomId.isEmpty || event.actorId.isEmpty) return;
     await fsAddDoc(

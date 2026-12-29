@@ -1115,3 +1115,30 @@ width: 100%;
 height: auto;
 overflow: visible;
 }
+
+.terminal-canonical-panel,
+.terminal-mono {
+font-family: 'JetBrains Mono', 'Courier New', Courier, monospace;
+font-variant-ligatures: none;
+font-feature-settings: "liga" 0, "calt" 0;
+}
+
+.terminal-ascii-block {
+margin: 4px 0;
+padding: 8px 10px;
+background: #010409;
+border: 1px solid rgba(0, 255, 65, 0.22);
+border-radius: 4px;
+font-family: 'JetBrains Mono', 'Courier New', Courier, monospace;
+font-variant-ligatures: none;
+font-feature-settings: "liga" 0, "calt" 0;
+font-size: 11px;
+line-height: 1.18;
+white-space: pre;
+overflow-x: auto;
+overflow-y: auto;
+max-width: 100%;
+box-sizing: border-box;
+flex-shrink: 0;
+-webkit-overflow-scrolling: touch;
+}
