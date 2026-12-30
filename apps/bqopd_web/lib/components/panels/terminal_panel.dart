@@ -778,9 +778,27 @@ class _TerminalSingleWorldWorkstationState
     _entityStatsSub?.cancel();
     _entityStatsSub = _gameService.watchLiveEntityStats(uid).listen((stats) {
       if (!mounted) return;
+      final serverRoomId = stats?['currentRoomId']?.toString() ?? '';
+      final wasFlatlinedToVat = serverRoomId.startsWith('vat_') &&
+          serverRoomId != _currentRoomId &&
+          !_currentRoomId.startsWith('vat_') &&
+          _liveRoomInitialized;
       setState(() {
         _liveEntityStats = stats;
+        if (wasFlatlinedToVat) {
+          _appendLogs([
+            'FLATLINED — you wake gasping inside your Clone Vat. Type "out" to return to the Alley.',
+          ]);
+        }
       });
+      if (wasFlatlinedToVat) {
+        if (kIsWeb) {
+          playTerminalAsciiFx(_consoleFxId, 'kill', '▓▓▓ FLATLINED ▓▓▓');
+        }
+        unawaited(_gameService.removeRoomPresence(_currentRoomId, uid));
+        _subscribeToLiveRoom(serverRoomId, announceArrival: false);
+        unawaited(_sendPresenceHeartbeat(serverRoomId, uid));
+      }
     });
   }
 
@@ -877,6 +895,25 @@ class _TerminalSingleWorldWorkstationState
           handle.contains(q) ||
           aliases.any((a) => a == q || a.contains(q))) {
         return entry.key;
+      }
+    }
+    return null;
+  }
+
+  String? _resolveLivePlayerTargetUid(String query, String roomId) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    final selfUid = _resolveActorId();
+    for (final p in _activeOnlinePlayers()) {
+      if (p.roomId != roomId || p.uid == selfUid) continue;
+      if (p.uid.toLowerCase() == q || p.handle.toLowerCase() == q) {
+        return p.uid;
+      }
+    }
+    for (final p in _activeOnlinePlayers()) {
+      if (p.roomId != roomId || p.uid == selfUid) continue;
+      if (p.handle.toLowerCase().contains(q)) {
+        return p.uid;
       }
     }
     return null;
@@ -1883,10 +1920,17 @@ class _TerminalSingleWorldWorkstationState
             handle: handle,
           );
           await _gameService.removeRoomPresence(oldRoomId, uid);
-          const alleyId = TerminalWorldEngine.alleyRoomId;
-          _subscribeToLiveRoom(alleyId, announceArrival: false);
-          await _sendPresenceHeartbeat(alleyId, uid);
-          final alleyRoom = _allRooms()[alleyId];
+          final refreshed = await _gameService.getTerminalPlayerSession(uid);
+          final fallbackExit = room.exits['out'] ??
+              room.exits['exit'] ??
+              TerminalWorldEngine.alleyRoomId;
+          final vatExitId = (refreshed?.currentRoomId.isNotEmpty == true &&
+                  !refreshed!.currentRoomId.startsWith('vat_'))
+              ? refreshed.currentRoomId
+              : fallbackExit;
+          _subscribeToLiveRoom(vatExitId, announceArrival: false);
+          await _sendPresenceHeartbeat(vatExitId, uid);
+          final alleyRoom = _allRooms()[vatExitId];
           if (kIsWeb) {
             playTerminalAsciiFx(
               _consoleFxId,
@@ -1906,7 +1950,7 @@ class _TerminalSingleWorldWorkstationState
                       onlinePlayers: const [],
                       viewerId: uid,
                       entities: _entitiesWithLiveNpcs(),
-                      liveObjects: _liveObjectsInRoom(alleyId),
+                      liveObjects: _liveObjectsInRoom(vatExitId),
                     ),
                 ],
                 forceScroll: true,
@@ -2117,8 +2161,40 @@ class _TerminalSingleWorldWorkstationState
                   : null) ??
               TerminalWorldEngine.boomboxPropId;
         } else if (sharedAction == 'kill') {
-          targetId = _resolveLiveNpcTargetId(parsed.arg, _currentRoomId) ??
-              TerminalWorldEngine.hiredThugId;
+          final rawArg = parsed.arg.trim();
+          if (rawArg.isEmpty) {
+            if (mounted) {
+              setState(() {
+                _appendLogs([
+                  '> $cmd',
+                  'Kill whom? Specify an NPC or player in this room.',
+                ]);
+                _isBusy = false;
+              });
+            }
+            return;
+          }
+          final npcTarget = _resolveLiveNpcTargetId(rawArg, _currentRoomId);
+          if (npcTarget != null) {
+            targetId = npcTarget;
+          } else {
+            final playerTarget =
+                _resolveLivePlayerTargetUid(rawArg, _currentRoomId);
+            if (playerTarget != null) {
+              targetId = 'player:$playerTarget';
+            } else {
+              if (mounted) {
+                setState(() {
+                  _appendLogs([
+                    '> $cmd',
+                    'No target matching "$rawArg" in this room.',
+                  ]);
+                  _isBusy = false;
+                });
+              }
+              return;
+            }
+          }
         }
 
         final lines = await _gameService.executeSharedTerminalAction(
@@ -2155,7 +2231,14 @@ class _TerminalSingleWorldWorkstationState
           }
         } else if (sharedAction == 'checkout_cube') {
           if (!joined.startsWith('You do not')) {
-            const lobbyId = TerminalWorldEngine.cubeLobbyRoomId;
+            final refreshed = await _gameService.getTerminalPlayerSession(uid);
+            final fallbackLobby = room?.exits['lobby'] ??
+                room?.exits['out'] ??
+                TerminalWorldEngine.cubeLobbyRoomId;
+            final lobbyId = (refreshed?.currentRoomId.isNotEmpty == true &&
+                    !refreshed!.currentRoomId.startsWith('cube_'))
+                ? refreshed.currentRoomId
+                : fallbackLobby;
             if (_currentRoomId != lobbyId) {
               await _gameService.removeRoomPresence(_currentRoomId, uid);
               _subscribeToLiveRoom(lobbyId, announceArrival: true);

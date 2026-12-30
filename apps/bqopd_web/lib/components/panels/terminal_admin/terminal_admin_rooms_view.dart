@@ -11,6 +11,11 @@ class TerminalAdminRoomsView extends StatefulComponent {
   final void Function(WorldStateSnapshot next, String summary) onCommitWorld;
   final Future<void> Function(WorldRoom room, String summary)? onUpsertLiveRoom;
   final Future<void> Function(String roomId, String title)? onDeleteLiveRoom;
+  final Future<void> Function(
+    String oldRoomId,
+    WorldRoom newRoom,
+    String summary,
+  )? onRenameLiveRoom;
 
   const TerminalAdminRoomsView({
     required this.worldState,
@@ -18,6 +23,7 @@ class TerminalAdminRoomsView extends StatefulComponent {
     this.liveRooms = const {},
     this.onUpsertLiveRoom,
     this.onDeleteLiveRoom,
+    this.onRenameLiveRoom,
     super.key,
   });
 
@@ -35,6 +41,7 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
 
   // Room form state
   String _rId = '';
+  String? _rIdError;
   String _rSectorId = 'sector_7g';
   String _rTitle = '';
   String _rDescription = '';
@@ -44,6 +51,12 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
   String _rGridW = '8';
   String _rGridH = '10';
   String _rAnchorId = '';
+
+  // Multiselect Room Features (4 toggleable capabilities)
+  bool _rSafeZone = false;
+  bool _rHasLockingDoor = false;
+  bool _rIsCloneVatExit = false;
+  bool _rIsCubeHotelLobby = false;
 
   // Street Grid Placement state (building entrance link only; neighbors stay independent)
   bool _rOnStreetGrid = false;
@@ -68,6 +81,7 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
       _showCreateForm = true;
       _editingRoomId = null;
       _rId = 'room_node_$stamp';
+      _rIdError = null;
       _rSectorId = 'sector_7g';
       _rTitle = '';
       _rDescription = '';
@@ -77,6 +91,10 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
       _rGridW = '8';
       _rGridH = '10';
       _rAnchorId = 'QR-RM-$stamp';
+      _rSafeZone = false;
+      _rHasLockingDoor = false;
+      _rIsCloneVatExit = false;
+      _rIsCubeHotelLobby = false;
       _rOnStreetGrid = false;
       _rBlockX = 0;
       _rBlockY = 0;
@@ -105,6 +123,7 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
       _showCreateForm = false;
       _editingRoomId = room.id;
       _rId = room.id;
+      _rIdError = null;
       _rSectorId = room.sectorId;
       _rTitle = room.title;
       _rDescription = room.description;
@@ -117,6 +136,10 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
       _rGridH = (room.gridSpec?.height ?? 10).toString();
       _rAnchorId =
           room.gridSpec?.anchorMarkerId ?? 'QR-${room.id.toUpperCase()}';
+      _rSafeZone = room.safeZone;
+      _rHasLockingDoor = room.hasLockingDoor;
+      _rIsCloneVatExit = room.isCloneVatExit;
+      _rIsCubeHotelLobby = room.isCubeHotelLobby;
       _rOnStreetGrid = room.isOnStreetGrid;
       _rBlockX = bx;
       _rBlockY = by;
@@ -143,9 +166,23 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
   }
 
   void _saveRoomForm({WorldRoom? existing}) {
-    final cleanId = (existing?.id ?? _rId).trim();
+    final oldId = existing?.id;
+    final cleanId = _rId.trim();
     final cleanTitle = _rTitle.trim();
-    if (cleanId.isEmpty || cleanTitle.isEmpty) return;
+    final allIds = {
+      ...component.worldState.rooms.keys,
+      ...component.liveRooms.keys,
+    };
+    final idErr = TerminalAdminEngine.validateRoomId(
+      cleanId,
+      existingRoomIds: allIds,
+      currentRoomId: oldId,
+    );
+    if (idErr != null) {
+      setState(() => _rIdError = idErr);
+      return;
+    }
+    if (cleanTitle.isEmpty) return;
 
     OverheadGridSpec? gridSpec;
     if (_rHasGrid) {
@@ -179,7 +216,7 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
 
     final nextExits = _parseExits(_rExitsSpec);
     final reconciledExitDoors = <String, String>{};
-    if (existing != null && existing.exitDoors.isNotEmpty) {
+    if (_rHasLockingDoor && existing != null && existing.exitDoors.isNotEmpty) {
       // Track which door belonged to each target room so moving an exit
       // (e.g. north=room_apt_201 -> west=room_apt_201) moves its door binding,
       // while removing an exit drops the stale door instead of blocking a new exit.
@@ -200,6 +237,14 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
       });
     }
 
+    // Preserve predefined special access modes (`private_owner`, `one_way_spawn`)
+    // on cubes/vats while letting standard rooms toggle `locked_door` vs `public`.
+    final existingMode = existing?.accessMode ?? 'public';
+    final nextAccessMode = (existingMode == 'private_owner' ||
+            existingMode == 'one_way_spawn')
+        ? existingMode
+        : (_rHasLockingDoor ? 'locked_door' : 'public');
+
     final room = WorldRoom(
       id: cleanId,
       sectorId: _rSectorId.trim().isEmpty ? 'sector_7g' : _rSectorId.trim(),
@@ -211,43 +256,98 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
       objects: existing?.objects ?? const [],
       occupantIds: existing?.occupantIds ?? const [],
       ownerCrewId: _rOwnerCrewId.trim().isEmpty ? null : _rOwnerCrewId.trim(),
-      accessMode: existing?.accessMode ?? 'public',
-      safeZone: existing?.safeZone ?? false,
+      accessMode: nextAccessMode,
+      safeZone: _rSafeZone,
       reentryBlocked: existing?.reentryBlocked ?? false,
       ownerId: existing?.ownerId,
-      doorObjectId: existing?.doorObjectId,
+      doorObjectId: _rHasLockingDoor ? existing?.doorObjectId : null,
       exitDoors: reconciledExitDoors,
       cityX: cityX,
       cityY: cityY,
       streetFacing: streetFacing,
       mapLabel: mapLabel,
+      isCloneVatExit: _rIsCloneVatExit,
+      isCubeHotelLobby: _rIsCubeHotelLobby,
     );
 
-    final isCanonical = component.worldState.rooms.containsKey(cleanId);
-    final isLive = component.liveRooms.containsKey(cleanId);
+    final isRenamed = oldId != null && oldId != cleanId;
+    final wasCanonical =
+        oldId != null && component.worldState.rooms.containsKey(oldId);
+    final wasLive =
+        oldId != null && component.liveRooms.containsKey(oldId);
 
     setState(() {
       _showCreateForm = false;
       _editingRoomId = null;
+      _rIdError = null;
     });
 
-    if (isLive && !isCanonical && component.onUpsertLiveRoom != null) {
-      component.onUpsertLiveRoom!(
-        room,
-        'Updated live room "${room.title}"',
-      );
+    if (wasLive && !wasCanonical) {
+      if (isRenamed && component.onRenameLiveRoom != null) {
+        component.onRenameLiveRoom!(
+          oldId,
+          room,
+          'Renamed live room "$oldId" → "$cleanId"',
+        );
+      } else if (component.onUpsertLiveRoom != null) {
+        component.onUpsertLiveRoom!(
+          room,
+          'Updated live room "${room.title}"',
+        );
+      }
       return;
     }
 
-    final next = TerminalAdminEngine.upsertRoom(component.worldState, room);
-    component.onCommitWorld(
-      next,
-      existing == null
-          ? 'Created room "${room.title}"'
-          : 'Updated room "${room.title}"',
-    );
+    if (isRenamed) {
+      final renamed = TerminalAdminEngine.renameRoom(
+        component.worldState,
+        oldRoomId: oldId,
+        newRoomId: cleanId,
+        updatedRoom: room,
+        extraExistingIds: component.liveRooms.keys.toSet(),
+      );
+      if (renamed.error != null) {
+        setState(() {
+          _editingRoomId = oldId;
+          _rIdError = renamed.error;
+        });
+        return;
+      }
+      var renamedState = renamed.state;
+      var summary = 'Renamed room "$oldId" → "$cleanId"';
+      if (room.isCloneVatExit) {
+        final tplRes =
+            TerminalAdminEngine.ensureCloneTemplateNpc(renamedState, room);
+        renamedState = tplRes.state;
+        if (tplRes.created) {
+          summary = '$summary (+ clone template NPC)';
+        }
+      }
+      component.onCommitWorld(renamedState, summary);
+      if (wasLive && component.onRenameLiveRoom != null) {
+        component.onRenameLiveRoom!(
+          oldId,
+          room,
+          'Synced renamed live room "$oldId" → "$cleanId"',
+        );
+      }
+      return;
+    }
+
+    var next = TerminalAdminEngine.upsertRoom(component.worldState, room);
+    var summary = existing == null
+        ? 'Created room "${room.title}"'
+        : 'Updated room "${room.title}"';
+    if (room.isCloneVatExit) {
+      final tplRes = TerminalAdminEngine.ensureCloneTemplateNpc(next, room);
+      next = tplRes.state;
+      if (tplRes.created) {
+        summary = '$summary (+ clone template NPC)';
+      }
+    }
+    component.onCommitWorld(next, summary);
     // Keep live room override in sync if the room exists in both places.
-    if (isLive && component.onUpsertLiveRoom != null) {
+    if (wasLive && component.onUpsertLiveRoom != null) {
       component.onUpsertLiveRoom!(
         room,
         'Synced live room "${room.title}"',
@@ -261,6 +361,7 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
     final rooms = merged.values.toList()
       ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
     final cityMap = _currentCityMap(rooms);
+    final grouped = _groupRoomsIntoBuildings(merged);
 
     final canonicalCount = component.worldState.rooms.length;
     final liveOnlyCount = component.liveRooms.keys
@@ -289,7 +390,7 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
               span(
                 [
                   Component.text(
-                    '$canonicalCount canonical · $liveOnlyCount live-only',
+                    '$canonicalCount canonical · $liveOnlyCount live-only · ${grouped.buildings.length} building${grouped.buildings.length == 1 ? "" : "s"}',
                   ),
                 ],
                 attributes: const {
@@ -347,15 +448,209 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
 
         if (_showCreateForm) _buildRoomEditorCard(existing: null, cityMap: cityMap),
 
-        for (final room in rooms)
-          _editingRoomId == room.id
-              ? _buildRoomEditorCard(existing: room, cityMap: cityMap)
-              : _buildRoomCard(room, cityMap: cityMap),
+        for (final building in grouped.buildings)
+          _buildBuildingContainer(building, cityMap: cityMap),
+
+        if (grouped.standalone.isNotEmpty) ...[
+          if (grouped.buildings.isNotEmpty)
+            span(
+              [
+                Component.text(
+                  'UNPLACED / STANDALONE ROOMS (${grouped.standalone.length})',
+                ),
+              ],
+              attributes: const {
+                'style':
+                    'font-size: 9px; font-weight: 900; color: #64748b; letter-spacing: 0.6px; margin-top: 4px;',
+              },
+            ),
+          for (final room in grouped.standalone)
+            _editingRoomId == room.id
+                ? _buildRoomEditorCard(existing: room, cityMap: cityMap)
+                : _buildRoomCard(room, cityMap: cityMap),
+        ],
       ],
     );
   }
 
-  Component _buildRoomCard(WorldRoom room, {required CityGridMap cityMap}) {
+  /// Groups rooms connected to the street grid into building "folders".
+  ///
+  /// Each room with `isOnStreetGrid == true` becomes the top entrance card of its
+  /// own container. Multi-source BFS assigns every reachable interior room to
+  /// the nearest building entrance (stopping at other street-connected entrances
+  /// and ignoring temporary `cube_*` / `vat_*` / synthesized `street_*` rooms).
+  ({
+    List<({WorldRoom entrance, List<WorldRoom> interiors})> buildings,
+    List<WorldRoom> standalone,
+  }) _groupRoomsIntoBuildings(Map<String, WorldRoom> merged) {
+    final entrances = merged.values
+        .where((r) => r.isOnStreetGrid)
+        .toList()
+      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+
+    final entranceIds = entrances.map((r) => r.id).toSet();
+    final ownerByRoomId = <String, String>{};
+    final queue = <({String roomId, String buildingId})>[];
+
+    for (final ent in entrances) {
+      ownerByRoomId[ent.id] = ent.id;
+      queue.add((roomId: ent.id, buildingId: ent.id));
+    }
+
+    // Also include reverse links (e.g., if room X exits into entrance E, it belongs
+    // to E's building even when E only links one way or exits were edited partially).
+    var head = 0;
+    while (head < queue.length) {
+      final item = queue[head++];
+      final curr = merged[item.roomId];
+      if (curr == null) continue;
+      for (final targetId in curr.exits.values) {
+        if (targetId.isEmpty ||
+            targetId.startsWith('street_') ||
+            targetId.startsWith('cube_') ||
+            targetId.startsWith('vat_')) {
+          continue;
+        }
+        if (entranceIds.contains(targetId)) continue;
+        if (!merged.containsKey(targetId)) continue;
+        if (ownerByRoomId.containsKey(targetId)) continue;
+        ownerByRoomId[targetId] = item.buildingId;
+        queue.add((roomId: targetId, buildingId: item.buildingId));
+      }
+    }
+
+    // Nest temporary sleeper cubes (`cube_*`) with their hotel lobby's building,
+    // and Clone Vats (`vat_*`) with their exit room's building.
+    for (final room in merged.values) {
+      if (entranceIds.contains(room.id) || ownerByRoomId.containsKey(room.id)) {
+        continue;
+      }
+      if (!room.id.startsWith('cube_') && !room.id.startsWith('vat_')) {
+        continue;
+      }
+      final preferredTargets = room.id.startsWith('cube_')
+          ? [room.exits['lobby'], room.exits['out'], ...room.exits.values]
+          : [room.exits['out'], room.exits['exit'], ...room.exits.values];
+      for (final targetId in preferredTargets) {
+        if (targetId == null || targetId.isEmpty) continue;
+        final ownerBuildingId = ownerByRoomId[targetId];
+        if (ownerBuildingId != null) {
+          ownerByRoomId[room.id] = ownerBuildingId;
+          break;
+        }
+      }
+    }
+
+    final interiorsByBuilding = <String, List<WorldRoom>>{
+      for (final ent in entrances) ent.id: <WorldRoom>[],
+    };
+    final standalone = <WorldRoom>[];
+
+    for (final room in merged.values) {
+      if (entranceIds.contains(room.id)) continue;
+      final bId = ownerByRoomId[room.id];
+      if (bId != null) {
+        interiorsByBuilding[bId]!.add(room);
+      } else {
+        standalone.add(room);
+      }
+    }
+
+    for (final list in interiorsByBuilding.values) {
+      list.sort(
+        (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+      );
+    }
+    standalone.sort(
+      (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+    );
+
+    return (
+      buildings: [
+        for (final ent in entrances)
+          (entrance: ent, interiors: interiorsByBuilding[ent.id]!),
+      ],
+      standalone: standalone,
+    );
+  }
+
+  Component _buildBuildingContainer(
+    ({WorldRoom entrance, List<WorldRoom> interiors}) building, {
+    required CityGridMap cityMap,
+  }) {
+    final ent = building.entrance;
+    final interiors = building.interiors;
+    final totalCount = 1 + interiors.length;
+    final rawLabel = (ent.mapLabel ?? '').trim();
+    final buildingName = rawLabel.isNotEmpty ? rawLabel : ent.title;
+    final addr = cityMap.addressSummary(ent.cityX!, ent.cityY!);
+    final facing = (ent.streetFacing ?? 'north').toUpperCase();
+
+    return div(
+      attributes: const {
+        'style':
+            'background: #f0f9ff; border: 2px solid #0284c7; border-radius: 10px; '
+            'padding: 8px; display: flex; flex-direction: column; gap: 6px;',
+      },
+      [
+        div(
+          attributes: const {
+            'style':
+                'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 2px;',
+          },
+          [
+            span(
+              [
+                Component.text('BUILDING: $buildingName'),
+              ],
+              attributes: const {
+                'style':
+                    'font-size: 10px; font-weight: 900; color: #0369a1; letter-spacing: 0.4px;',
+              },
+            ),
+            span(
+              [
+                Component.text(
+                  '$addr · Facing $facing · $totalCount room${totalCount == 1 ? "" : "s"}',
+                ),
+              ],
+              attributes: const {
+                'style':
+                    'font-size: 9px; font-weight: bold; color: #0c4a6e; font-family: "JetBrains Mono", monospace;',
+              },
+            ),
+          ],
+        ),
+
+        // Entrance room is always first at the top of the building container
+        _editingRoomId == ent.id
+            ? _buildRoomEditorCard(existing: ent, cityMap: cityMap)
+            : _buildRoomCard(ent, cityMap: cityMap, isBuildingEntrance: true),
+
+        // Connected interior rooms nested visually inside the building folder
+        if (interiors.isNotEmpty)
+          div(
+            attributes: const {
+              'style':
+                  'display: flex; flex-direction: column; gap: 6px; margin-left: 12px; '
+                  'padding-left: 10px; border-left: 2px dashed #7dd3fc;',
+            },
+            [
+              for (final room in interiors)
+                _editingRoomId == room.id
+                    ? _buildRoomEditorCard(existing: room, cityMap: cityMap)
+                    : _buildRoomCard(room, cityMap: cityMap),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Component _buildRoomCard(
+    WorldRoom room, {
+    required CityGridMap cityMap,
+    bool isBuildingEntrance = false,
+  }) {
     final isPainting = _paintingGridRoomId == room.id;
     final isCanonical = component.worldState.rooms.containsKey(room.id);
     final isLive = component.liveRooms.containsKey(room.id);
@@ -389,6 +684,15 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
                       'style': 'font-size: 13px; font-weight: 800; color: #0f172a;',
                     },
                   ),
+                  if (isBuildingEntrance)
+                    span(
+                      [Component.text('ENTRANCE')],
+                      attributes: const {
+                        'style':
+                            'font-size: 8px; font-weight: 900; padding: 1px 5px; border-radius: 3px; '
+                            'background: #0284c7; color: #ffffff;',
+                      },
+                    ),
                   if (isCanonical)
                     span(
                       [Component.text('CANONICAL')],
@@ -558,6 +862,30 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
                       'background: #fef9c3; color: #854d0e; padding: 2px 6px; border-radius: 4px; font-weight: bold;',
                 },
               ),
+            if (room.hasLockingDoor)
+              span(
+                [Component.text('LOCKING DOOR')],
+                attributes: const {
+                  'style':
+                      'background: #fee2e2; color: #991b1b; padding: 2px 6px; border-radius: 4px; font-weight: bold;',
+                },
+              ),
+            if (room.isCloneVatExit)
+              span(
+                [Component.text('CLONE VAT EXIT')],
+                attributes: const {
+                  'style':
+                      'background: #dcfce7; color: #166534; padding: 2px 6px; border-radius: 4px; font-weight: bold;',
+                },
+              ),
+            if (room.isCubeHotelLobby)
+              span(
+                [Component.text('CUBE LOBBY')],
+                attributes: const {
+                  'style':
+                      'background: #f3e8ff; color: #6b21a8; padding: 2px 6px; border-radius: 4px; font-weight: bold;',
+                },
+              ),
           ],
         ),
 
@@ -672,6 +1000,113 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
         },
       },
       [Component.text(glyph)],
+    );
+  }
+
+  Component _buildRoomFeaturesSection() {
+    Component featureItem({
+      required String idKey,
+      required String label,
+      required String description,
+      required bool checked,
+      required void Function(bool) onToggle,
+    }) {
+      final roomTag = _editingRoomId ?? 'new';
+      return div(
+        attributes: {
+          'style':
+              'display: flex; align-items: flex-start; gap: 7px; padding: 5px 7px; '
+              'border-radius: 5px; '
+              'background: ${checked ? "#ecfdf5" : "#f8fafc"}; '
+              'border: 1px solid ${checked ? "#6ee7b7" : "#e2e8f0"}; cursor: pointer;',
+        },
+        events: {'click': (_) => onToggle(!checked)},
+        [
+          input(
+            key: ValueKey('room-feature-$roomTag-$idKey-$checked'),
+            type: InputType.checkbox,
+            attributes: {
+              'id': 'room-feature-$idKey',
+              if (checked) 'checked': 'true',
+              'style': 'margin-top: 2px; cursor: pointer;',
+            },
+            events: {
+              'click': (e) {
+                e.stopPropagation();
+              },
+              'change': (_) => onToggle(!checked),
+            },
+          ),
+          div([
+            span(
+              [Component.text(label)],
+              attributes: const {
+                'style':
+                    'font-size: 10.5px; font-weight: bold; color: #0f172a; display: block;',
+              },
+            ),
+            span(
+              [Component.text(description)],
+              attributes: const {
+                'style': 'font-size: 9px; color: #64748b; display: block;',
+              },
+            ),
+          ]),
+        ],
+      );
+    }
+
+    return div(
+      attributes: const {
+        'style':
+            'background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 9px; '
+            'display: flex; flex-direction: column; gap: 6px;',
+      },
+      [
+        span(
+          [Component.text('ROOM FEATURES (MULTISELECT)')],
+          attributes: const {
+            'style':
+                'font-size: 9px; font-weight: 900; color: #475569; letter-spacing: 0.5px;',
+          },
+        ),
+        div(
+          attributes: const {
+            'style':
+                'display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 6px;',
+          },
+          [
+            featureItem(
+              idKey: 'safe_zone',
+              label: 'Safe zone',
+              description: 'Weapons & PvP locked out inside this room.',
+              checked: _rSafeZone,
+              onToggle: (v) => setState(() => _rSafeZone = v),
+            ),
+            featureItem(
+              idKey: 'locking_door',
+              label: 'Locking door',
+              description: 'Room uses lockable door/keypad access control.',
+              checked: _rHasLockingDoor,
+              onToggle: (v) => setState(() => _rHasLockingDoor = v),
+            ),
+            featureItem(
+              idKey: 'clone_vat_exit',
+              label: 'Clone vat exit',
+              description: 'Clone vats can decant players into this room.',
+              checked: _rIsCloneVatExit,
+              onToggle: (v) => setState(() => _rIsCloneVatExit = v),
+            ),
+            featureItem(
+              idKey: 'cube_hotel_lobby',
+              label: 'Cube hotel lobby',
+              description: 'Players can rent, enter & check out of cubes here.',
+              checked: _rIsCubeHotelLobby,
+              onToggle: (v) => setState(() => _rIsCubeHotelLobby = v),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -978,8 +1413,25 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
         div(
           attributes: const {'style': 'display: flex; gap: 6px;'},
           [
-            if (existing == null)
-              _inputField('Room ID *', _rId, (v) => setState(() => _rId = v)),
+            _inputField(
+              'Room ID *',
+              _rId,
+              (v) {
+                final allIds = {
+                  ...component.worldState.rooms.keys,
+                  ...component.liveRooms.keys,
+                };
+                setState(() {
+                  _rId = v;
+                  _rIdError = TerminalAdminEngine.validateRoomId(
+                    v,
+                    existingRoomIds: allIds,
+                    currentRoomId: existing?.id,
+                  );
+                });
+              },
+              placeholder: 'room_my_place',
+            ),
             _inputField(
               'Sector ID',
               _rSectorId,
@@ -992,6 +1444,15 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
             ),
           ],
         ),
+        if (_rIdError != null)
+          span(
+            [Component.text('✕ $_rIdError')],
+            attributes: const {
+              'style':
+                  'font-size: 10px; font-weight: bold; color: #b91c1c; background: #fef2f2; '
+                  'border: 1px solid #fecaca; border-radius: 4px; padding: 4px 7px;',
+            },
+          ),
         _inputField(
           'Room Title *',
           _rTitle,
@@ -1009,6 +1470,9 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
           (v) => setState(() => _rExitsSpec = v),
           placeholder: 'south=room_alley_7g_south, out=room_alley_7g_south',
         ),
+
+        // Multiselect Room Features (any combination allowed)
+        _buildRoomFeaturesSection(),
 
         // Street Grid Building Placement
         _buildStreetGridSection(cityMap: cityMap),

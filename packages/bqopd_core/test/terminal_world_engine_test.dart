@@ -1177,5 +1177,98 @@ void main() {
       );
       expect(partial.outputLines.any((l) => l.contains('Cannot go')), isTrue);
     });
+
+    test('WorldRoom feature flags round-trip JSON and renameRoom cascades safely',
+        () {
+      final seed = TerminalWorldEngine.seedSector7G();
+      expect(
+        seed.rooms[TerminalWorldEngine.alleyRoomId]!.isCloneVatExit,
+        isTrue,
+      );
+      expect(
+        seed.rooms[TerminalWorldEngine.cubeLobbyRoomId]!.isCubeHotelLobby,
+        isTrue,
+      );
+
+      final custom = const WorldRoom(
+        id: 'room_hotel_north',
+        sectorId: 'sector_7g',
+        title: 'North Capsule Hotel',
+        description: 'Lobby B',
+        safeZone: true,
+        isCubeHotelLobby: true,
+        isCloneVatExit: true,
+        accessMode: 'locked_door',
+      );
+      expect(WorldRoom.fromMap(custom.id, custom.toMap()), equals(custom));
+      expect(custom.hasLockingDoor, isTrue);
+
+      // Duplicate ID must fail validation
+      final dup = TerminalAdminEngine.renameRoom(
+        seed,
+        oldRoomId: TerminalWorldEngine.cubeLobbyRoomId,
+        newRoomId: TerminalWorldEngine.warehouseRoomId,
+      );
+      expect(dup.error, isNotNull);
+      expect(dup.error, contains('already in use'));
+
+      // Reserved prefixes must fail validation
+      final reserved = TerminalAdminEngine.renameRoom(
+        seed,
+        oldRoomId: TerminalWorldEngine.cubeLobbyRoomId,
+        newRoomId: 'vat_custom_room',
+      );
+      expect(reserved.error, isNotNull);
+
+      // Valid rename cascades exits, encounters, and entity locations
+      final ok = TerminalAdminEngine.renameRoom(
+        seed,
+        oldRoomId: TerminalWorldEngine.cubeLobbyRoomId,
+        newRoomId: 'room_neon_cube_lobby',
+      );
+      expect(ok.error, isNull);
+      expect(ok.state.rooms.containsKey('room_neon_cube_lobby'), isTrue);
+      expect(
+        ok.state.rooms.containsKey(TerminalWorldEngine.cubeLobbyRoomId),
+        isFalse,
+      );
+      expect(
+        ok.state.rooms[TerminalWorldEngine.alleyRoomId]!.exits['hotel'],
+        equals('room_neon_cube_lobby'),
+      );
+    });
+
+    test('ensureCloneTemplateNpc creates isolated gang starter NPC without overwriting edits',
+        () {
+      final seed = TerminalWorldEngine.seedSector7G();
+      const vatExit = WorldRoom(
+        id: 'room_dragons_den',
+        sectorId: 'sector_7g',
+        title: 'Diamond Dragons Den',
+        description: 'Backroom hatch.',
+        isCloneVatExit: true,
+      );
+      final withRoom = TerminalAdminEngine.upsertRoom(seed, vatExit);
+      final created =
+          TerminalAdminEngine.ensureCloneTemplateNpc(withRoom, vatExit);
+      expect(created.created, isTrue);
+
+      final tplId = TerminalAdminEngine.cloneTemplateNpcId('room_dragons_den');
+      final tpl = created.state.entities[tplId]!;
+      expect(tpl.role, equals(EntityRole.npc));
+      expect(tpl.currentRoomId, equals('room_dragons_den'));
+      expect(tpl.factionId, equals('gang_room_dragons_den'));
+
+      // Admin edits template NPC in NPCs tab; re-saving room must preserve edits.
+      final customized = TerminalAdminEngine.upsertEntity(
+        created.state,
+        tpl.copyWith(handle: 'Dragon Recruit', maxHp: 22, factionId: 'dragons'),
+      );
+      final second =
+          TerminalAdminEngine.ensureCloneTemplateNpc(customized, vatExit);
+      expect(second.created, isFalse);
+      expect(second.state.entities[tplId]!.handle, equals('Dragon Recruit'));
+      expect(second.state.entities[tplId]!.factionId, equals('dragons'));
+    });
   });
 }

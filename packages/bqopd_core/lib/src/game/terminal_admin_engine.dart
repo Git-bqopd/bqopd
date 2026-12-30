@@ -224,6 +224,58 @@ class TerminalAdminEngine {
     );
   }
 
+  /// Deterministic entity ID for a Clone Vat exit room's editable starter NPC template.
+  static String cloneTemplateNpcId(String vatExitRoomId) =>
+      'npc_clone_tpl_$vatExitRoomId';
+
+  /// Ensures a [WorldRoom] marked with `isCloneVatExit == true` has a matching
+  /// starter template NPC in `state.entities` (shown in `/terminal`'s `npcs` tab).
+  ///
+  /// Existing templates are never overwritten so admins/gangs can freely tune
+  /// starter stats, bio, dialogue, factionId, and inventory in the `npcs` tab.
+  static ({WorldStateSnapshot state, bool created}) ensureCloneTemplateNpc(
+    WorldStateSnapshot state,
+    WorldRoom vatExitRoom,
+  ) {
+    if (!vatExitRoom.isCloneVatExit) {
+      return (state: state, created: false);
+    }
+    final tplId = cloneTemplateNpcId(vatExitRoom.id);
+    if (state.entities.containsKey(tplId)) {
+      return (state: state, created: false);
+    }
+    final rawLabel = (vatExitRoom.mapLabel ?? '').trim();
+    final label = rawLabel.isNotEmpty ? rawLabel : vatExitRoom.title;
+    final tpl = WorldEntity(
+      id: tplId,
+      ownerId: 'gm_world',
+      handle: '$label Clone Template',
+      bio:
+          'Level 1 disposable guest clone template for ${vatExitRoom.title}. Edit faction, stats, bio, dialogue, or starter gear in the NPCs tab.',
+      role: EntityRole.npc,
+      condition: EntityCondition.alive,
+      currentRoomId: vatExitRoom.id,
+      kenneyCharacterId: 'char_gang_thug',
+      str: 10,
+      dex: 10,
+      con: 10,
+      maxHp: 18,
+      currentHp: 18,
+      credits: 15,
+      factionId: 'gang_${vatExitRoom.id}',
+    );
+    return (
+      state: state.copyWith(
+        tick: state.tick + 1,
+        entities: {
+          ...state.entities,
+          tplId: tpl,
+        },
+      ),
+      created: true,
+    );
+  }
+
   /// Deletes [roomId], cleans dangling exits in other rooms, and relocates any
   /// occupants to a surviving room if one exists.
   static WorldStateSnapshot deleteRoom(
@@ -279,6 +331,117 @@ class TerminalAdminEngine {
       rooms: remainingRooms,
       entities: updatedEntities,
       encounters: updatedEncounters,
+    );
+  }
+
+  /// Validates a candidate `room_id` against slug rules, reserved prefixes
+  /// (`street_`, `cube_`, `vat_`), and uniqueness across [existingRoomIds].
+  /// Returns `null` if valid, or a user-facing error message if invalid.
+  static String? validateRoomId(
+    String candidate, {
+    required Set<String> existingRoomIds,
+    String? currentRoomId,
+  }) {
+    final clean = candidate.trim();
+    if (clean.isEmpty) {
+      return 'Room ID is required.';
+    }
+    if (clean.length > 80) {
+      return 'Room ID must be 80 characters or fewer.';
+    }
+    if (!RegExp(r'^[a-z0-9][a-z0-9_-]*$').hasMatch(clean)) {
+      return 'Use lowercase letters, numbers, underscores, or hyphens (no spaces or "/").';
+    }
+    if (clean.startsWith('street_') ||
+        clean.startsWith('cube_') ||
+        clean.startsWith('vat_')) {
+      return 'Prefixes "street_", "cube_", and "vat_" are reserved.';
+    }
+    if (clean != currentRoomId && existingRoomIds.contains(clean)) {
+      return 'Room ID "$clean" is already in use.';
+    }
+    return null;
+  }
+
+  /// Renames [oldRoomId] to [newRoomId] (after validating uniqueness against
+  /// [state.rooms] and [extraExistingIds]), cascading the ID change through
+  /// room exits, embedded object references, entity locations, and encounters.
+  static ({WorldStateSnapshot state, String? error}) renameRoom(
+    WorldStateSnapshot state, {
+    required String oldRoomId,
+    required String newRoomId,
+    WorldRoom? updatedRoom,
+    Set<String> extraExistingIds = const {},
+  }) {
+    final cleanNew = newRoomId.trim();
+    final err = validateRoomId(
+      cleanNew,
+      existingRoomIds: {...state.rooms.keys, ...extraExistingIds},
+      currentRoomId: oldRoomId,
+    );
+    if (err != null) {
+      return (state: state, error: err);
+    }
+    if (oldRoomId == cleanNew) {
+      final target = updatedRoom ?? state.rooms[oldRoomId];
+      if (target == null) {
+        return (state: state, error: 'Room "$oldRoomId" not found.');
+      }
+      return (state: upsertRoom(state, target), error: null);
+    }
+    final baseRoom = updatedRoom ?? state.rooms[oldRoomId];
+    if (baseRoom == null) {
+      return (state: state, error: 'Room "$oldRoomId" not found.');
+    }
+
+    final updatedRooms = <String, WorldRoom>{};
+    state.rooms.forEach((id, r) {
+      final effective = id == oldRoomId ? baseRoom.copyWith(id: cleanNew) : r;
+      final remappedExits = effective.exits.map(
+        (dir, target) => MapEntry(dir, target == oldRoomId ? cleanNew : target),
+      );
+      final remappedObjects = effective.objects.map((o) {
+        final nextState = Map<String, dynamic>.from(o.state);
+        if (nextState['linkedRoomId']?.toString() == oldRoomId) {
+          nextState['linkedRoomId'] = cleanNew;
+        }
+        return o.copyWith(
+          roomId: o.roomId == oldRoomId ? cleanNew : o.roomId,
+          state: nextState,
+        );
+      }).toList();
+      final nextId = id == oldRoomId ? cleanNew : id;
+      updatedRooms[nextId] = effective.copyWith(
+        id: nextId,
+        exits: remappedExits,
+        objects: remappedObjects,
+      );
+    });
+
+    final updatedEntities = state.entities.map(
+      (eid, ent) => MapEntry(
+        eid,
+        ent.currentRoomId == oldRoomId
+            ? ent.copyWith(currentRoomId: cleanNew)
+            : ent,
+      ),
+    );
+
+    final updatedEncounters = state.encounters.map(
+      (kid, enc) => MapEntry(
+        kid,
+        enc.roomId == oldRoomId ? enc.copyWith(roomId: cleanNew) : enc,
+      ),
+    );
+
+    return (
+      state: state.copyWith(
+        tick: state.tick + 1,
+        rooms: updatedRooms,
+        entities: updatedEntities,
+        encounters: updatedEncounters,
+      ),
+      error: null,
     );
   }
 

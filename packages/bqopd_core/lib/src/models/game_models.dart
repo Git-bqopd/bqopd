@@ -659,8 +659,19 @@ class WorldRoom extends Equatable {
   /// Optional short label used in the ASCII map legend (defaults to [title]).
   final String? mapLabel;
 
+  /// Multiselect room features configurable in `/terminal`.
+  /// Multiple rooms may be marked as Clone Vat exits or Cube Hotel lobbies.
+  final bool isCloneVatExit;
+  final bool isCubeHotelLobby;
+
   /// True when this room is placed as a building entrance on the city street grid.
   bool get isOnStreetGrid => cityX != null && cityY != null;
+
+  /// True when this room has a locking-door feature enabled.
+  bool get hasLockingDoor =>
+      accessMode == 'locked_door' ||
+      (doorObjectId != null && doorObjectId!.isNotEmpty) ||
+      exitDoors.isNotEmpty;
 
   const WorldRoom({
     required this.id,
@@ -683,6 +694,8 @@ class WorldRoom extends Equatable {
     this.cityY,
     this.streetFacing,
     this.mapLabel,
+    this.isCloneVatExit = false,
+    this.isCubeHotelLobby = false,
   });
 
   WorldRoom copyWith({
@@ -706,6 +719,8 @@ class WorldRoom extends Equatable {
     int? cityY,
     String? streetFacing,
     String? mapLabel,
+    bool? isCloneVatExit,
+    bool? isCubeHotelLobby,
     bool clearCityPlacement = false,
   }) {
     return WorldRoom(
@@ -731,6 +746,8 @@ class WorldRoom extends Equatable {
           ? null
           : (streetFacing ?? this.streetFacing),
       mapLabel: clearCityPlacement ? null : (mapLabel ?? this.mapLabel),
+      isCloneVatExit: isCloneVatExit ?? this.isCloneVatExit,
+      isCubeHotelLobby: isCubeHotelLobby ?? this.isCubeHotelLobby,
     );
   }
 
@@ -768,6 +785,8 @@ class WorldRoom extends Equatable {
       cityY: (map['cityY'] as num?)?.toInt(),
       streetFacing: map['streetFacing']?.toString(),
       mapLabel: map['mapLabel']?.toString(),
+      isCloneVatExit: map['isCloneVatExit'] == true,
+      isCubeHotelLobby: map['isCubeHotelLobby'] == true,
     );
   }
 
@@ -784,6 +803,8 @@ class WorldRoom extends Equatable {
     'accessMode': accessMode,
     'safeZone': safeZone,
     'reentryBlocked': reentryBlocked,
+    'isCloneVatExit': isCloneVatExit,
+    'isCubeHotelLobby': isCubeHotelLobby,
     if (ownerId != null && ownerId!.isNotEmpty) 'ownerId': ownerId,
     if (doorObjectId != null && doorObjectId!.isNotEmpty)
       'doorObjectId': doorObjectId,
@@ -817,6 +838,8 @@ class WorldRoom extends Equatable {
     cityY,
     streetFacing,
     mapLabel,
+    isCloneVatExit,
+    isCubeHotelLobby,
   ];
 }
 

@@ -186,6 +186,40 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
     }
   }
 
+  Future<void> _renameLiveRoom(
+    String oldRoomId,
+    WorldRoom newRoom,
+    String summary,
+  ) async {
+    final prev = _liveRooms;
+    final next = Map<String, WorldRoom>.from(_liveRooms)
+      ..remove(oldRoomId)
+      ..[newRoom.id] = newRoom;
+    setState(() {
+      _liveRooms = next;
+      _statusIsError = false;
+      _statusToast = 'Renaming $summary...';
+    });
+    try {
+      await _gameService.upsertLiveRoom(newRoom);
+      await _gameService.deleteLiveRoom(oldRoomId);
+      if (mounted) {
+        setState(() {
+          _statusIsError = false;
+          _statusToast = '✓ $summary (live)';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _liveRooms = prev;
+          _statusIsError = true;
+          _statusToast = '✕ Rename failed: $e';
+        });
+      }
+    }
+  }
+
   Future<void> _commitWorld(WorldStateSnapshot next, String summary) async {
     final prev = _worldState;
     setState(() {
@@ -486,6 +520,7 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
               onCommitWorld: _commitWorld,
               onUpsertLiveRoom: _upsertLiveRoom,
               onDeleteLiveRoom: _deleteLiveRoom,
+              onRenameLiveRoom: _renameLiveRoom,
             ),
           _AdminTab.props => TerminalAdminPropsView(
               worldState: _worldState,
