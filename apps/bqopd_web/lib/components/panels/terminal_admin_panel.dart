@@ -212,21 +212,6 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
     }
   }
 
-  Future<void> _syncSeedRooms() async {
-    final result = TerminalAdminEngine.mergeMissingSeedRooms(_worldState);
-    if (result.addedRooms == 0 && result.addedExits == 0) {
-      setState(() {
-        _statusIsError = false;
-        _statusToast = '✓ Already up to date with Sector 7G seed rooms.';
-      });
-      return;
-    }
-    await _commitWorld(
-      result.state,
-      'Synced seed (+${result.addedRooms} rooms, +${result.addedExits} exits)',
-    );
-  }
-
   @override
   Component build(BuildContext context) {
     final playerCount = _worldState.entities.values
@@ -299,18 +284,6 @@ class _TerminalAdminColumnPanelState extends State<TerminalAdminColumnPanel> {
                         'click': (e) => Router.of(context).push('/publisher'),
                       },
                       [Component.text('publisher ↗')],
-                    ),
-                    button(
-                      attributes: const {
-                        'type': 'button',
-                        'title':
-                            'Add missing seeded rooms and default exits without overwriting custom edits',
-                        'style':
-                            'padding: 4px 8px; font-size: 10px; font-weight: bold; background: #1e293b; '
-                            'color: #00FF41; border: 1px solid #005522; border-radius: 4px; cursor: pointer;',
-                      },
-                      events: {'click': (e) => _syncSeedRooms()},
-                      [Component.text('sync seed')],
                     ),
                   ],
                 ),

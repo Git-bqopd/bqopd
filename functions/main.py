@@ -4906,11 +4906,7 @@ def _execute_terminal_action_tx(
     v_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/rooms/{room_id}")
     v_snap = v_ref.get(transaction=tx)
     if v_snap.exists:
-      v_doc = dict(v_snap.to_dict() or {})
-      v_doc["reentryBlocked"] = True
-      v_doc["exits"] = {}
-      v_doc["updatedAtMs"] = now_ms
-      tx.set(v_ref, v_doc, merge=True)
+      tx.delete(v_ref)
     entity["currentRoomId"] = _TERMINAL_VAT_EXIT_ROOM
     entity["vatRoomId"] = ""
     _save_entity()
