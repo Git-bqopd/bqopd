@@ -1084,15 +1084,59 @@ class TerminalWorldEngine {
       case 'west':
       case 'in':
       case 'out':
-        final dir = (verb == 'go' || verb == 'move' || verb == 'walk')
-            ? rest.toLowerCase()
+        final rawDir = (verb == 'go' || verb == 'move' || verb == 'walk')
+            ? rest
             : verb;
-        return _moveBetweenRooms(
-          state: state,
-          actor: actor,
-          currentRoom: room,
-          direction: dir,
-          now: now,
+        final steps = parseMoveSteps(rawDir);
+        if (steps.length <= 1) {
+          return _moveBetweenRooms(
+            state: state,
+            actor: actor,
+            currentRoom: room,
+            direction: steps.isEmpty ? '' : steps.first,
+            now: now,
+          );
+        }
+        var currentState = state;
+        var currentActor = actor;
+        var currentRoom = room;
+        final completed = <String>[];
+        final allEvents = <WorldEvent>[];
+        String? stopReason;
+        for (final step in steps) {
+          final res = _moveBetweenRooms(
+            state: currentState,
+            actor: currentActor,
+            currentRoom: currentRoom,
+            direction: step,
+            now: now,
+          );
+          final moved = res.state.entities[actor.id]?.currentRoomId !=
+              currentRoom.id;
+          if (!moved) {
+            stopReason = res.outputLines.isNotEmpty
+                ? res.outputLines.first
+                : 'Stopped at "$step".';
+            break;
+          }
+          currentState = res.state;
+          currentActor = currentState.entities[actor.id] ?? currentActor;
+          currentRoom = currentState.rooms[currentActor.currentRoomId] ??
+              currentRoom;
+          completed.add(step);
+          allEvents.addAll(res.emittedEvents);
+        }
+        final lines = <String>[
+          if (completed.isNotEmpty)
+            'Walked ${completed.length} step${completed.length == 1 ? "" : "s"} (${completed.join(" → ")}).',
+          if (stopReason != null) stopReason,
+          if (completed.isNotEmpty)
+            ..._describeRoom(currentState, currentRoom, viewerId: actor.id),
+        ];
+        return TerminalEngineResult(
+          state: currentState,
+          outputLines: lines,
+          emittedEvents: allEvents,
         );
 
       case 'buy':
@@ -1281,7 +1325,7 @@ class TerminalWorldEngine {
             '  @tag <text>           - Set your public tag shown in "who tags"',
             '  map (help map)        - View the Sector 7G 5x5 city grid & legend',
             '  look (l)              - Inspect current room, exits, props & people',
-            '  go <exit> (n/s/e/w)   - Move through an exit (south, north, out, in)',
+            '  go <dir...> (n/s/e/w) - Move 1+ steps (e.g. go s s e n, out, in)',
             '  examine <target> (x)  - Inspect a prop (crate, boombox, locker) or actor',
             '  buy grenade           - Buy contraband from an active room crate/vendor',
             '  listen                - Play the room boombox mixtape',
@@ -1322,6 +1366,36 @@ class TerminalWorldEngine {
   // ===========================================================================
   // 4B. LIVE MULTIPLAYER CONSOLE PARSING & MUD-STYLE FORMATTING (PHASE 1)
   // ===========================================================================
+
+  /// Splits and expands a movement sequence such as `'s s s e e n'` into
+  /// canonical direction verbs (`['south', 'south', 'south', 'east', 'east', 'north']`).
+  /// Caps length at [maxSteps] to guard against runaway speedwalk strings.
+  static List<String> parseMoveSteps(String rawArg, {int maxSteps = 50}) {
+    final trimmed = rawArg.trim();
+    if (trimmed.isEmpty) return const [];
+    final tokens = trimmed.split(RegExp(r'\s+'));
+    final steps = <String>[];
+    for (final raw in tokens) {
+      if (raw.isEmpty) continue;
+      if (steps.length >= maxSteps) break;
+      final t = raw.toLowerCase();
+      switch (t) {
+        case 'n':
+          steps.add('north');
+        case 's':
+          steps.add('south');
+        case 'e':
+          steps.add('east');
+        case 'w':
+          steps.add('west');
+        case 'exit':
+          steps.add('out');
+        default:
+          steps.add(t);
+      }
+    }
+    return steps;
+  }
 
   /// Expands classic MUD/MOO shorthands (`"hi` → `say hi`, `:waves` → `emote waves`,
   /// `n` → `go north`, etc.) into a canonical `(verb, arg)` pair.
@@ -1576,7 +1650,13 @@ class TerminalWorldEngine {
     final doorId = origin?.exitDoors[dirKey] ?? destination.doorObjectId;
     if (doorId != null && doorId.isNotEmpty) {
       final door = catalog[doorId];
-      if (door != null && door.state['locked'] == true) {
+      // Guard against stale `exitDoors` entries pointing a door for Room A
+      // at a different destination (e.g. after remapping an exit to the street).
+      final linkedRoomId = door?.state['linkedRoomId']?.toString() ?? '';
+      final doorApplies = linkedRoomId.isEmpty ||
+          destination.id == linkedRoomId ||
+          origin?.id == linkedRoomId;
+      if (door != null && doorApplies && door.state['locked'] == true) {
         return (
           allowed: false,
           reason:

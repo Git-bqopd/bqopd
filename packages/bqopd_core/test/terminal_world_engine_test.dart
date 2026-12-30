@@ -1071,5 +1071,111 @@ void main() {
       expect(second.addedExits, equals(0));
       expect(second.state.tick, equals(8));
     });
+
+    test('canEnterRoom ignores stale exitDoors whose linkedRoomId does not match destination',
+        () {
+      const staleHallway = WorldRoom(
+        id: 'room_apt_hallway',
+        sectorId: 'sector_7g',
+        title: 'Dockside Apartments',
+        description: 'Hallway',
+        exits: {'north': 'street_17_6'},
+        exitDoors: {'north': 'door_apt_201'},
+      );
+      const streetRoom = WorldRoom(
+        id: 'street_17_6',
+        sectorId: 'sector_7g',
+        title: 'DOCKSIDE (south side)',
+        description: 'Street',
+      );
+      const apt201 = WorldRoom(
+        id: 'room_apt_201',
+        sectorId: 'sector_7g',
+        title: 'Apartment 201',
+        description: 'Studio',
+        doorObjectId: 'door_apt_201',
+      );
+      const lockedDoor = MooObject(
+        id: 'door_apt_201',
+        name: 'Apt 201 Steel Door',
+        description: 'Locked door',
+        kenneyAssetId: 'prop_dead_drop_locker',
+        parentId: 'proto_door',
+        state: {
+          'locked': true,
+          'linkedRoomId': 'room_apt_201',
+        },
+      );
+      const catalog = {'door_apt_201': lockedDoor};
+
+      // Stepping north onto the street must NOT be blocked by Apt 201's stale door binding.
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: streetRoom,
+          origin: staleHallway,
+          direction: 'north',
+          viewerUid: 'u1',
+          catalog: catalog,
+        ).allowed,
+        isTrue,
+      );
+
+      // Entering Apt 201 itself is still properly blocked by the locked door.
+      expect(
+        TerminalWorldEngine.canEnterRoom(
+          destination: apt201,
+          origin: staleHallway,
+          direction: 'west',
+          viewerUid: 'u1',
+          catalog: catalog,
+        ).allowed,
+        isFalse,
+      );
+    });
+
+    test('parseMoveSteps expands multi-step shorthand sequences', () {
+      expect(
+        TerminalWorldEngine.parseMoveSteps('s s s e e n'),
+        equals(['south', 'south', 'south', 'east', 'east', 'north']),
+      );
+      expect(
+        TerminalWorldEngine.parseMoveSteps('street w  n exit in'),
+        equals(['street', 'west', 'north', 'out', 'in']),
+      );
+      expect(TerminalWorldEngine.parseMoveSteps('   '), isEmpty);
+    });
+
+    test('executeCommand supports multi-step go and stops on invalid exit', () {
+      final seed = TerminalWorldEngine.seedSector7G();
+      final state = TerminalWorldEngine.ensureActorEntity(
+        seed,
+        actorEntityId: 'runner_1',
+        ownerUserId: 'runner_1',
+        handle: 'Runner',
+      );
+      // warehouse -> south (alley) -> east (cube lobby) -> west (alley)
+      final ok = TerminalWorldEngine.executeCommand(
+        state: state,
+        actorEntityId: 'runner_1',
+        rawCommand: 'go s e w',
+      );
+      expect(
+        ok.state.entities['runner_1']!.currentRoomId,
+        equals(TerminalWorldEngine.alleyRoomId),
+      );
+      expect(ok.outputLines.first, contains('Walked 3 steps (south → east → west)'));
+
+      // warehouse -> south (alley) -> down (invalid, should stop in alley)
+      final partial = TerminalWorldEngine.executeCommand(
+        state: state,
+        actorEntityId: 'runner_1',
+        rawCommand: 'go s down e',
+      );
+      expect(
+        partial.state.entities['runner_1']!.currentRoomId,
+        equals(TerminalWorldEngine.alleyRoomId),
+      );
+      expect(partial.outputLines.any((l) => l.contains('Cannot go')), isTrue);
+    });
   });
 }

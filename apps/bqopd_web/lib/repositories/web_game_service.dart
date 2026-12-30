@@ -19,34 +19,68 @@ class WebGameService implements IGameService {
       StreamController<WorldStateSnapshot>.broadcast();
   static FirebaseSubscription? _firestoreWorldSub;
   static bool _firestoreSyncStarted = false;
+  static Timer? _syncRetryTimer;
+
+  static void _applyCanonicalPayload(String jsonStr) {
+    try {
+      final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
+      if (decoded['error'] != null) {
+        print('[WebGameService canonical sync error] ${decoded['error']}');
+        return;
+      }
+      if (decoded['exists'] == true && decoded['data'] is Map) {
+        final data = Map<String, dynamic>.from(decoded['data'] as Map);
+        final remote = WorldStateSnapshot.fromMap(data);
+        if (remote.rooms.isNotEmpty) {
+          _canonicalState = remote;
+          if (!_worldController.isClosed) {
+            _worldController.add(_canonicalState);
+          }
+        }
+      } else if (decoded['exists'] == false &&
+          getCurrentUserId() != null &&
+          !isCurrentUserAnonymous()) {
+        // Seed Firestore with Sector 7G only when doc genuinely does not exist
+        // and a registered user is signed in (never overwrite from an error/guest).
+        _persistCanonicalState(_canonicalState);
+      }
+    } catch (e) {
+      print('[WebGameService canonical sync parse warning] $e');
+    }
+  }
 
   static void _ensureCanonicalSync() {
     if (_firestoreSyncStarted) return;
     _firestoreSyncStarted = true;
+    _syncRetryTimer?.cancel();
+
+    // Immediate one-shot get fallback so fresh/incognito sessions hydrate right away
+    // even if the live listener is delayed or briefly interrupted.
+    unawaited(() async {
+      try {
+        final raw = await fsGetDoc(_canonicalWorldDocPath);
+        _applyCanonicalPayload(raw);
+      } catch (e) {
+        print('[WebGameService canonical get warning] $e');
+      }
+    }());
 
     try {
-      _firestoreWorldSub = fsListenDoc(_canonicalWorldDocPath, (String jsonStr) {
-        try {
-          final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
-          if (decoded['exists'] == true && decoded['data'] is Map) {
-            final data = Map<String, dynamic>.from(decoded['data'] as Map);
-            final remote = WorldStateSnapshot.fromMap(data);
-            if (remote.rooms.isNotEmpty) {
-              _canonicalState = remote;
-              if (!_worldController.isClosed) {
-                _worldController.add(_canonicalState);
-              }
-            }
-          } else {
-            // Seed Firestore with Sector 7G if not yet initialized
-            _persistCanonicalState(_canonicalState);
-          }
-        } catch (e) {
-          print('[WebGameService canonical sync parse warning] $e');
-        }
-      });
+      _firestoreWorldSub?.callAsFunction();
+      _firestoreWorldSub = fsListenDoc(
+        _canonicalWorldDocPath,
+        _applyCanonicalPayload,
+        onError: (err) {
+          print('[WebGameService canonical listener error] $err');
+          _firestoreSyncStarted = false;
+          _syncRetryTimer?.cancel();
+          _syncRetryTimer = Timer(const Duration(seconds: 2), () {
+            _ensureCanonicalSync();
+          });
+        },
+      );
     } catch (_) {
-      // Safe fallback to in-memory single-world state in non-Firebase environments
+      _firestoreSyncStarted = false;
     }
   }
 

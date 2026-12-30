@@ -1542,11 +1542,20 @@ Future<String> fsGetDoc(String path) async {
 }
 
 @JS('fsListenDoc')
-external JSFunction _fsListenDoc(JSString path, JSFunction callback);
-FirebaseSubscription fsListenDoc(String path, void Function(String) callback) {
+external JSFunction _fsListenDoc(
+  JSString path,
+  JSFunction callback, [
+  JSFunction? onError,
+]);
+FirebaseSubscription fsListenDoc(
+  String path,
+  void Function(String) callback, {
+  void Function(String)? onError,
+}) {
   final jsFunc = _fsListenDoc(
     path.toJS,
     ((JSString str) => callback(str.toDart)).toJS,
+    onError == null ? null : ((JSString err) => onError(err.toDart)).toJS,
   );
   return WebSubscription(jsFunc);
 }

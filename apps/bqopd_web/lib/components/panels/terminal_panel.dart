@@ -1842,8 +1842,8 @@ class _TerminalSingleWorldWorkstationState
           }
           return;
         }
-        final direction = parsed.arg.trim().toLowerCase();
-        if (direction.isEmpty) {
+        final steps = TerminalWorldEngine.parseMoveSteps(parsed.arg);
+        if (steps.isEmpty) {
           if (mounted) {
             setState(() {
               _appendLogs([
@@ -1855,47 +1855,28 @@ class _TerminalSingleWorldWorkstationState
           }
           return;
         }
+
         final allRooms = _allRooms();
-        final nextRoomId = room.exits[direction];
-        final nextRoom = nextRoomId != null ? allRooms[nextRoomId] : null;
-        if (nextRoomId == null || nextRoom == null) {
-          if (mounted) {
-            setState(() {
-              _appendLogs([
-                '> $cmd',
-                'No exit "$direction". Available exits: ${room.exits.keys.join(', ')}',
-              ]);
-              _isBusy = false;
-            });
-          }
-          return;
-        }
-
-        final access = TerminalWorldEngine.canEnterRoom(
-          destination: nextRoom,
-          origin: room,
-          direction: direction,
-          viewerUid: uid,
-          catalog: _mooCatalog(),
-        );
-        if (!access.allowed) {
-          if (kIsWeb) {
-            playTerminalAsciiFx(_consoleFxId, 'denied', '!! ACCESS DENIED !!');
-          }
-          if (mounted) {
-            setState(() {
-              _appendLogs(['> $cmd', 'DENIED: ${access.reason}']);
-              _isBusy = false;
-            });
-          }
-          return;
-        }
-
         final oldRoomId = _currentRoomId;
         final handle = await _ensurePlayerHandle(uid);
 
-        // Exiting a Clone Vat permanently seals it server-side (one-way hatch).
+        // Exiting a Clone Vat permanently deletes it server-side (one-way hatch).
         if (oldRoomId.startsWith('vat_')) {
+          final firstDir = steps.first;
+          final vatNextId = room.exits[firstDir];
+          final vatNextRoom = vatNextId != null ? allRooms[vatNextId] : null;
+          if (vatNextId == null || vatNextRoom == null) {
+            if (mounted) {
+              setState(() {
+                _appendLogs([
+                  '> $cmd',
+                  'No exit "$firstDir". Available exits: ${room.exits.keys.join(', ')}',
+                ]);
+                _isBusy = false;
+              });
+            }
+            return;
+          }
           final sealLines = await _gameService.executeSharedTerminalAction(
             action: 'seal_vat',
             roomId: oldRoomId,
@@ -1936,6 +1917,54 @@ class _TerminalSingleWorldWorkstationState
           return;
         }
 
+        // Walk 1 or more steps deterministically through `allRooms`.
+        final catalog = _mooCatalog();
+        var cursorRoom = room;
+        final walked = <String>[];
+        String? stopMessage;
+        bool wasDenied = false;
+
+        for (final step in steps) {
+          final targetId = cursorRoom.exits[step];
+          final targetRoom = targetId != null ? allRooms[targetId] : null;
+          if (targetId == null || targetRoom == null) {
+            stopMessage =
+                'No exit "$step". Available exits: ${cursorRoom.exits.keys.join(', ')}';
+            break;
+          }
+          final access = TerminalWorldEngine.canEnterRoom(
+            destination: targetRoom,
+            origin: cursorRoom,
+            direction: step,
+            viewerUid: uid,
+            catalog: catalog,
+          );
+          if (!access.allowed) {
+            wasDenied = true;
+            stopMessage = 'DENIED: ${access.reason}';
+            break;
+          }
+          cursorRoom = targetRoom;
+          walked.add(step);
+        }
+
+        if (walked.isEmpty) {
+          if (wasDenied && kIsWeb) {
+            playTerminalAsciiFx(_consoleFxId, 'denied', '!! ACCESS DENIED !!');
+          }
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                '> $cmd',
+                if (stopMessage != null) stopMessage,
+              ]);
+              _isBusy = false;
+            });
+          }
+          return;
+        }
+
+        final finalRoomId = cursorRoom.id;
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         if (!oldRoomId.startsWith('cube_')) {
           await _gameService.publishRoomChatEvent(
@@ -1945,7 +1974,7 @@ class _TerminalSingleWorldWorkstationState
               actorHandle: handle,
               verb: 'leave',
               text: '',
-              direction: direction,
+              direction: walked.first,
               timestampMs: nowMs,
             ),
           );
@@ -1955,28 +1984,34 @@ class _TerminalSingleWorldWorkstationState
           TerminalPlayerSession(
             uid: uid,
             handle: handle,
-            currentRoomId: nextRoomId,
+            currentRoomId: finalRoomId,
             updatedAtMs: nowMs,
           ),
         );
         _subscribeToLiveRoom(
-          nextRoomId,
-          announceArrival:
-              !nextRoomId.startsWith('cube_') && !nextRoomId.startsWith('vat_'),
-          arrivalDirection: TerminalWorldEngine.oppositeDirection(direction),
+          finalRoomId,
+          announceArrival: !finalRoomId.startsWith('cube_') &&
+              !finalRoomId.startsWith('vat_'),
+          arrivalDirection: TerminalWorldEngine.oppositeDirection(walked.last),
         );
-        await _sendPresenceHeartbeat(nextRoomId, uid);
+        await _sendPresenceHeartbeat(finalRoomId, uid);
+        if (wasDenied && kIsWeb) {
+          playTerminalAsciiFx(_consoleFxId, 'denied', '!! ACCESS DENIED !!');
+        }
         if (mounted) {
           setState(() {
             _appendLogs(
               [
                 '> $cmd',
+                if (walked.length > 1)
+                  'Walked ${walked.length} steps (${walked.join(" → ")}).',
+                if (stopMessage != null) stopMessage,
                 ...TerminalWorldEngine.describeLiveRoom(
-                  room: _roomWithLiveNpcs(nextRoom),
+                  room: _roomWithLiveNpcs(cursorRoom),
                   onlinePlayers: const [],
                   viewerId: uid,
                   entities: _entitiesWithLiveNpcs(),
-                  liveObjects: _liveObjectsInRoom(nextRoomId),
+                  liveObjects: _liveObjectsInRoom(finalRoomId),
                 ),
               ],
               forceScroll: true,

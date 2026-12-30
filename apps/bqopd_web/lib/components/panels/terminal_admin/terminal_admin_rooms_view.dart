@@ -177,12 +177,35 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
         ? _rMapLabel.trim()
         : null;
 
+    final nextExits = _parseExits(_rExitsSpec);
+    final reconciledExitDoors = <String, String>{};
+    if (existing != null && existing.exitDoors.isNotEmpty) {
+      // Track which door belonged to each target room so moving an exit
+      // (e.g. north=room_apt_201 -> west=room_apt_201) moves its door binding,
+      // while removing an exit drops the stale door instead of blocking a new exit.
+      final doorByTargetRoom = <String, String>{};
+      existing.exitDoors.forEach((oldDir, doorId) {
+        final oldTarget = existing.exits[oldDir];
+        if (oldTarget != null && oldTarget.isNotEmpty) {
+          doorByTargetRoom[oldTarget] = doorId;
+        }
+      });
+      nextExits.forEach((dir, target) {
+        final oldTarget = existing.exits[dir];
+        if (oldTarget == target && existing.exitDoors.containsKey(dir)) {
+          reconciledExitDoors[dir] = existing.exitDoors[dir]!;
+        } else if (doorByTargetRoom.containsKey(target)) {
+          reconciledExitDoors[dir] = doorByTargetRoom[target]!;
+        }
+      });
+    }
+
     final room = WorldRoom(
       id: cleanId,
       sectorId: _rSectorId.trim().isEmpty ? 'sector_7g' : _rSectorId.trim(),
       title: cleanTitle,
       description: _rDescription.trim(),
-      exits: _parseExits(_rExitsSpec),
+      exits: nextExits,
       linkedPageIds: existing?.linkedPageIds ?? const [],
       gridSpec: gridSpec,
       objects: existing?.objects ?? const [],
@@ -193,7 +216,7 @@ class _TerminalAdminRoomsViewState extends State<TerminalAdminRoomsView> {
       reentryBlocked: existing?.reentryBlocked ?? false,
       ownerId: existing?.ownerId,
       doorObjectId: existing?.doorObjectId,
-      exitDoors: existing?.exitDoors ?? const {},
+      exitDoors: reconciledExitDoors,
       cityX: cityX,
       cityY: cityY,
       streetFacing: streetFacing,

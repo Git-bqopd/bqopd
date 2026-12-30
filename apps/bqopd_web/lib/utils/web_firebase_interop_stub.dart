@@ -119,8 +119,9 @@ Future<String> fsGetDoc(String path) async => '{"exists": false}';
 
 FirebaseSubscription fsListenDoc(
     String path,
-    void Function(String) dartCallback,
-    ) =>
+    void Function(String) dartCallback, {
+    void Function(String)? onError,
+    }) =>
     StubSubscription();
 
 FirebaseSubscription fsListenQuery(

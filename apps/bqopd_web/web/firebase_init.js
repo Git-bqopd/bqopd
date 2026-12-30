@@ -1192,7 +1192,7 @@ window.fsGetDoc = function(path) {
     });
 };
 
-window.fsListenDoc = function(path, dartCallback) {
+window.fsListenDoc = function(path, dartCallback, onErrorCallback) {
   var disposed = false;
   var realUnsub = null;
   function attach() {
@@ -1207,7 +1207,14 @@ window.fsListenDoc = function(path, dartCallback) {
           data: d.exists ? serializeFirebaseData(d.data()) : null
         }));
       },
-      function(err) { console.error("fsListenDoc error on path " + path + ":", err); }
+      function(err) {
+        if (disposed) return;
+        if (typeof onErrorCallback === 'function') {
+          onErrorCallback(err && err.message ? err.message : String(err));
+        } else {
+          console.error("fsListenDoc error on path " + path + ":", err);
+        }
+      }
     );
   }
   if (typeof window.ensureAppCheckReady === 'function') {
