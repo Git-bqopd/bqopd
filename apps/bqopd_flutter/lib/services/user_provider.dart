@@ -13,7 +13,7 @@ class UserProvider with ChangeNotifier {
   UserProvider() {
     FirebaseAuth.instance.authStateChanges().listen((User? user) {
       _user = user;
-      if (user != null) {
+      if (user != null && !user.isAnonymous) {
         _fetchUserData(user.uid);
       } else {
         _userAccount = null;
@@ -29,8 +29,8 @@ class UserProvider with ChangeNotifier {
   UserProfile? get userProfile => _userProfile;
   UserAccount? get userAccount => _userAccount;
   Map<String, bool> get socialButtonVisibility => _socialButtonVisibility;
-  bool get isLoggedIn => _user != null;
-  String? get currentUserId => _user?.uid;
+  bool get isLoggedIn => _user != null && !_user!.isAnonymous;
+  String? get currentUserId => (_user != null && !_user!.isAnonymous) ? _user!.uid : null;
   bool get isLoading => _isLoading;
 
   bool get isAdmin {
@@ -98,7 +98,7 @@ class UserProvider with ChangeNotifier {
   }
 
   Future<void> _savePreferences() async {
-    if (_user == null) return;
+    if (_user == null || _user!.isAnonymous) return;
     try {
       await FirebaseFirestore.instance.collection('Users').doc(_user!.uid).update({
         'preferences.socialButtons': _socialButtonVisibility

@@ -102,8 +102,9 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
   }
 
   void _onUserChanged(AuthUserChanged event, Emitter<AuthState> emit) {
-    if (event.user != null) {
-      emit(AuthState(status: AuthStatus.authenticated, user: event.user));
+    final user = event.user;
+    if (user != null && !user.isAnonymous) {
+      emit(AuthState(status: AuthStatus.authenticated, user: user));
     } else {
       emit(const AuthState(status: AuthStatus.unauthenticated));
     }

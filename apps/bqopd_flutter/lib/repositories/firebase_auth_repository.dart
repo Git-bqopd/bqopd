@@ -9,7 +9,9 @@ class FirebaseAuthRepository implements IAuthRepository {
 
   @override
   Stream<AuthUser?> get authStateChanges => _auth.authStateChanges().map((u) {
-    return u != null ? AuthUser(uid: u.uid, email: u.email) : null;
+    return u != null
+        ? AuthUser(uid: u.uid, email: u.email, isAnonymous: u.isAnonymous)
+        : null;
   });
 
   @override
@@ -101,6 +103,8 @@ class FirebaseAuthRepository implements IAuthRepository {
   @override
   AuthUser? get currentUser {
     final u = _auth.currentUser;
-    return u != null ? AuthUser(uid: u.uid, email: u.email) : null;
+    return u != null
+        ? AuthUser(uid: u.uid, email: u.email, isAnonymous: u.isAnonymous)
+        : null;
   }
 }

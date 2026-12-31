@@ -244,7 +244,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
   void _listenToViewerAccount() {
     if (!kIsWeb) return;
     final uid = component.authState?.user?.uid ?? getCurrentUserId();
-    if (uid == null || uid.isEmpty) {
+    if (uid == null || uid.isEmpty || isCurrentUserAnonymous()) {
       _viewerAccountSub?.cancel();
       _viewerAccountSub = null;
       _checkedUid = null;
@@ -286,7 +286,7 @@ class _FanzineReaderPageState extends State<FanzineReaderPage> {
     _cancelSubscription(_likesUnsub);
     _likesUnsub = null;
     final uid = getCurrentUserId();
-    if (uid == null) {
+    if (uid == null || uid.isEmpty || isCurrentUserAnonymous()) {
       if (mounted) setState(() => _likedImageIds = {});
       return;
     }

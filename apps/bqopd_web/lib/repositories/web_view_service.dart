@@ -28,6 +28,7 @@ class WebViewService implements IViewService {
   final SessionStorageReader? _storageReader;
   final SessionStorageWriter? _storageWriter;
   final String? Function() _currentUserIdProvider;
+  final bool Function() _isAnonymousProvider;
   final Future<void> Function(String path, String dataJson) _updateDocFn;
   final Future<String> Function(String path, String dataJson) _addDocFn;
 
@@ -36,11 +37,13 @@ class WebViewService implements IViewService {
     SessionStorageReader? storageReader,
     SessionStorageWriter? storageWriter,
     String? Function()? currentUserIdProvider,
+    bool Function()? isAnonymousProvider,
     Future<void> Function(String path, String dataJson)? updateDocFn,
     Future<String> Function(String path, String dataJson)? addDocFn,
   })  : _storageReader = storageReader,
         _storageWriter = storageWriter,
         _currentUserIdProvider = currentUserIdProvider ?? getCurrentUserId,
+        _isAnonymousProvider = isAnonymousProvider ?? isCurrentUserAnonymous,
         _updateDocFn = updateDocFn ?? fsUpdateDoc,
         _addDocFn = addDocFn ?? fsAddDoc;
 
@@ -161,7 +164,9 @@ class WebViewService implements IViewService {
 
       try {
         final String? uid = _currentUserIdProvider();
-        final bool isAuthenticated = uid != null && uid.isNotEmpty;
+        final bool isAnonymous = _isAnonymousProvider();
+        final bool isAuthenticated =
+            uid != null && uid.isNotEmpty && !isAnonymous;
         final String counterField = resolveCounterField(
           type: type,
           isAuthenticated: isAuthenticated,

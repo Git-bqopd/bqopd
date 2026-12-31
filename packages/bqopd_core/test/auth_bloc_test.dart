@@ -129,4 +129,44 @@ void main() {
       await sub.cancel();
     });
   });
+
+  group('AuthBloc AuthUserChanged', () {
+    late _FakeAuthRepository repository;
+    late AuthBloc bloc;
+
+    setUp(() {
+      repository = _FakeAuthRepository();
+      bloc = AuthBloc(repository: repository);
+    });
+
+    tearDown(() async {
+      await bloc.close();
+      await repository.dispose();
+    });
+
+    test('emits unauthenticated for anonymous users', () async {
+      final emitted = <AuthState>[];
+      final sub = bloc.stream.listen(emitted.add);
+
+      bloc.add(AuthUserChanged(const AuthUser(uid: 'anon_clone_1', isAnonymous: true)));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(emitted, [const AuthState(status: AuthStatus.unauthenticated)]);
+
+      await sub.cancel();
+    });
+
+    test('emits authenticated for registered users', () async {
+      const user = AuthUser(uid: 'user_1', email: 'reader@example.com');
+      final emitted = <AuthState>[];
+      final sub = bloc.stream.listen(emitted.add);
+
+      bloc.add(AuthUserChanged(user));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(emitted, [const AuthState(status: AuthStatus.authenticated, user: user)]);
+
+      await sub.cancel();
+    });
+  });
 }

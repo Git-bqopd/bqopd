@@ -29,7 +29,7 @@ import urllib.request
 
 import firebase_admin
 from firebase_admin import auth, firestore, storage
-from firebase_functions import https_fn
+from firebase_functions import https_fn, scheduler_fn
 from firebase_functions.options import set_global_options
 from firebase_functions.params import SecretParam
 from PIL import Image, ImageDraw, ImageFont
@@ -5383,3 +5383,181 @@ def terminal_action(req: https_fn.CallableRequest) -> Dict[str, Any]:
     )
 
   return _run(transaction)
+
+
+# ---------------------------------------------------------------------------
+# Scheduled Cleanup: Stale Anonymous Auth Users & Orphaned Guest Clone Docs
+# ---------------------------------------------------------------------------
+
+_ANON_AUTH_MAX_AGE_DAYS = 14
+_ANON_AUTH_MAX_DELETES_PER_RUN = 500
+_ANON_AUTH_DELETE_BATCH_SIZE = 100
+_MS_PER_DAY = 86_400_000
+
+
+def _is_anonymous_auth_user(user: Any) -> bool:
+  """Returns True only when a Firebase Auth UserRecord is strictly anonymous."""
+  if getattr(user, "provider_data", None):
+    return False
+  if getattr(user, "email", None):
+    return False
+  if getattr(user, "phone_number", None):
+    return False
+  if getattr(user, "custom_claims", None):
+    return False
+  return True
+
+
+def _user_last_activity_ms(user: Any) -> Optional[int]:
+  """Returns the newest valid activity timestamp (ms since epoch) for a user."""
+  meta = getattr(user, "user_metadata", None)
+  if meta is None:
+    return None
+  candidates: List[int] = []
+  for attr in (
+      "last_refresh_timestamp",
+      "last_sign_in_timestamp",
+      "creation_timestamp",
+  ):
+    val = getattr(meta, attr, None)
+    if isinstance(val, (int, float)) and val > 0:
+      candidates.append(int(val))
+  return max(candidates) if candidates else None
+
+
+def _delete_collection_docs(col_ref: Any, batch_limit: int = 200) -> int:
+  """Deletes all documents inside a subcollection reference."""
+  deleted = 0
+  for snap in col_ref.limit(batch_limit).stream():
+    snap.reference.delete()
+    deleted += 1
+  return deleted
+
+
+def _cleanup_orphaned_guest_clone_docs(db: Any, uid: str) -> int:
+  """Removes orphaned terminal Firestore documents for a deleted anonymous UID."""
+  deleted_docs = 0
+  ent_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/entities/{uid}")
+  ent_snap = ent_ref.get()
+  if ent_snap.exists:
+    ent_data = ent_snap.to_dict() or {}
+    current_room_id = str(ent_data.get("currentRoomId") or "").strip()
+    vat_room_id = str(ent_data.get("vatRoomId") or "").strip()
+
+    if current_room_id:
+      pres_ref = db.document(
+          f"{_TERMINAL_LIVE_ROOT}/rooms/{current_room_id}/presence/{uid}"
+      )
+      if pres_ref.get().exists:
+        pres_ref.delete()
+        deleted_docs += 1
+
+    if vat_room_id and vat_room_id.startswith(f"vat_{uid}_"):
+      vat_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/rooms/{vat_room_id}")
+      for sub_name in ("events", "presence"):
+        deleted_docs += _delete_collection_docs(vat_ref.collection(sub_name))
+      if vat_ref.get().exists:
+        vat_ref.delete()
+        deleted_docs += 1
+
+    if ent_data.get("isGuestClone") is not False:
+      ent_ref.delete()
+      deleted_docs += 1
+
+  clone_npc_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/npcs/clone_{uid}")
+  clone_npc_snap = clone_npc_ref.get()
+  if clone_npc_snap.exists:
+    clone_npc_data = clone_npc_snap.to_dict() or {}
+    if clone_npc_data.get("isGuestClone") is True:
+      clone_npc_ref.delete()
+      deleted_docs += 1
+
+  return deleted_docs
+
+
+def _cleanup_stale_anonymous_users(
+    db: Any,
+    *,
+    now_ms: Optional[int] = None,
+    max_age_days: int = _ANON_AUTH_MAX_AGE_DAYS,
+    max_deletes: int = _ANON_AUTH_MAX_DELETES_PER_RUN,
+    batch_size: int = _ANON_AUTH_DELETE_BATCH_SIZE,
+) -> Dict[str, Any]:
+  """Finds and deletes stale anonymous Firebase Auth users and their orphaned clone docs."""
+  effective_now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+  clamped_days = max(1, min(365, int(max_age_days)))
+  cutoff_ms = effective_now_ms - clamped_days * _MS_PER_DAY
+
+  scanned = 0
+  stale_uids: List[str] = []
+  page_token: Optional[str] = None
+
+  while len(stale_uids) < max_deletes:
+    page = auth.list_users(page_token=page_token, max_results=1000)
+    for user in getattr(page, "users", []) or []:
+      scanned += 1
+      if not _is_anonymous_auth_user(user):
+        continue
+      last_activity = _user_last_activity_ms(user)
+      if last_activity is None or last_activity >= cutoff_ms:
+        continue
+      stale_uids.append(user.uid)
+      if len(stale_uids) >= max_deletes:
+        break
+    page_token = getattr(page, "next_page_token", None)
+    if not page_token:
+      break
+
+  deleted_auth = 0
+  auth_errors = 0
+  deleted_docs = 0
+
+  for i in range(0, len(stale_uids), batch_size):
+    chunk = stale_uids[i : i + batch_size]
+    result = auth.delete_users(chunk)
+    failed_indices = set()
+    for err in getattr(result, "errors", []) or []:
+      idx = getattr(err, "index", None)
+      if isinstance(idx, int):
+        failed_indices.add(idx)
+      auth_errors += 1
+
+    for idx, uid in enumerate(chunk):
+      if idx in failed_indices:
+        continue
+      deleted_auth += 1
+      try:
+        deleted_docs += _cleanup_orphaned_guest_clone_docs(db, uid)
+      except Exception as exc:
+        print(
+            f"[cleanup_stale_anonymous_users] Firestore cleanup error for {uid}: "
+            f"{_redact_secrets(exc)}"
+        )
+
+  summary = {
+      "scanned": scanned,
+      "stale_found": len(stale_uids),
+      "deleted_auth_users": deleted_auth,
+      "auth_delete_errors": auth_errors,
+      "deleted_firestore_docs": deleted_docs,
+      "cutoff_days": clamped_days,
+  }
+  print(f"[cleanup_stale_anonymous_users] {json.dumps(summary)}")
+  return summary
+
+
+@scheduler_fn.on_schedule(
+    schedule="every 24 hours",
+    memory=256,
+    timeout_sec=300,
+)
+def cleanup_stale_anonymous_users(event: scheduler_fn.ScheduledEvent) -> None:
+  """Daily scheduled job removing stale anonymous Auth users and orphaned clone docs."""
+  del event  # Unused; triggered on schedule.
+  raw_days = os.environ.get("ANON_AUTH_MAX_AGE_DAYS", "")
+  try:
+    max_age_days = int(raw_days) if raw_days.strip() else _ANON_AUTH_MAX_AGE_DAYS
+  except ValueError:
+    max_age_days = _ANON_AUTH_MAX_AGE_DAYS
+  db = firestore.client()
+  _cleanup_stale_anonymous_users(db, max_age_days=max_age_days)

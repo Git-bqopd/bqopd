@@ -1427,7 +1427,7 @@ Future<Map<String, dynamic>> getAuthClaims({bool forceRefresh = false}) async {
 @JS('onAuthStateChangedListener')
 external void _onAuthStateChangedListener(JSFunction callback);
 void onAuthStateChangedListener(void Function(String?, String?) callback) {
-  _onAuthStateChangedListener(((JSString? uid, JSString? email) {
+  _onAuthStateChangedListener(((JSString? uid, JSString? email, JSBoolean? _) {
     callback(uid?.toDart, email?.toDart);
   }).toJS);
 }

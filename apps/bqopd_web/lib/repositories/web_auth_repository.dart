@@ -25,6 +25,9 @@ external JSString? _getCurrentUserId();
 @JS('getCurrentUserEmail')
 external JSString? _getCurrentUserEmail();
 
+@JS('isCurrentUserAnonymous')
+external JSBoolean _isCurrentUserAnonymous();
+
 @JS('onAuthStateChangedListener')
 external void _onAuthStateChangedListener(JSFunction callback);
 
@@ -33,11 +36,12 @@ class WebAuthRepository implements IAuthRepository {
   final StreamController<AuthUser?> _authController = StreamController<AuthUser?>.broadcast();
 
   WebAuthRepository() {
-    _onAuthStateChangedListener(((JSString? uid, JSString? email) {
+    _onAuthStateChangedListener(((JSString? uid, JSString? email, JSBoolean? isAnonymous) {
       if (uid != null) {
         _authController.add(AuthUser(
           uid: uid.toDart,
           email: email?.toDart,
+          isAnonymous: isAnonymous?.toDart ?? false,
         ));
       } else {
         _authController.add(null);
@@ -101,7 +105,11 @@ class WebAuthRepository implements IAuthRepository {
     final uid = _getCurrentUserId()?.toDart;
     final email = _getCurrentUserEmail()?.toDart;
     if (uid != null) {
-      return AuthUser(uid: uid, email: email);
+      return AuthUser(
+        uid: uid,
+        email: email,
+        isAnonymous: _isCurrentUserAnonymous().toDart,
+      );
     }
     return null;
   }

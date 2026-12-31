@@ -454,8 +454,27 @@ window.ensureGoogleMapsPlaces = function() {
   return _googleMapsPromise;
 };
 
+function _withLocalAuthPersistence(signInFn) {
+  var auth = firebase.auth();
+  var localPersistence = (firebase.auth.Auth && firebase.auth.Auth.Persistence && firebase.auth.Auth.Persistence.LOCAL) || 'local';
+  var nonePersistence = (firebase.auth.Auth && firebase.auth.Auth.Persistence && firebase.auth.Auth.Persistence.NONE) || 'none';
+  var prevUser = auth.currentUser;
+  return auth.setPersistence(localPersistence).catch(function(err) {
+    console.warn('[auth] Could not restore LOCAL persistence:', err);
+  }).then(signInFn).catch(function(err) {
+    if (prevUser && prevUser.isAnonymous && auth.currentUser && auth.currentUser.uid === prevUser.uid) {
+      return auth.setPersistence(nonePersistence).catch(function() {}).then(function() {
+        throw err;
+      });
+    }
+    throw err;
+  });
+}
+
 window.loginWithFirebase = function(email, password) {
-  return firebase.auth().signInWithEmailAndPassword(email, password);
+  return _withLocalAuthPersistence(function() {
+    return firebase.auth().signInWithEmailAndPassword(email, password);
+  });
 };
 
 var BQOPD_RESERVED_HANDLES = new Set([
@@ -521,7 +540,9 @@ window.registerWithFirebase = function(email, password, username) {
       throw new Error('Username @' + cleanHandle + ' is already taken.');
     }
 
-    return firebase.auth().createUserWithEmailAndPassword(cleanEmail, password);
+    return _withLocalAuthPersistence(function() {
+      return firebase.auth().createUserWithEmailAndPassword(cleanEmail, password);
+    });
   }).then(function(userCredential) {
     var user = userCredential.user;
     var serverNow = firebase.firestore.FieldValue.serverTimestamp();
@@ -705,7 +726,9 @@ window.signInWithGoogle = async function() {
   var provider = new firebase.auth.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
-    var result = await firebase.auth().signInWithPopup(provider);
+    var result = await _withLocalAuthPersistence(function() {
+      return firebase.auth().signInWithPopup(provider);
+    });
     var user = (result && result.user) ? result.user : firebase.auth().currentUser;
     if (!user) {
       throw new Error('Google sign-in did not return a user.');
@@ -715,7 +738,9 @@ window.signInWithGoogle = async function() {
     var code = (err && err.code) ? String(err.code) : '';
     if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
       try {
-        await firebase.auth().signInWithRedirect(provider);
+        await _withLocalAuthPersistence(function() {
+          return firebase.auth().signInWithRedirect(provider);
+        });
         return {
           status: 'redirecting',
           needsHandle: false
@@ -1144,7 +1169,11 @@ window.getAuthClaims = function(forceRefresh) {
 };
 window.onAuthStateChangedListener = function(callback) {
   firebase.auth().onAuthStateChanged(function(user) {
-    callback(user ? user.uid : null, user ? user.email : null);
+    callback(
+      user ? user.uid : null,
+      user ? user.email : null,
+      !!(user && user.isAnonymous)
+    );
   });
 };
 

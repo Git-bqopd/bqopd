@@ -42,6 +42,7 @@ void main() {
     late List<({String path, Map<String, dynamic> payload})> logs;
     late Map<String, String> mockSessionStorage;
     String? activeUid;
+    bool activeIsAnonymous = false;
 
     setUp(() {
       WebViewService.resetSessionCacheForTesting();
@@ -49,6 +50,7 @@ void main() {
       logs = [];
       mockSessionStorage = {};
       activeUid = null;
+      activeIsAnonymous = false;
     });
 
     WebViewService buildService() {
@@ -57,6 +59,7 @@ void main() {
         storageReader: (key) => mockSessionStorage[key],
         storageWriter: (key, val) => mockSessionStorage[key] = val,
         currentUserIdProvider: () => activeUid,
+        isAnonymousProvider: () => activeIsAnonymous,
         updateDocFn: (path, dataJson) async {
           updates.add((
           path: path,
@@ -163,6 +166,29 @@ void main() {
       );
 
       expect(updates, isEmpty);
+      expect(logs, isEmpty);
+    });
+
+    test('treats anonymous UIDs as guests for counters and skips view_logs', () async {
+      activeUid = 'anon_clone_uid_99';
+      activeIsAnonymous = true;
+      final service = buildService();
+
+      await service.recordView(
+        imageId: 'img_guest_01',
+        pageId: 'page_1',
+        fanzineId: 'fz_003',
+        fanzineTitle: 'Guest Zine',
+        type: ViewType.list,
+      );
+
+      expect(updates, hasLength(1));
+      expect(
+        updates.single.payload,
+        equals({
+          'anonListCount': {'__op': 'increment', 'value': 1},
+        }),
+      );
       expect(logs, isEmpty);
     });
   });

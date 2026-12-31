@@ -20,19 +20,19 @@ function isEmailVerified() {
 }
 
 function isAdmin() {
-  return isSignedIn() && request.auth.token.get('admin', false) == true;
+  return isRegisteredUser() && request.auth.token.get('admin', false) == true;
 }
 
 function isModerator() {
-  return isSignedIn() && request.auth.token.get('moderator', false) == true;
+  return isRegisteredUser() && request.auth.token.get('moderator', false) == true;
 }
 
 function isCurator() {
-  return isSignedIn() && request.auth.token.get('curator', false) == true;
+  return isRegisteredUser() && request.auth.token.get('curator', false) == true;
 }
 
 function isTerminalGM() {
-  return isSignedIn() && request.auth.token.get('terminalGM', false) == true;
+  return isRegisteredUser() && request.auth.token.get('terminalGM', false) == true;
 }
 
 // Any authorized staff member (Admin, Moderator, or Curator)
@@ -136,23 +136,23 @@ match /Users/{userDocId} {
            );
   }
 
-  allow read: if isSignedIn() && request.auth.uid == userDocId;
-  allow create: if isSignedIn() && request.auth.uid == userDocId &&
+  allow read: if isRegisteredUser() && request.auth.uid == userDocId;
+  allow create: if isRegisteredUser() && request.auth.uid == userDocId &&
                    (hasNoPrivilegedRoleFields(request.resource.data) || isAdmin()) &&
                    (request.resource.data.get('businessProfileId', '') == '' || isAdmin()) &&
                    isValidUserPayload(request.resource.data);
-  allow update: if isSignedIn() && request.auth.uid == userDocId &&
+  allow update: if isRegisteredUser() && request.auth.uid == userDocId &&
                    (doesNotModifyRoleFields() || isAdmin()) &&
                    (isValidBusinessProfileIdUpdate() || isAdmin()) &&
                    isValidUserPayload(request.resource.data);
-  allow delete: if isSignedIn() && request.auth.uid == userDocId && (
+  allow delete: if isRegisteredUser() && request.auth.uid == userDocId && (
                    isAdmin() ||
                    resource.data.get('businessProfileId', '') == '' ||
                    !exists(/databases/$(database)/documents/profiles/$(resource.data.get('businessProfileId', '')))
                  );
 
   match /{subpath=**} {
-    allow read, write: if isSignedIn() && request.auth.uid == userDocId;
+    allow read, write: if isRegisteredUser() && request.auth.uid == userDocId;
   }
 }
 
@@ -199,14 +199,14 @@ match /profiles/{profileId} {
 
   // 2. Create/Update/Delete: Profile owner, assigned managers (managed profiles), or Admin
   // Role fields cannot be self-assigned on create or modified on update unless Admin.
-  allow create: if isSignedIn() && (
+  allow create: if isRegisteredUser() && (
     (request.auth.uid == profileId && request.resource.data.get('isManaged', false) == false) ||
     isValidManagedProfileCreate(request.resource.data) ||
     isAdmin()
   ) && (hasNoPrivilegedRoleFields(request.resource.data) || isAdmin())
     && isValidProfilePayload(request.resource.data);
 
-  allow update: if isSignedIn() && (
+  allow update: if isRegisteredUser() && (
     (
       (
         request.auth.uid == profileId ||
@@ -231,7 +231,7 @@ match /profiles/{profileId} {
     )
   );
 
-  allow delete: if isSignedIn() && (
+  allow delete: if isRegisteredUser() && (
     request.auth.uid == profileId ||
     request.auth.uid in resource.data.get('managers', []) ||
     isAdmin()
@@ -252,7 +252,7 @@ match /profiles/{profileId} {
 // Roles Mirror & Audit Log (Settings Console)
 // ===========================================================================
 match /roles/{userId} {
-  allow read: if isAdmin() || isModerator() || (isSignedIn() && request.auth.uid == userId);
+  allow read: if isAdmin() || isModerator() || (isRegisteredUser() && request.auth.uid == userId);
   // Writes are strictly performed by Cloud Functions (Admin SDK)
   allow write: if false;
 }
@@ -286,7 +286,7 @@ match /reports/{reportId} {
 // ===========================================================================
 match /images/{id} {
   function isImageUploader() {
-    return isSignedIn() && (
+    return isRegisteredUser() && (
       resource.data.get('uploaderId', '') == request.auth.uid ||
       resource.data.get('uid', '') == request.auth.uid
     );
@@ -394,8 +394,8 @@ match /images/{id} {
                  isImageUploader() ||
                  isStaff();
 
-  // Create: Must be signed in and must be the uploader; public 'published' requires email_verified or staff
-  allow create: if isSignedIn() &&
+  // Create: Must be registered and must be the uploader; public 'published' requires email_verified or staff
+  allow create: if isRegisteredUser() &&
                    request.resource.data.get('uploaderId', request.resource.data.get('uid', '')) == request.auth.uid &&
                    request.resource.data.get('tags', {}) is map &&
                    (request.resource.data.get('status', 'draft') != 'published' || isEmailVerified() || isStaff()) &&
@@ -403,7 +403,7 @@ match /images/{id} {
 
   // Update: Uploader, Staff, bounded single-counter deltas, append-only usedInFanzines
   // on published images, bounded single-key hashtag updates, or guest +1 view counts
-  allow update: if (isSignedIn() && (
+  allow update: if (isRegisteredUser() && (
     (
       isImageUploader() &&
       (request.resource.data.get('status', 'draft') != 'published' || isEmailVerified() || isStaff()) &&
@@ -415,7 +415,7 @@ match /images/{id} {
     isValidHashtagVoteUpdate()
   )) || isValidGuestImageViewIncrement();
 
-  allow delete: if isSignedIn() && (
+  allow delete: if isRegisteredUser() && (
     isImageUploader() || isAdmin() || isModerator()
   );
 }
@@ -433,17 +433,17 @@ match /fanzines/{id} {
   }
 
   function isFanzineOwner() {
-    return isSignedIn() && resource.data.ownerId == request.auth.uid;
+    return isRegisteredUser() && resource.data.ownerId == request.auth.uid;
   }
   function isFanzineEditor() {
-    return isSignedIn() && (
+    return isRegisteredUser() && (
       (isModerator() && request.auth.uid in resource.data.get('editors', [])) ||
       resource.data.get('editorId', '') == request.auth.uid ||
       request.auth.uid in resource.data.get('editors', [])
     );
   }
   function isFanzineCurator() {
-    return isSignedIn() && isCurator() && request.auth.uid in resource.data.get('curators', []);
+    return isRegisteredUser() && isCurator() && request.auth.uid in resource.data.get('curators', []);
   }
 
   // Published fanzines are public (isLive == true or status == 'live');
@@ -452,7 +452,7 @@ match /fanzines/{id} {
                  resource.data.get('status', '') == 'live' ||
                  isFanzineOwner() || isFanzineEditor() || isFanzineCurator() || isStaff();
 
-  allow create: if isSignedIn() &&
+  allow create: if isRegisteredUser() &&
                    request.resource.data.ownerId == request.auth.uid &&
                    (
                      (request.resource.data.get('isLive', false) != true &&
@@ -482,7 +482,7 @@ match /fanzines/{id} {
     );
   }
   function canEditParentFanzine() {
-    return isSignedIn() && (
+    return isRegisteredUser() && (
       parentFanzine().ownerId == request.auth.uid ||
       parentFanzine().get('editorId', '') == request.auth.uid ||
       request.auth.uid in parentFanzine().get('editors', []) ||
@@ -529,7 +529,7 @@ function isValidHandle(h) {
 
 match /shortcodes/{id} {
   allow read: if true;
-  allow create: if isSignedIn()
+  allow create: if isRegisteredUser()
                 && id.matches('^[A-Za-z0-9_-]{1,64}$')
                 && isNotReservedSlug(id.lower())
                 && !exists(/databases/$(database)/documents/shortcodes/$(id))
@@ -542,7 +542,6 @@ match /shortcodes/{id} {
                     isValidHandle(id.lower()) && (
                     request.resource.data.contentId == request.auth.uid ||
                     (
-                      isRegisteredUser() &&
                       existsAfter(/databases/$(database)/documents/profiles/$(request.resource.data.contentId)) &&
                       getAfter(/databases/$(database)/documents/profiles/$(request.resource.data.contentId)).data.get('isManaged', false) == true &&
                       request.auth.uid in getAfter(/databases/$(database)/documents/profiles/$(request.resource.data.contentId)).data.get('managers', [])
@@ -552,7 +551,6 @@ match /shortcodes/{id} {
                   (request.resource.data.type == 'fanzine' &&
                     !exists(/databases/$(database)/documents/usernames/$(id.lower())) && (
                     isStaff() || (
-                      isRegisteredUser() &&
                       existsAfter(/databases/$(database)/documents/fanzines/$(request.resource.data.contentId)) && (
                         getAfter(/databases/$(database)/documents/fanzines/$(request.resource.data.contentId)).data.get('ownerId', '') == request.auth.uid ||
                         getAfter(/databases/$(database)/documents/fanzines/$(request.resource.data.contentId)).data.get('editorId', '') == request.auth.uid ||
@@ -563,7 +561,6 @@ match /shortcodes/{id} {
                   (request.resource.data.type == 'image' &&
                     !exists(/databases/$(database)/documents/usernames/$(id.lower())) && (
                     isStaff() || (
-                      isRegisteredUser() &&
                       existsAfter(/databases/$(database)/documents/images/$(request.resource.data.contentId)) && (
                         getAfter(/databases/$(database)/documents/images/$(request.resource.data.contentId)).data.get('uid', '') == request.auth.uid ||
                         getAfter(/databases/$(database)/documents/images/$(request.resource.data.contentId)).data.get('uploaderId', '') == request.auth.uid
@@ -576,7 +573,7 @@ match /shortcodes/{id} {
 
 match /usernames/{handle} {
   allow read: if true;
-  allow create: if isSignedIn()
+  allow create: if isRegisteredUser()
                 && isValidHandle(handle)
                 && !('email' in request.resource.data)
                 && !exists(/databases/$(database)/documents/usernames/$(handle))
@@ -589,7 +586,6 @@ match /usernames/{handle} {
                     request.resource.data.uid.size() > 0 &&
                     request.resource.data.uid.size() <= 128 && (
                       request.resource.data.uid == request.auth.uid || (
-                        isRegisteredUser() &&
                         request.resource.data.get('isManaged', false) == true &&
                         existsAfter(/databases/$(database)/documents/profiles/$(request.resource.data.uid)) &&
                         getAfter(/databases/$(database)/documents/profiles/$(request.resource.data.uid)).data.get('isManaged', false) == true &&
@@ -598,7 +594,7 @@ match /usernames/{handle} {
                     )
                   )
                 );
-  allow update: if isSignedIn()
+  allow update: if isRegisteredUser()
                 && !('email' in request.resource.data)
                 && (
                   isAdmin() ||
@@ -650,13 +646,11 @@ match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId} {
 match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/events/{eventId} {
   allow read: if (!roomId.matches('^cube_.*') && !roomId.matches('^vat_.*')) ||
                  isTerminalGM() || isAdmin() ||
-                 (isSignedIn() && (
-                   roomId == 'cube_' + request.auth.uid ||
-                   roomId.matches('^vat_' + request.auth.uid + '_.*')
-                 ));
+                 (isRegisteredUser() && roomId == 'cube_' + request.auth.uid) ||
+                 (isSignedIn() && roomId.matches('^vat_' + request.auth.uid + '_.*'));
   allow create: if isSignedIn() &&
                    ((!roomId.matches('^cube_.*') && !roomId.matches('^vat_.*')) ||
-                    roomId == 'cube_' + request.auth.uid ||
+                    (isRegisteredUser() && roomId == 'cube_' + request.auth.uid) ||
                     roomId.matches('^vat_' + request.auth.uid + '_.*')) &&
                    request.resource.data.get('actorId', '') == request.auth.uid &&
                    request.resource.data.get('roomId', '') == roomId &&
@@ -677,13 +671,11 @@ match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/events/{
 match /artifacts/{appId}/public/data/terminal_world/live/rooms/{roomId}/presence/{uid} {
   allow read: if (!roomId.matches('^cube_.*') && !roomId.matches('^vat_.*')) ||
                  isTerminalGM() || isAdmin() ||
-                 (isSignedIn() && (
-                   roomId == 'cube_' + request.auth.uid ||
-                   roomId.matches('^vat_' + request.auth.uid + '_.*')
-                 ));
+                 (isRegisteredUser() && roomId == 'cube_' + request.auth.uid) ||
+                 (isSignedIn() && roomId.matches('^vat_' + request.auth.uid + '_.*'));
   allow create, update: if isSignedIn() &&
                            ((!roomId.matches('^cube_.*') && !roomId.matches('^vat_.*')) ||
-                            roomId == 'cube_' + request.auth.uid ||
+                            (isRegisteredUser() && roomId == 'cube_' + request.auth.uid) ||
                             roomId.matches('^vat_' + request.auth.uid + '_.*')) &&
                            request.auth.uid == uid &&
                            request.resource.data.get('uid', '') == uid &&
@@ -750,7 +742,7 @@ match /artifacts/{appId}/public/data/terminal_world/live/npcs/{npcId} {
 match /artifacts/{appId}/public/data/terminal_world/live/objects/{objectId} {
   allow read: if true;
   allow create: if isTerminalGM() || isAdmin() || (
-    isSignedIn() &&
+    isRegisteredUser() &&
     request.resource.data.get('isPrototype', false) == false &&
     request.resource.data.get('ownerId', '') == request.auth.uid &&
     request.resource.data.get('parentId', '') is string &&
@@ -771,7 +763,7 @@ match /artifacts/{appId}/public/data/terminal_world/live/objects/{objectId} {
     request.resource.data.get('updatedAtMs', 0) is int
   );
   allow update: if isTerminalGM() || isAdmin() || (
-    isSignedIn() &&
+    isRegisteredUser() &&
     resource.data.get('isPrototype', false) == false &&
     resource.data.get('ownerId', '') == request.auth.uid &&
     request.resource.data.diff(resource.data).affectedKeys()
@@ -786,7 +778,7 @@ match /artifacts/{appId}/public/data/terminal_world/live/objects/{objectId} {
     request.resource.data.get('updatedAtMs', 0) is int
   );
   allow delete: if isTerminalGM() || isAdmin() || (
-    isSignedIn() &&
+    isRegisteredUser() &&
     resource.data.get('isPrototype', false) == false &&
     resource.data.get('ownerId', '') == request.auth.uid
   );
@@ -794,9 +786,9 @@ match /artifacts/{appId}/public/data/terminal_world/live/objects/{objectId} {
 
 match /artifacts/{appId}/public/data/game_characters/{charId} {
   allow read: if true;
-  allow create: if isSignedIn() &&
+  allow create: if isRegisteredUser() &&
                    request.resource.data.get('ownerId', '') == request.auth.uid;
-  allow update: if isSignedIn() && (
+  allow update: if isRegisteredUser() && (
     resource.data.ownerId == request.auth.uid || isTerminalGM()
   );
   allow delete: if isTerminalGM() || isAdmin();
@@ -804,7 +796,7 @@ match /artifacts/{appId}/public/data/game_characters/{charId} {
 
 match /artifacts/{appId}/public/data/game_battles/{battleId} {
   allow read: if true;
-  allow create: if isSignedIn() &&
+  allow create: if isRegisteredUser() &&
                    request.resource.data.get('ownerId', request.resource.data.get('uid', '')) == request.auth.uid &&
                    request.resource.data.get('attackerId', '') is string &&
                    request.resource.data.attackerId.size() > 0 &&
@@ -849,7 +841,7 @@ match /artifacts/{appId}/public/data/comments/{commentId} {
   }
 
   allow read: if resource.data.get('printStatus', 'printed') == 'printed' ||
-                 (isSignedIn() && (
+                 (isRegisteredUser() && (
                    resource.data.authorUid == request.auth.uid ||
                    isStaff()
                  ));
@@ -877,7 +869,7 @@ match /artifacts/{appId}/public/data/comments/{commentId} {
       isValidCounterDelta('likeCount', true)
     )
   );
-  allow delete: if isSignedIn() && (
+  allow delete: if isRegisteredUser() && (
     resource.data.authorUid == request.auth.uid || isStaff()
   );
 }

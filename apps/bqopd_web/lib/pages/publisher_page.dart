@@ -150,7 +150,7 @@ class _PublisherPageState extends State<PublisherPage> {
     _cancelSubscription(_likesUnsub);
     _likesUnsub = null;
     final uid = getCurrentUserId();
-    if (uid == null) {
+    if (uid == null || uid.isEmpty || isCurrentUserAnonymous()) {
       if (mounted) setState(() => _likedImageIds = {});
       return;
     }
