@@ -130,6 +130,12 @@ class _TerminalSingleWorldWorkstationState
   void Function()? _disposePageHideListener;
   bool _guestAbandonSent = false;
 
+  // Guest / new-clone starter picker (`A)`, `B)`, `C)` for active Clone Vat exits)
+  bool _awaitingCloneStarterChoice = false;
+  bool _pendingStarterIsGuest = false;
+  List<({String code, WorldRoom exitRoom, WorldEntity? templateNpc})>
+      _pendingCloneStarters = const [];
+
   final List<String> _consoleLogs = [
     'TERMINAL // SINGLE CANONICAL WORLD [SECTOR 7G]',
     'Type "help" for commands · "hi to speak · :waves to emote · who [day|week|tags] · @tag <text>.',
@@ -459,6 +465,118 @@ class _TerminalSingleWorldWorkstationState
     return handle;
   }
 
+  List<({String code, WorldRoom exitRoom, WorldEntity? templateNpc})>
+      _buildCloneStarterOptions() {
+    final exits = _realRooms()
+        .values
+        .where((r) => r.isCloneVatExit)
+        .toList()
+      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    return [
+      for (var i = 0; i < exits.length; i++)
+        (
+          code: CityGridMap.legendCodeForIndex(i),
+          exitRoom: exits[i],
+          templateNpc: _worldState.entities[
+              TerminalAdminEngine.cloneTemplateNpcId(exits[i].id)],
+        ),
+    ];
+  }
+
+  String _formatCloneStarterMenu(
+    List<({String code, WorldRoom exitRoom, WorldEntity? templateNpc})>
+        options,
+  ) {
+    final lines = <String>[
+      'TERMINAL // SELECT YOUR CLONE STARTER',
+      '═' * 68,
+    ];
+    for (final opt in options) {
+      final npc = opt.templateNpc;
+      final name = npc?.handle ?? opt.exitRoom.title;
+      final faction = npc?.factionId ?? 'gang_${opt.exitRoom.id}';
+      final hp = npc?.maxHp ?? 18;
+      final credits = npc?.credits ?? 15;
+      lines.add('${opt.code}) $name  [$faction]');
+      lines.add('   Exit: ${opt.exitRoom.title}  ·  HP $hp · ${credits}c');
+    }
+    lines.add('─' * 68);
+    final choices = options.map((o) => o.code).join(', ');
+    lines.add('Type $choices (or tap a button below) to decant your clone.');
+    return lines.join('\n');
+  }
+
+  Future<void> _selectCloneStarter(
+    ({String code, WorldRoom exitRoom, WorldEntity? templateNpc}) chosen,
+  ) async {
+    final uid = getCurrentUserId();
+    if (uid == null || uid.isEmpty) {
+      setState(() => _isBusy = false);
+      return;
+    }
+    final isGuest = _pendingStarterIsGuest;
+    final handle = await _ensurePlayerHandle(uid);
+    String targetRoomId = chosen.exitRoom.id;
+    final chosenName = chosen.templateNpc?.handle ?? chosen.exitRoom.title;
+    try {
+      final vatLines = await _gameService.executeSharedTerminalAction(
+        action: 'enter_vat',
+        roomId: chosen.exitRoom.id,
+        targetId: chosen.exitRoom.id,
+        handle: handle,
+      );
+      final refreshed = await _gameService.getTerminalPlayerSession(uid);
+      if (refreshed != null) {
+        if (refreshed.currentRoomId.isNotEmpty) {
+          targetRoomId = refreshed.currentRoomId;
+        }
+        if (refreshed.handle.isNotEmpty) {
+          _resolvedHandle = refreshed.handle;
+          _liveSessionUid = uid;
+        }
+      }
+      _awaitingCloneStarterChoice = false;
+      _pendingCloneStarters = const [];
+      _pendingStarterIsGuest = false;
+      _ensureEntityStatsSubscribed(uid);
+      if (isGuest) {
+        _isTerminalGm = false;
+        _checkedGmUid = uid;
+        _guestAbandonSent = false;
+        _disposePageHideListener?.call();
+        _disposePageHideListener = listenPageHide(_triggerAbandonGuestClone);
+      } else {
+        unawaited(_ensureGmStatus(uid));
+      }
+      _subscribeToLiveRoom(targetRoomId, announceArrival: false);
+      await _sendPresenceHeartbeat(targetRoomId, uid);
+      final vatRoom = _allRooms()[targetRoomId];
+      if (mounted) {
+        setState(() {
+          _appendLogs([
+            '> ${chosen.code} ($chosenName)',
+            ...vatLines,
+            if (vatRoom != null)
+              ...TerminalWorldEngine.describeLiveRoom(
+                room: _roomWithLiveNpcs(vatRoom),
+                onlinePlayers: _activeOnlinePlayers(),
+                viewerId: uid,
+                entities: _entitiesWithLiveNpcs(),
+              ),
+          ], forceScroll: true);
+          _isBusy = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _appendLogs(['> ${chosen.code}', 'Starter error: $e']);
+          _isBusy = false;
+        });
+      }
+    }
+  }
+
   Future<void> _ensureLiveConsoleConnected() async {
     if (!kIsWeb) return;
     String? uid = getCurrentUserId();
@@ -499,11 +617,57 @@ class _TerminalSingleWorldWorkstationState
           ),
         );
       } else {
-        // Brand-new player or disposable guest clone: spawn inside a one-way Clone Vat!
+        // Ensure canonical_prime has finished loading before counting Clone Vat
+        // exit templates (prevents fresh incognito tabs from racing the 1-exit seed).
+        var starters = _buildCloneStarterOptions();
+        if (starters.length < 2) {
+          try {
+            final loaded = await _gameService
+                .watchCanonicalWorld()
+                .firstWhere(
+                  (s) =>
+                      s.tick > 1 ||
+                      s.rooms.values.where((r) => r.isCloneVatExit).length >= 2,
+                )
+                .timeout(const Duration(milliseconds: 2500));
+            if (mounted) {
+              _worldState = loaded;
+            }
+            starters = _buildCloneStarterOptions();
+          } catch (_) {
+            // Timeout or offline — continue with whatever rooms are available.
+          }
+        }
+        // Brand-new player or disposable guest clone: if multiple Clone Vat exits
+        // exist, present an A) / B) / C) starter picker first!
+        if (starters.length >= 2) {
+          _awaitingCloneStarterChoice = true;
+          _pendingStarterIsGuest = isGuest;
+          _pendingCloneStarters = starters;
+          _ensureLiveRoomsSubscribed();
+          _ensureLiveNpcsSubscribed();
+          _ensurePlayerSessionsSubscribed();
+          if (mounted) {
+            setState(() {
+              _appendLogs([
+                _formatCloneStarterMenu(starters),
+                if (isGuest)
+                  'YOU ARE A DISPOSABLE CLONE! — closing or refreshing this tab abandons this body permanently.',
+              ], forceScroll: true);
+            });
+          }
+          return;
+        }
+
+        // Single (or fallback) Clone Vat exit: auto-spawn straight into it.
+        final chosenExitId = starters.isNotEmpty
+            ? starters.first.exitRoom.id
+            : TerminalWorldEngine.alleyRoomId;
         try {
           final vatLines = await _gameService.executeSharedTerminalAction(
             action: 'enter_vat',
-            roomId: TerminalWorldEngine.alleyRoomId,
+            roomId: chosenExitId,
+            targetId: chosenExitId,
             handle: handle,
           );
           final refreshed = await _gameService.getTerminalPlayerSession(uid);
@@ -515,13 +679,13 @@ class _TerminalSingleWorldWorkstationState
               _appendLogs([
                 ...vatLines,
                 if (isGuest)
-                  'DISPOSABLE CLONE ($handle) — closing or refreshing this tab abandons this body permanently.',
+                  'YOU ARE A DISPOSABLE CLONE! — closing or refreshing this tab abandons this body permanently.',
               ]);
             });
           }
         } catch (_) {
           // Graceful fallback if offline or function unavailable
-          targetRoomId = TerminalWorldEngine.alleyRoomId;
+          targetRoomId = chosenExitId;
         }
       }
     } else {
@@ -867,13 +1031,17 @@ class _TerminalSingleWorldWorkstationState
   }
 
   /// Includes any live NPCs (such as abandoned guest clones) located in [room].
+  /// Hides the viewer's own still-connected clone NPC so you don't see a duplicate copy.
   WorldRoom _roomWithLiveNpcs(WorldRoom room) {
     if (_liveNpcs.isEmpty) return room;
+    final selfUid = _resolveActorId();
     final occ = <String>{...room.occupantIds};
     _liveNpcs.forEach((npcId, data) {
-      if (data['roomId']?.toString() == room.id) {
-        occ.add(npcId);
-      }
+      if (data['roomId']?.toString() != room.id) return;
+      final isSelfClone = data['ownerUid']?.toString() == selfUid &&
+          data['npcControlled'] != true;
+      if (isSelfClone) return;
+      occ.add(npcId);
     });
     if (occ.length == room.occupantIds.length) return room;
     return room.copyWith(occupantIds: occ.toList());
@@ -1670,6 +1838,22 @@ class _TerminalSingleWorldWorkstationState
       }
     });
     try {
+      // Intercept A / B / C starter choice while the Clone Starter picker is open.
+      if (_awaitingCloneStarterChoice) {
+        final cleaned = cmd.replaceAll(')', '').trim().toUpperCase();
+        ({String code, WorldRoom exitRoom, WorldEntity? templateNpc})? match;
+        for (final opt in _pendingCloneStarters) {
+          if (opt.code.toUpperCase() == cleaned) {
+            match = opt;
+            break;
+          }
+        }
+        if (match != null) {
+          await _selectCloneStarter(match);
+          return;
+        }
+      }
+
       await _ensureLiveConsoleConnected();
       final parsed = TerminalWorldEngine.parseConsoleCommand(cmd);
       final uid = getCurrentUserId();
@@ -3430,8 +3614,21 @@ class _TerminalSingleWorldWorkstationState
                   'display:flex;flex-wrap:wrap;align-items:center;gap:4px;',
             },
             [
+              if (_awaitingCloneStarterChoice)
+                for (final opt in _pendingCloneStarters)
+                  button(
+                    [Component.text('${opt.code}) ${opt.templateNpc?.handle ?? opt.exitRoom.title}')],
+                    attributes: const {
+                      'type': 'button',
+                      'style':
+                          'min-height:24px;padding:0 10px;background:rgba(0,255,65,0.18);border:1px solid #00FF41;color:#00FF41;border-radius:4px;font-family:"JetBrains Mono",monospace;font-size:9.5px;font-weight:bold;cursor:pointer;',
+                    },
+                    events: {
+                      'click': (_) => _handleConsoleSubmit(opt.code),
+                    },
+                  ),
               for (final (shortLabel, dir) in compassDirs)
-                if (exits.contains(dir))
+                if (!_awaitingCloneStarterChoice && exits.contains(dir))
                   button(
                     [Component.text(shortLabel)],
                     attributes: const {

@@ -1604,7 +1604,8 @@ class TerminalWorldEngine {
     final npcs = room.occupantIds
         .map((id) => entities[id])
         .whereType<WorldEntity>()
-        .where((e) => e.role != EntityRole.player)
+        .where((e) =>
+            e.role != EntityRole.player && !e.id.startsWith('npc_clone_tpl_'))
         .map((e) => e.isAlive ? e.handle : '${e.handle} [DEAD]')
         .toList();
     if (npcs.isNotEmpty) {

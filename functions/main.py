@@ -4408,7 +4408,9 @@ def _execute_terminal_action_tx(
       entity["maxHp"] = _TERMINAL_DEFAULT_HP
     if not isinstance(entity.get("inventory"), list):
       entity["inventory"] = []
-    if caller_handle:
+    if caller_handle and not (
+        is_anonymous and str(entity.get("templateNpcId") or "")
+    ):
       entity["handle"] = caller_handle[:60]
 
   actor_handle = str(entity["handle"])
@@ -4502,6 +4504,7 @@ def _execute_terminal_action_tx(
     if isinstance(tpl, dict):
       return {
           "templateNpcId": tpl_id,
+          "handle": str(tpl.get("handle") or "Clone").strip()[:48],
           "factionId": str(tpl.get("factionId") or f"gang_{exit_room_id}"),
           "maxHp": int(tpl.get("maxHp") or 18),
           "lootCredits": int(tpl.get("credits") or 15),
@@ -4509,6 +4512,7 @@ def _execute_terminal_action_tx(
       }
     return {
         "templateNpcId": tpl_id,
+        "handle": "Clone",
         "factionId": f"gang_{exit_room_id}",
         "maxHp": 18,
         "lootCredits": 15,
@@ -4944,12 +4948,37 @@ def _execute_terminal_action_tx(
     return res
 
   def _spawn_clone_vat(gen: int, preferred_exit_room_id: str = "") -> str:
+    nonlocal actor_handle
     vat_room_id = f"vat_{caller_uid}_{gen}"
     short_tag = caller_uid[:4].upper()
     exit_room_id, exit_title = _resolve_vat_exit_room(
         preferred_exit_room_id or str(entity.get("vatExitRoomId") or "")
     )
     tpl = _load_clone_template(exit_room_id)
+
+    # Read per-template clone counter BEFORE any transaction write!
+    counter_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/clone_counters/{exit_room_id}")
+    counter_snap = counter_ref.get(transaction=tx)
+    prev_count = int((counter_snap.to_dict() or {}).get("count") or 0) if counter_snap.exists else 0
+    edition_num = prev_count + 1 if is_anonymous else prev_count
+
+    assigned_handle = actor_handle
+    if is_anonymous:
+      base_name = str(tpl.get("handle") or "Clone").strip()
+      assigned_handle = f"{base_name} ({edition_num})"[:60]
+      actor_handle = assigned_handle
+      entity["handle"] = assigned_handle
+      tx.set(
+          counter_ref,
+          {
+              "count": edition_num,
+              "exitRoomId": exit_room_id,
+              "templateNpcId": tpl["templateNpcId"],
+              "updatedAtMs": now_ms,
+          },
+          merge=True,
+      )
+
     vat_ref = db.document(f"{_TERMINAL_LIVE_ROOT}/rooms/{vat_room_id}")
     vat_doc = {
         "sectorId": "sector_7g",
@@ -4966,6 +4995,8 @@ def _execute_terminal_action_tx(
         "vatExitRoomId": exit_room_id,
         "factionId": tpl["factionId"],
         "templateNpcId": tpl["templateNpcId"],
+        "cloneHandle": assigned_handle,
+        "cloneEdition": edition_num if is_anonymous else gen,
         "linkedPageIds": [],
         "objects": [],
         "occupantIds": [],
@@ -4981,8 +5012,11 @@ def _execute_terminal_action_tx(
     entity["vatRoomId"] = vat_room_id
     entity["vatExitRoomId"] = exit_room_id
     entity["factionId"] = tpl["factionId"]
+    entity["templateNpcId"] = tpl["templateNpcId"]
     entity["level"] = tpl["level"]
     entity["cloneGen"] = gen
+    if is_anonymous:
+      entity["cloneEdition"] = edition_num
     return vat_room_id
 
   # --- CLONE VAT: enter_vat (initial spawn) / seal_vat (one-way exit) ---
@@ -5005,10 +5039,11 @@ def _execute_terminal_action_tx(
     vat_room_id = _spawn_clone_vat(gen, preferred_exit_room_id=target_id)
     _save_entity()
     res = _response([
-        f"Decanting complete — Clone #{gen} online.",
+        f"Decanting complete — {actor_handle} online.",
         "Type 'out' or 'exit' to step out of the vat. It drains and closes behind you forever.",
     ])
     res["nextRoomId"] = vat_room_id
+    res["assignedHandle"] = actor_handle
     return res
 
   if action == "seal_vat":
